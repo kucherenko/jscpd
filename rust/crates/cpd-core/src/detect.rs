@@ -1224,6 +1224,7 @@ fn make_fragment(
         start: first_start.clone(),
         end: last_end.clone(),
         range: [start_idx as u32, end_idx as u32],
+        expected: false,
         blame: None,
     })
 }
@@ -1279,6 +1280,9 @@ pub fn merge_gapped_clones(mut clones: Vec<CpdClone>, max_gap_lines: usize) -> V
 /// is the matched-token total of its chain, which is what the exact pass
 /// stores for an unmerged clone as well.
 fn merge_into(last: &mut CpdClone, next: &CpdClone, max_gap_lines: usize) -> bool {
+    if last.fragment_b.expected || next.fragment_b.expected {
+        return false;
+    }
     // Joined, the parts of a cut clone would pair a name with two names.
     if next.after_cut
         && next.fragment_a.range[0] == last.fragment_a.range[1] + 1
@@ -1920,6 +1924,7 @@ mod tests {
                 offset: tok[1],
             },
             range: tok,
+            expected: false,
             blame: None,
         };
         CpdClone::exact(

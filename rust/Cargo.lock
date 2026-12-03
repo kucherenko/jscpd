@@ -605,6 +605,7 @@ dependencies = [
  "memmap2",
  "rayon",
  "regex",
+ "serde_json",
 ]
 
 [[package]]

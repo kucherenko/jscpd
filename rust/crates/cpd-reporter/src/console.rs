@@ -48,14 +48,19 @@ impl Reporter for ConsoleReporter {
             );
             let fb = &clone.fragment_b;
             println!(
-                "   {}",
+                "   {}{}",
                 format_location(
                     &fb.source_id,
                     fb.start.line,
                     fb.start.column,
                     fb.end.line,
                     fb.end.column
-                )
+                ),
+                if fb.expected {
+                    " (expected counterpart)"
+                } else {
+                    ""
+                },
             );
         });
         crate::shared::print_appendices(ctx, &self.style);

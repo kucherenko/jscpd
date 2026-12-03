@@ -130,6 +130,7 @@ mod tests {
             start: loc.clone(),
             end: loc,
             range: [0, 10],
+            expected: false,
             blame: None,
         };
         CpdClone::exact("rust".to_string(), frag.clone(), frag, 20)

@@ -118,6 +118,7 @@ mod tests {
                 start: loc(start_line),
                 end: loc(end_line),
                 range: [0, tc],
+                expected: false,
                 blame: None,
             },
             Fragment {
@@ -126,6 +127,7 @@ mod tests {
                 start: loc(start_line),
                 end: loc(end_line),
                 range: [0, tc],
+                expected: false,
                 blame: None,
             },
             tc,

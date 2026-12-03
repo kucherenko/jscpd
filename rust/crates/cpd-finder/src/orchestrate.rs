@@ -1,3 +1,4 @@
+use crate::expectations::{self, ExpectOptions, Expectation};
 // orchestrate.rs
 
 use crate::ignore_audit::{self, IgnoreAudit, IgnoreDiagnostic, IgnoreProbe};
@@ -10,8 +11,8 @@ use cpd_core::detect::{
 use cpd_core::models::{CpdClone, DetectionToken, KindFilter, SourceFile, Statistics};
 use cpd_similarity::{Form, FormSource, Names, discount_token_lines, find_similar};
 use cpd_tokenizer::tokenizer::{
-    Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
-    tokenize_to_detection_maps,
+    Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, merge_ranges,
+    tokenize_to_detection, tokenize_to_detection_maps,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -45,6 +46,7 @@ pub struct RunConfig {
     pub ignore: Vec<String>,
     pub code_ignore_patterns: Vec<String>,
     pub ignore_audit: IgnoreAudit,
+    pub expect: ExpectOptions,
     pub max_size: Option<u64>,
     pub no_gitignore: bool,
     pub follow_symlinks: bool,
@@ -114,6 +116,7 @@ impl Default for RunConfig {
             ignore: vec![],
             code_ignore_patterns: vec![],
             ignore_audit: IgnoreAudit::default(),
+            expect: ExpectOptions::default(),
             max_size: None,
             no_gitignore: false,
             follow_symlinks: false,
@@ -227,18 +230,33 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
         (Vec::new(), Vec::new(), Vec::new());
     let mut ignore_diagnostics = Vec::new();
     let mut probes = Vec::new();
-    for inspected in prepare_files(&pool, config, exclude_dirs) {
+    let mut expected = Vec::new();
+    let mut scanned = std::collections::HashSet::new();
+    let mut hosts = std::collections::HashMap::new();
+    let inspected_files = prepare_files(&pool, config, exclude_dirs, true);
+    let has_expectations = inspected_files.iter().any(|file| !file.expected.is_empty());
+    for inspected in inspected_files {
         ignore_diagnostics.extend(inspected.diagnostics);
         probes.extend(inspected.probe);
+        expected.extend(inspected.expected);
+        scanned.extend(inspected.scanned);
         let Some(file) = inspected.file else { continue };
+        if has_expectations {
+            for source in &file.prepared {
+                hosts.insert(
+                    source.id.clone(),
+                    expectations::host_path(&file.id, &file.real_path),
+                );
+            }
+        }
         source_files.extend(file.sources);
         prepared_sources.extend(file.prepared);
         function_sources.extend(file.functions);
     }
 
     // 3. Group prepared sources into detection pools (deterministic order).
-    let audit_sources = (!probes.is_empty()).then(|| prepared_sources.clone());
-    let format_groups = build_pools(prepared_sources, &config.cross_formats);
+    let directive_sources =
+        (!probes.is_empty() || !expected.is_empty()).then(|| prepared_sources.clone());
 
     // 4. Detect clones — skip_local uses scan roots to determine same-directory
     //    pairs; skip_isolated uses its group folders the same way.
@@ -258,29 +276,72 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
         scan_roots: &scan_roots,
         isolated_groups: &isolated_groups,
     };
-    let clones = pool.install(|| {
+    let detect = |sources| {
         detect_prepared(
-            format_groups,
+            build_pools(sources, &config.cross_formats),
             config.min_tokens,
             config.min_lines,
             &path_filters,
         )
-    });
+    };
+    let mut clones = pool.install(|| detect(prepared_sources));
 
-    if let Some(sources) = audit_sources {
+    if let Some(sources) = directive_sources {
         pool.install(|| {
-            ignore_audit::check_unused(
-                config,
-                &path_filters,
-                &sources,
-                &clones,
-                probes,
-                &mut ignore_diagnostics,
-            );
+            if !expected.is_empty() {
+                expectations::apply(
+                    expectations::Scan {
+                        config,
+                        filters: &path_filters,
+                        sources: &sources,
+                        hosts: &hosts,
+                        scanned: &scanned,
+                    },
+                    expected.clone(),
+                    &mut clones,
+                    &mut ignore_diagnostics,
+                );
+            }
+            if !probes.is_empty() {
+                for probe in &probes {
+                    for source in &probe.replacement {
+                        hosts.insert(
+                            source.id.clone(),
+                            expectations::host_path(&probe.path, &probe.real_path),
+                        );
+                    }
+                }
+                ignore_audit::check_unused(
+                    config.ignore_audit.fail_on_unused,
+                    |restored| {
+                        if expected.is_empty() {
+                            return detect(restored);
+                        }
+                        let mut clones = detect(restored.clone());
+                        expectations::apply(
+                            expectations::Scan {
+                                config,
+                                filters: &path_filters,
+                                sources: &restored,
+                                hosts: &hosts,
+                                scanned: &scanned,
+                            },
+                            expected,
+                            &mut clones,
+                            &mut Vec::new(),
+                        );
+                        clones
+                    },
+                    &sources,
+                    &clones,
+                    probes,
+                    &mut ignore_diagnostics,
+                );
+            }
         });
     }
     ignore_diagnostics
-        .sort_by(|a, b| (&a.path, a.line, a.message).cmp(&(&b.path, b.line, b.message)));
+        .sort_by(|a, b| (&a.path, a.line, &a.message).cmp(&(&b.path, b.line, &b.message)));
 
     // 4b. Near-miss merging — a no-op unless --max-gap-lines is set.
     let mut clones = merge_gapped_clones(clones, config.max_gap_lines);
@@ -425,7 +486,7 @@ pub fn prepare_files_in(
     config: &RunConfig,
     exclude_dirs: &[PathBuf],
 ) -> Vec<PreparedFile> {
-    prepare_files(pool, config, exclude_dirs)
+    prepare_files(pool, config, exclude_dirs, false)
         .into_iter()
         .filter_map(|inspected| inspected.file)
         .collect()
@@ -435,12 +496,15 @@ struct InspectedFile {
     file: Option<PreparedFile>,
     diagnostics: Vec<IgnoreDiagnostic>,
     probe: Option<IgnoreProbe>,
+    expected: Vec<Expectation>,
+    scanned: Option<PathBuf>,
 }
 
 fn prepare_files(
     pool: &rayon::ThreadPool,
     config: &RunConfig,
     exclude_dirs: &[PathBuf],
+    inspect_directives: bool,
 ) -> Vec<InspectedFile> {
     // 1. Walk files
     let mut discovered = match &config.only_files {
@@ -459,6 +523,13 @@ fn prepare_files(
         config
     });
     let audit_preparer = audit_config.as_ref().map(FilePreparer::new);
+    let mut expect_options = config.expect.clone();
+    if let Some(root) = expect_options.root.as_mut()
+        && let Ok(canonical) = root.canonicalize()
+    {
+        *root = canonical;
+    }
+    let scan_roots = canonicalize_all(&config.paths);
     pool.install(|| {
         discovered
             .into_par_iter()
@@ -488,21 +559,47 @@ fn prepare_files(
                 } else {
                     file.real_path.to_string_lossy().into_owned()
                 };
+                let mut diagnostics = Vec::new();
+                let expected = if inspect_directives {
+                    expectations::inspect(
+                        &expect_options,
+                        &scan_roots,
+                        &file,
+                        content,
+                        &mut diagnostics,
+                    )
+                } else {
+                    Vec::new()
+                };
+                let marker_lines = expectations::marker_lines(&expected);
                 let audit = config.ignore_audit;
-                let (diagnostics, probe) = if audit.require_reason || audit.unused {
-                    ignore_audit::inspect(
+                let probe = if audit.require_reason || audit.unused {
+                    let (audit_diagnostics, probe) = ignore_audit::inspect(
                         audit,
                         audit_preparer.as_ref().unwrap_or(&preparer),
                         &id,
                         &real_path,
                         &file.format,
                         content,
-                    )
+                        &marker_lines,
+                    );
+                    diagnostics.extend(audit_diagnostics);
+                    probe
                 } else {
-                    (Vec::new(), None)
+                    None
                 };
+                let scanned = config
+                    .expect
+                    .audit
+                    .then(|| expectations::host_path(&id, &real_path));
                 let prepared = preparer
-                    .prepare(id.clone(), real_path.clone(), &file.format, content)
+                    .prepare_with_ranges(
+                        id.clone(),
+                        real_path.clone(),
+                        &file.format,
+                        content,
+                        marker_lines,
+                    )
                     .map(|text| PreparedFile {
                         id,
                         real_path,
@@ -515,6 +612,8 @@ fn prepare_files(
                     file: prepared,
                     diagnostics,
                     probe,
+                    expected,
+                    scanned,
                 })
             })
             .collect()
@@ -623,6 +722,17 @@ impl<'a> FilePreparer<'a> {
         format: &str,
         content: &str,
     ) -> Option<PreparedText> {
+        self.prepare_with_ranges(id, real_path, format, content, Vec::new())
+    }
+
+    pub(crate) fn prepare_with_ranges(
+        &self,
+        id: String,
+        real_path: String,
+        format: &str,
+        content: &str,
+        directive_ranges: Vec<[usize; 2]>,
+    ) -> Option<PreparedText> {
         if !self.fits_lines(content.as_bytes()) {
             return None;
         }
@@ -630,11 +740,11 @@ impl<'a> FilePreparer<'a> {
         // Compute code-level ignore ranges from regex matches against source text.
         // This matches v4 semantics: regex patterns are matched against source
         // text, and any token overlapping a match range is skipped during detection.
-        let code_ranges = if self.code_ignore_regexes.is_empty() {
-            Vec::new()
-        } else {
-            code_ignore_ranges(content, &self.code_ignore_regexes)
-        };
+        let mut code_ranges = code_ignore_ranges(content, &self.code_ignore_regexes);
+        if !directive_ranges.is_empty() {
+            code_ranges.extend(directive_ranges);
+            code_ranges = merge_ranges(code_ranges);
+        }
         let opts = TokenizeOptions {
             mode: self.mode,
             ignore_case: self.ignore_case,

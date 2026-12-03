@@ -110,6 +110,9 @@ pub struct Fragment {
     pub start: Location,
     pub end: Location,
     pub range: [u32; 2],
+    /// This side is an expected counterpart and is retained for context.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expected: bool,
     pub blame: Option<BlameEntry>,
 }
 
@@ -289,6 +292,7 @@ impl Fragment {
             start,
             end,
             range,
+            expected: false,
             blame: None,
         }
     }
@@ -566,6 +570,7 @@ mod tests {
             start: loc.clone(),
             end: loc.clone(),
             range: [0, 5],
+            expected: false,
             blame: None,
         };
         let json = serde_json::to_string(&frag).unwrap();

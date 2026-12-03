@@ -112,9 +112,10 @@ impl Changed {
                 [&clone.fragment_a, &clone.fragment_b]
                     .into_iter()
                     .any(|fragment| {
-                        resolved
-                            .of(fragment)
-                            .is_some_and(|p| self.files.contains(p))
+                        !fragment.expected
+                            && resolved
+                                .of(fragment)
+                                .is_some_and(|p| self.files.contains(p))
                     })
             })
             .collect()
@@ -413,6 +414,7 @@ mod tests {
             start: location.clone(),
             end: location,
             range: [0, 0],
+            expected: false,
             blame: None,
         }
     }
