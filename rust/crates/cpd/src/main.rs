@@ -77,6 +77,9 @@ struct MergedConfig {
     formats: Vec<String>,
     ignore: Vec<String>,
     ignore_patterns: Vec<String>,
+    require_ignore_reason: bool,
+    audit_ignores: bool,
+    fail_on_unused_ignores: bool,
     reporters: Vec<String>,
     output_dir: String,
     report_name: String,
@@ -140,6 +143,9 @@ impl MergedConfig {
             formats: opts.formats.clone(),
             ignore: opts.ignore.clone(),
             ignore_patterns: opts.ignore_patterns.clone(),
+            require_ignore_reason: opts.ignore_audit.require_reason,
+            audit_ignores: opts.ignore_audit.unused,
+            fail_on_unused_ignores: opts.ignore_audit.fail_on_unused,
             reporters: opts.reporters.clone(),
             output_dir: opts.output_dir.to_string_lossy().to_string(),
             report_name: opts.report_name.clone(),
@@ -596,6 +602,7 @@ fn run_config(opts: &Options, paths: &[PathBuf]) -> RunConfig {
         formats: opts.formats.clone(),
         ignore: opts.ignore.clone(),
         code_ignore_patterns: opts.ignore_patterns.clone(),
+        ignore_audit: Default::default(),
         max_size: opts.max_size,
         no_gitignore: opts.no_gitignore,
         follow_symlinks: opts.follow_symlinks,
@@ -799,7 +806,15 @@ fn detect_and_report(
         let dead_code = tree_health
             .zip(beside)
             .map(|(health, workers)| scope.spawn(move || health.dead_code(paths, Some(workers))));
-        let result = run(narrowed.as_ref().unwrap_or(&semantic_config));
+        let scan = narrowed.as_ref().unwrap_or(&semantic_config);
+        let result = if opts.ignore_audit.require_reason || opts.ignore_audit.unused {
+            run(&RunConfig {
+                ignore_audit: opts.ignore_audit,
+                ..scan.clone()
+            })
+        } else {
+            run(scan)
+        };
         let dead_code = dead_code.map(|analysis| {
             analysis.join().unwrap_or_else(|_| {
                 eprintln!(
@@ -811,6 +826,17 @@ fn detect_and_report(
         (result, dead_code)
     });
     let run_result = run_result.map_err(fatal)?;
+    for diagnostic in &run_result.ignore_diagnostics {
+        let level = if diagnostic.error { "Error" } else { "Warning" };
+        eprintln!(
+            "{level}: {}:{}: {}",
+            diagnostic.path, diagnostic.line, diagnostic.message
+        );
+    }
+    let ignore_error = run_result
+        .ignore_diagnostics
+        .iter()
+        .any(|diagnostic| diagnostic.error);
     let mut clones = run_result.clones;
     let mut similar = run_result.similar;
     let mut statistics = run_result.statistics;
@@ -936,6 +962,9 @@ fn detect_and_report(
     let outcome = run_reporters(&plan, &reporter_opts, &clones, &ctx, &opts.output_dir);
     if !plan.silent {
         print_time_and_tips(opts, elapsed);
+    }
+    if ignore_error {
+        return Err(Exit(1));
     }
     exit_status(
         opts,
