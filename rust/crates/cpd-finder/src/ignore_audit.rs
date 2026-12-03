@@ -1,5 +1,5 @@
-use crate::orchestrate::{FilePreparer, RunConfig, build_pools, pool_key, splits_blocks};
-use cpd_core::detect::{PathFilters, PreparedSource, detect_prepared};
+use crate::orchestrate::{FilePreparer, pool_key, splits_blocks};
+use cpd_core::detect::PreparedSource;
 use cpd_core::models::{CloneKind, CpdClone, Fragment};
 use cpd_tokenizer::tokenizer::{Mode, code_ignore_ranges, ignored_ranges};
 use std::collections::HashSet;
@@ -19,13 +19,14 @@ pub struct IgnoreAudit {
 pub struct IgnoreDiagnostic {
     pub path: String,
     pub line: usize,
-    pub message: &'static str,
+    pub message: String,
     pub error: bool,
     pub(crate) unverified_format: Option<String>,
 }
 
 pub(crate) struct IgnoreProbe {
     pub path: String,
+    pub real_path: String,
     pub regions: Vec<(usize, [usize; 2])>,
     pub replacement: Vec<PreparedSource>,
     format: String,
@@ -62,6 +63,7 @@ pub(crate) fn inspect(
     real_path: &str,
     format: &str,
     content: &str,
+    directive_ranges: &[[usize; 2]],
 ) -> (Vec<IgnoreDiagnostic>, Option<IgnoreProbe>) {
     let mut diagnostics = Vec::new();
     let mut regions = Vec::new();
@@ -98,7 +100,7 @@ pub(crate) fn inspect(
             diagnostics.push(IgnoreDiagnostic {
                 path: id.into(),
                 line: line(),
-                message: "jscpd:ignore-start requires a reason",
+                message: "jscpd:ignore-start requires a reason".into(),
                 error: true,
                 unverified_format: None,
             });
@@ -109,7 +111,7 @@ pub(crate) fn inspect(
         let unverified = || IgnoreDiagnostic {
             path: id.into(),
             line: line(),
-            message: AMBIGUOUS,
+            message: AMBIGUOUS.into(),
             error: false,
             unverified_format: Some(format.into()),
         };
@@ -165,7 +167,13 @@ pub(crate) fn inspect(
         .filter(|range| !removed_ranges.contains(range))
         .collect();
     let replacement = preparer
-        .prepare(id.to_owned(), real_path.to_owned(), format, &alternative)
+        .prepare_with_ranges(
+            id.to_owned(),
+            real_path.to_owned(),
+            format,
+            &alternative,
+            directive_ranges.to_vec(),
+        )
         .map(|file| file.prepared)
         .unwrap_or_default();
     let touched_literal = replacement.iter().any(|source| {
@@ -183,7 +191,7 @@ pub(crate) fn inspect(
         diagnostics.extend(regions.into_iter().map(|(line, _)| IgnoreDiagnostic {
             path: id.into(),
             line,
-            message: AMBIGUOUS,
+            message: AMBIGUOUS.into(),
             error: false,
             unverified_format: Some(format.into()),
         }));
@@ -194,6 +202,7 @@ pub(crate) fn inspect(
         diagnostics,
         Some(IgnoreProbe {
             path: id.into(),
+            real_path: real_path.into(),
             regions,
             replacement,
             format: format.into(),
@@ -225,9 +234,17 @@ fn clone_spans(clone: &CpdClone) -> ([(&str, u32, u32); 2], u32) {
     (spans, clone.token_count)
 }
 
+pub(crate) fn clone_key(clone: &CpdClone) -> ([(String, u32, u32); 2], u32) {
+    let (spans, count) = clone_spans(clone);
+    (
+        spans.map(|(path, start, end)| (path.to_owned(), start, end)),
+        count,
+    )
+}
+
 pub(crate) fn check_unused(
-    config: &RunConfig,
-    filters: &PathFilters,
+    config: &crate::orchestrate::RunConfig,
+    detect: impl FnOnce(Vec<PreparedSource>) -> Vec<CpdClone>,
     sources: &[PreparedSource],
     clones: &[CpdClone],
     probes: Vec<IgnoreProbe>,
@@ -247,8 +264,7 @@ pub(crate) fn check_unused(
     for probe in &mut probes {
         alternative.append(&mut probe.replacement);
     }
-    let groups = build_pools(alternative, &config.cross_formats);
-    let restored = detect_prepared(groups, config.min_tokens, config.min_lines, filters);
+    let restored = detect(alternative);
     let new_spans: Vec<_> = restored
         .iter()
         .filter(|clone| clone.kind == CloneKind::Exact)
@@ -281,7 +297,8 @@ pub(crate) fn check_unused(
                         "unable to verify jscpd:ignore region while other regions remain suppressed"
                     } else {
                         "unused jscpd:ignore region (checked for exact clones)"
-                    },
+                    }
+                    .into(),
                     error: !incomplete && config.ignore_audit.fail_on_unused,
                     unverified_format: None,
                 });

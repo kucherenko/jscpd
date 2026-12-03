@@ -385,6 +385,18 @@ pub struct Cli {
     #[arg(long)]
     pub fail_on_unused_ignores: bool,
 
+    /// Require a reason after the path list of every jscpd:expect-start marker
+    #[arg(long)]
+    pub require_expect_reason: bool,
+
+    /// Report stale or unverified counterpart paths in jscpd:expect-start markers
+    #[arg(long)]
+    pub audit_expects: bool,
+
+    /// Resolve bare expected counterpart paths from this directory
+    #[arg(long)]
+    pub expect_root: Option<PathBuf>,
+
     /// Output reporters (comma-separated): console,json,xml,csv,html,markdown,badge,sarif,codeclimate,openmetrics,edn,ai,xcode,threshold,silent,console-full
     /// Aliases: "full" and "consoleFull" are accepted for "console-full"; "gitlab" for "codeclimate"
     #[arg(long, short = 'r', value_delimiter = ',')]
@@ -768,6 +780,9 @@ pub struct ConfigFile {
     pub require_ignore_reason: Option<bool>,
     pub audit_ignores: Option<bool>,
     pub fail_on_unused_ignores: Option<bool>,
+    pub require_expect_reason: Option<bool>,
+    pub audit_expects: Option<bool>,
+    pub expect_root: Option<PathBuf>,
     #[serde(alias = "ignore")]
     pub ignore: Option<Vec<String>>,
     pub pattern: Option<String>,
@@ -1207,6 +1222,9 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "requireIgnoreReason",
     "auditIgnores",
     "failOnUnusedIgnores",
+    "requireExpectReason",
+    "auditExpects",
+    "expectRoot",
     "ignore",
     "pattern",
     "reporters",
@@ -1575,6 +1593,9 @@ fn coerce_formats_mapping(obj: &mut serde_json::Map<String, serde_json::Value>, 
 fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
     // The boundary rules are globs, matched below this folder.
     cfg.base_dir = Some(config_dir.to_path_buf());
+    if let Some(root) = cfg.expect_root.as_mut() {
+        *root = config_dir.join(&*root);
+    }
     if let Some(ref mut paths) = cfg.path {
         *paths = paths
             .iter()

@@ -53,6 +53,7 @@ pub struct Options {
     pub ignore: Vec<String>,
     pub ignore_patterns: Vec<String>,
     pub ignore_audit: cpd_finder::ignore_audit::IgnoreAudit,
+    pub expect: cpd_finder::expectations::ExpectOptions,
     pub reporters: Vec<String>,
     pub output_dir: PathBuf,
     /// Base name for report files, without the extension (#1015).
@@ -283,6 +284,15 @@ impl Options {
                 config.ignore.clone().unwrap_or_default()
             } else {
                 cli.ignore.clone()
+            },
+            expect: cpd_finder::expectations::ExpectOptions {
+                require_reason: cli.require_expect_reason
+                    || config.require_expect_reason.unwrap_or_default(),
+                audit: cli.audit_expects || config.audit_expects.unwrap_or_default(),
+                root: cli
+                    .expect_root
+                    .clone()
+                    .or_else(|| config.expect_root.clone()),
             },
             ignore_audit: cpd_finder::ignore_audit::IgnoreAudit {
                 require_reason: cli.require_ignore_reason

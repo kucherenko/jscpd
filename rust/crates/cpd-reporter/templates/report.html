@@ -146,7 +146,7 @@
           <div class="clone-item">
             <div class="clone-info">
               {{ clone.a.file }} (Line {{ clone.a.start }}:{{ clone.a.start_col }} - Line {{ clone.a.end }}:{{ clone.a.end_col }}),
-              {{ clone.b.file }} (Line {{ clone.b.start }}:{{ clone.b.start_col }} - Line {{ clone.b.end }}:{{ clone.b.end_col }})
+              {{ clone.b.file }} (Line {{ clone.b.start }}:{{ clone.b.start_col }} - Line {{ clone.b.end }}:{{ clone.b.end_col }}){% if clone.b.expected %} (expected counterpart){% endif %}
             </div>
             <div>
               <button class="toggle-btn" data-code="code-{{ group.format }}-{{ loop.index }}" onclick="toggle(this.dataset.code)">Show code</button>

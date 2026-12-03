@@ -71,6 +71,7 @@ mod tests {
             start: loc.clone(),
             end: loc,
             range: [0, 0],
+            expected: false,
             blame: None,
         }
     }

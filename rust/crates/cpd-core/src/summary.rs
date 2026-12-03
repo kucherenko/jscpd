@@ -745,6 +745,9 @@ pub fn compute_summary(
             .into_iter()
             .enumerate()
         {
+            if fragment.expected {
+                continue;
+            }
             // Sub-format fragments carry a `<path>:<format>` id; fold them
             // into the parent file. The suffix is the fragment's own format,
             // which need not be the clone's: a pair of functions can join a
@@ -879,6 +882,7 @@ mod tests {
             start: loc(1),
             end: loc(lines),
             range: [0, tokens],
+            expected: false,
             blame: None,
         };
         CpdClone::exact(format.to_string(), fragment(a), fragment(b), tokens)

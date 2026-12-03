@@ -1,8 +1,25 @@
 // statistics.rs
 // Compute Statistics from a set of source files and detected clones.
 
-use cpd_core::models::{CpdClone, SourceFile, StatRow, Statistics};
+use cpd_core::models::{
+    CloneKind, CpdClone, Fragment, SourceFile, StatRow, Statistics, covered_lines,
+};
+use std::borrow::Cow;
 use std::collections::HashMap;
+
+pub type ExpectationSpans = HashMap<String, Vec<[u32; 2]>>;
+
+pub(crate) fn source_id(fragment: &Fragment) -> Cow<'_, str> {
+    match &fragment.source_root {
+        Some(root) => Cow::Owned(
+            std::path::Path::new(root)
+                .join(&fragment.source_id)
+                .to_string_lossy()
+                .into_owned(),
+        ),
+        None => Cow::Borrowed(&fragment.source_id),
+    }
+}
 
 /// Statistics of `sources` with `clones` found among them. The sources are
 /// read once, so a caller that keeps them in several places (a server's
@@ -11,10 +28,22 @@ pub fn compute<'a>(
     sources: impl IntoIterator<Item = &'a SourceFile>,
     clones: &[CpdClone],
 ) -> Statistics {
+    compute_with_expectations(sources, clones, &ExpectationSpans::new())
+}
+
+pub fn compute_with_expectations<'a>(
+    sources: impl IntoIterator<Item = &'a SourceFile>,
+    clones: &[CpdClone],
+    expectation_spans: &ExpectationSpans,
+) -> Statistics {
     // Per-format stats, and the totals with them.
     let mut formats: HashMap<String, StatRow> = HashMap::new();
+    let mut source_formats = HashMap::new();
     let (mut total_sources, mut total_lines, mut total_tokens) = (0u64, 0u64, 0u64);
     for source in sources {
+        if !expectation_spans.is_empty() {
+            source_formats.insert(source.id.as_str(), source.format.as_str());
+        }
         let (lines, tokens) = (source.line_count(), source.tokens.len() as u64);
         total_sources += 1;
         total_lines += lines;
@@ -27,9 +56,65 @@ pub fn compute<'a>(
 
     // Matched lines of the primary fragment; whatever its span covers without
     // duplicating stays out of the percentage.
-    let duplicated_lines: u64 = clones.iter().map(CpdClone::matched_lines).sum();
-    let duplicated_tokens: u64 = clones.iter().map(|c| c.token_count as u64).sum();
-
+    let (mut duplicated_lines, mut duplicated_tokens) = (0, 0);
+    let mut exact = HashMap::<_, Vec<&CpdClone>>::new();
+    for clone in clones {
+        if let Some(entry) = formats.get_mut(&clone.format) {
+            entry.clones += 1;
+        }
+        if !expectation_spans.is_empty()
+            && clone.kind == CloneKind::Exact
+            && clone.unmatched_lines[0] == 0
+            && expectation_spans
+                .get(source_id(&clone.fragment_a).as_ref())
+                .is_some_and(|spans| {
+                    let [start, end] = clone.fragment_a.range;
+                    spans
+                        .iter()
+                        .any(|&[left, right]| left <= end && start <= right)
+                })
+        {
+            exact
+                .entry((&clone.fragment_a.source_root, &clone.fragment_a.source_id))
+                .or_default()
+                .push(clone);
+        } else {
+            duplicated_lines += clone.matched_lines();
+            duplicated_tokens += u64::from(clone.token_count);
+            if let Some(entry) = formats.get_mut(&clone.format) {
+                entry.duplicated_lines += clone.matched_lines();
+                entry.duplicated_tokens += u64::from(clone.token_count);
+            }
+        }
+    }
+    // Expectations may report several counterparts for the same location.
+    // Count each actionable line and token in that location once.
+    for matches in exact.into_values() {
+        let mut lines: Vec<_> = matches
+            .iter()
+            .map(|clone| (clone.fragment_a.start.line, clone.fragment_a.end.line))
+            .collect();
+        let mut tokens: Vec<_> = matches
+            .iter()
+            // Token indexes start at zero. covered_lines expects one-based spans.
+            .map(|clone| (clone.fragment_a.range[0] + 1, clone.fragment_a.range[1] + 1))
+            .collect();
+        lines.sort_unstable();
+        tokens.sort_unstable();
+        let lines = covered_lines(lines);
+        let tokens = covered_lines(tokens);
+        duplicated_lines += u64::from(lines);
+        duplicated_tokens += u64::from(tokens);
+        let id = source_id(&matches[0].fragment_a);
+        let format = source_formats
+            .get(id.as_ref())
+            .copied()
+            .unwrap_or(&matches[0].format);
+        if let Some(entry) = formats.get_mut(format) {
+            entry.duplicated_lines += u64::from(lines);
+            entry.duplicated_tokens += u64::from(tokens);
+        }
+    }
     let percentage = if total_lines > 0 {
         (duplicated_lines as f64 / total_lines as f64) * 100.0
     } else {
@@ -41,13 +126,6 @@ pub fn compute<'a>(
         0.0
     };
 
-    for clone in clones {
-        if let Some(entry) = formats.get_mut(&clone.format) {
-            entry.clones += 1;
-            entry.duplicated_lines += clone.matched_lines();
-            entry.duplicated_tokens += clone.token_count as u64;
-        }
-    }
     for row in formats.values_mut() {
         if row.lines > 0 {
             row.percentage = (row.duplicated_lines as f64 / row.lines as f64) * 100.0;
@@ -118,6 +196,7 @@ mod tests {
                 start: loc(start_line),
                 end: loc(end_line),
                 range: [0, tc],
+                expected: false,
                 blame: None,
             },
             Fragment {
@@ -126,6 +205,7 @@ mod tests {
                 start: loc(start_line),
                 end: loc(end_line),
                 range: [0, tc],
+                expected: false,
                 blame: None,
             },
             tc,
