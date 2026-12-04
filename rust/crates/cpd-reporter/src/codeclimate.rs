@@ -128,10 +128,12 @@ impl Reporter for CodeClimateReporter {
                 let severity = self.severity(clone, over_threshold);
                 let clone_hash = clone_pair_hash(&mut file_cache, clone);
                 let hash = clone_hash.as_deref();
-                [
-                    make_issue(clone, &clone.fragment_a, &clone.fragment_b, severity, hash),
-                    make_issue(clone, &clone.fragment_b, &clone.fragment_a, severity, hash),
-                ]
+                let primary =
+                    make_issue(clone, &clone.fragment_a, &clone.fragment_b, severity, hash);
+                let secondary = (!clone.fragment_b.expected).then(|| {
+                    make_issue(clone, &clone.fragment_b, &clone.fragment_a, severity, hash)
+                });
+                std::iter::once(primary).chain(secondary)
             })
             .collect();
 
