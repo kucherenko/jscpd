@@ -2,6 +2,8 @@
 
 jscpd can enforce duplication thresholds in CI pipelines and as a local pre-commit hook — catching copy/pasted code before it reaches the main branch.
 
+In a monorepo, see [Monorepos and Turborepo](monorepos.md) for root and per-package runs and the Turborepo task settings.
+
 ## GitHub Action
 
 The [jscpd-copy-paste-detector](https://github.com/marketplace/actions/jscpd-copy-paste-detector) GitHub Action runs jscpd in your CI workflow. It installs the Rust engine, runs detection, uploads SARIF to GitHub Code Scanning, and optionally uploads the report as an artifact.
