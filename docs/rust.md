@@ -1304,7 +1304,7 @@ Notes:
 
 ## Migrating from jscpd v4
 
-jscpd v4 (TypeScript engine) is maintained on the [`master-v4`](https://github.com/kucherenko/jscpd/tree/master-v4) branch and published as `jscpd@4`. Moving to v5 needs no changes to flags or config in most projects; the differences:
+jscpd v4 (TypeScript engine) is maintained on the [`master-v4`](https://github.com/kucherenko/jscpd/tree/master-v4) branch and published as `jscpd@4`. Moving to v5 needs no config changes in most projects, but some v4 flag spellings were removed: passing one exits with code 2 and writes no report. The differences:
 
 | Feature | jscpd v4 (Node.js) | jscpd v5 (Rust) |
 |---------|--------------------|-----------------|
@@ -1315,12 +1315,14 @@ jscpd v4 (TypeScript engine) is maintained on the [`master-v4`](https://github.c
 | Programming API | `jscpd()` Promise API, `detectClones()` | Rust API via `cpd-finder` crate; from Node.js, `runJscpd()` in the `jscpd` package runs the binary and `getJscpdReport()` returns its JSON report, no in-process API |
 | Config file | `.jscpd.json` with camelCase keys | Same — `.jscpd.json` with camelCase keys |
 | Cross-format detection | Vue SFC, Svelte, Astro, Markdown | Same — per-block tokenization |
-| Token counts | Varies by tokenizer | May differ by 1-2% due to Rust tokenizer; clone detection matches |
+| Token counts | Varies by tokenizer; counts include whitespace and newline tokens | Lower. v5 does not count whitespace and newline tokens, so the printed counts are about 60% of v4's on TypeScript and Python. `--min-tokens` still cuts at the same place and finds the same clones, so keep your `minTokens` value |
 | `--reporters` | All v4 reporters | All v4 reporters except `full` (use `console-full`) |
 | `--no-gitignore` | Default respects `.gitignore` | Same behavior, same flag name |
 | Symbolic links | Followed by default; `--noSymlinks` to skip them | Skipped by default; `--follow-symlinks` (config `followSymlinks: true`) to follow them. A v4 config with `noSymlinks: false` still maps to following |
 | `--workers` | Not available | Available — control parallelism for file tokenization/detection |
 | Output filenames | `jscpd-report.json`, `html/` directory | `jscpd-report.json`, `jscpd-report.html`, `jscpd-report.sarif`, `jscpd-report.csv`, `jscpd-report.md`, `jscpd-badge.svg`, `jscpd-lines-badge.svg` |
+| Removed v4 flag spellings | `--gitignore`, `-g`, `--exitCode`, `--minLines`, `--maxLines`, `--noSymlinks`, `--ignoreCase`, `--formatsExts`, `--noTips`, `--verbose` | Not accepted: the run exits with code 2 and writes no report. Use the kebab-case forms `--exit-code`, `--min-lines`, `--max-lines`, `--ignore-case`, `--formats-exts` and `--no-tips`. `.gitignore` is respected by default (`--no-gitignore` turns it off) and symlinks are skipped unless `--follow-symlinks` is set, so `--gitignore`, `-g` and `--noSymlinks` can be dropped. `--verbose` has no v5 equivalent |
+| JSON statistics | `statistics.formats.<format>.sources` is an object keyed by file, each row with lines/tokens/percentage | `sources` is a number, the count of source files in the format. A parser written for the v4 shape needs updating |
 
 ## Rust API
 
