@@ -1,6 +1,6 @@
 [package]
 name = "basta"
-version = "0.3.2"
+version = "0.3.3"
 edition.workspace = true
 publish = false
 rust-version.workspace = true
@@ -23,21 +23,20 @@ path = "src/main.rs"
 [dependencies]
 globset = "0.4"
 ignore = "0.4"
-cpd-core = { version = "0.1.22", path = "../cpd-core" }
+cpd-core = { version = "0.1.23", path = "../cpd-core" }
 cpd-finder = { version = "0.1.22", path = "../cpd-finder" }
-cpd-reporter = { version = "0.1.23", path = "../cpd-reporter" }
-cpd-tokenizer = { version = "0.1.21", path = "../cpd-tokenizer" }
-oxc_allocator = "0.155"
-oxc_ast = "0.155"
-oxc_ast_visit = "0.155"
-oxc_parser = "0.155"
-oxc_semantic = "0.155"
-oxc_span = "0.155"
-oxc_syntax = "0.155"
-ruff_python_ast = "0.0.20"
-ruff_python_parser = "0.0.20"
+cpd-reporter = { version = "0.1.24", path = "../cpd-reporter" }
+cpd-tokenizer = { version = "0.1.22", path = "../cpd-tokenizer" }
+oxc_allocator = "0.160"
+oxc_ast = "0.160"
+oxc_ast_visit = "0.160"
+oxc_parser = "0.160"
+oxc_semantic = "0.160"
+oxc_span = "0.160"
+oxc_syntax = "0.160"
+ruff_python_ast = "0.0.23"
+ruff_python_parser = "0.0.23"
 rustc-hash = "2"
-chrono = "0.4"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

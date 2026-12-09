@@ -151,7 +151,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@4360b52568e2003a75bf9bc1d59f33a8e3fc893c # stable
         with:
-          toolchain: "1.97.1"
+          toolchain: "1.98.1"
           components: clippy
 
       - name: Cache Cargo registry and target
@@ -633,7 +633,7 @@ jobs:
       # the job's `id-token: write` grant is what makes the OIDC flow work.
       - name: Install cosign
         if: steps.checksums.outputs.have == 'true'
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
 
       - name: Sign release assets (sigstore keyless)
         if: steps.checksums.outputs.have == 'true'

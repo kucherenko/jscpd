@@ -13,8 +13,8 @@ keywords = ["duplicate-code", "clone-detection", "similarity", "cpd", "static-an
 categories = ["development-tools"]
 
 [dependencies]
-cpd-core = { version = "0.1.22", path = "../cpd-core" }
-cpd-tokenizer = { version = "0.1.21", path = "../cpd-tokenizer" }
+cpd-core = { version = "0.1.23", path = "../cpd-core" }
+cpd-tokenizer = { version = "0.1.22", path = "../cpd-tokenizer" }
 rustc-hash = "2"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # One grammar per language with units; Clojure has a reader of its own
@@ -26,7 +26,7 @@ tree-sitter-java = "0.23"
 tree-sitter-go = "0.25"
 tree-sitter-rust = "0.24"
 tree-sitter-cpp = "0.23"
-tree-sitter-c-sharp = "0.23"
+tree-sitter-c-sharp = "0.24"
 tree-sitter-kotlin-ng = "1.1"
 tree-sitter-php = "0.25"
 tree-sitter-ruby = "0.23"
