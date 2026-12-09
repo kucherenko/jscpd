@@ -2358,8 +2358,11 @@ impl Walk<'_, '_> {
             // `module.exports = { a, b: c, d() {} }` — one export per property.
             Expression::ObjectExpression(object) => {
                 for property in &object.properties {
+                    // A method `d() {}` declares nothing outside the object,
+                    // so it has no declaration to mark, and `...spread`
+                    // names nothing basta can see.
                     let ast::ObjectPropertyKind::ObjectProperty(property) = property else {
-                        continue; // `...spread` names nothing basta can see.
+                        continue;
                     };
                     let Some(exported) = property.key.static_name() else {
                         continue;
@@ -2546,6 +2549,10 @@ fn collect_imports(
             ImportImportName::Name(n) => ImportKind::Named(n.name.to_string()),
             ImportImportName::NamespaceObject => ImportKind::Namespace,
             ImportImportName::Default(_) => ImportKind::Default,
+            // `import source x from 'm'` binds the module's source, not an
+            // export. Code can still instantiate it (`import(x)`) and reach any
+            // export, so it counts like `import * as x`.
+            ImportImportName::Source(_) => ImportKind::Namespace,
         };
         imports.push(Import {
             module: input.module,
@@ -2569,7 +2576,9 @@ fn collect_imports(
                 | oxc_syntax::module_record::ExportImportName::AllButDefault => {
                     ImportKind::StarReExport
                 }
-                oxc_syntax::module_record::ExportImportName::Null => ImportKind::Namespace,
+                // `export { x }` of an `import source x from 'm'` binding.
+                oxc_syntax::module_record::ExportImportName::Null
+                | oxc_syntax::module_record::ExportImportName::Source(_) => ImportKind::Namespace,
             };
             imports.push(Import {
                 module: input.module,
@@ -2968,6 +2977,33 @@ mod tests {
         assert_eq!(find("./side").kind, ImportKind::SideEffect);
         assert!(find("./t").type_only);
         assert_eq!(find("./star").kind, ImportKind::StarReExport);
+    }
+
+    #[test]
+    fn a_source_phase_import_reaches_the_whole_module() {
+        let f = facts(
+            "import source wasm from './lib.wasm';\nimport source mod from './mod.js';\nexport { mod };\n",
+            "javascript",
+        );
+        let kinds: Vec<(&str, &ImportKind)> = f
+            .imports
+            .iter()
+            .map(|i| (i.specifier.as_str(), &i.kind))
+            .collect();
+        assert!(
+            kinds.contains(&("./lib.wasm", &ImportKind::Namespace)),
+            "{kinds:?}"
+        );
+        assert!(
+            kinds.contains(&("./mod.js", &ImportKind::Namespace)),
+            "{kinds:?}"
+        );
+        assert!(
+            !kinds
+                .iter()
+                .any(|(_, kind)| matches!(kind, ImportKind::Named(_) | ImportKind::Default)),
+            "a source binding and its re-export name no export: {kinds:?}"
+        );
     }
 
     #[test]
