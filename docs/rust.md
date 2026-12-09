@@ -155,7 +155,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `html` | `report/jscpd-report.html` |
 | `markdown` | `report/jscpd-report.md` |
 | `badge` | `report/jscpd-badge.svg` + `report/jscpd-lines-badge.svg` |
-| `sarif` | `report/jscpd-report.sarif` (GitHub Code Scanning) |
+| `sarif` | `report/jscpd-report.sarif` (GitHub Code Scanning). File paths start at the working directory when the scanned path is inside it (`jscpd ./src` writes `src/a.ts`), so code scanning finds them from the repository root |
 | `codeclimate` (alias `gitlab`) | `report/gl-code-quality-report.json` — CodeClimate issue format, ready for GitLab `artifacts:reports:codequality` |
 | `openmetrics` | `report/jscpd-metrics.txt` — OpenMetrics text format, ready for GitLab `artifacts:reports:metrics` |
 | `ai` | Token-efficient output for LLM pipelines |

@@ -2520,9 +2520,11 @@ fn sarif_includes_original_uri_base_ids() {
     let uri = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
         .as_str()
         .unwrap_or("");
+    // #1353: the URI starts at the working directory, where GitHub code
+    // scanning looks for it, not at the scanned folder.
     assert!(
-        uri == "a.js" || uri == "b.js",
-        "SARIF artifact URI must be scan-root-relative, got: {}",
+        uri == "pkg/a.js" || uri == "pkg/b.js",
+        "SARIF artifact URI must be relative to the working directory, got: {}",
         uri
     );
 
