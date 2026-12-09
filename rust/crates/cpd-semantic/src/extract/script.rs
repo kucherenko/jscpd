@@ -183,6 +183,10 @@ impl<'a> Visit<'a> for Extractor<'_> {
                 self.pending_name = p.key.static_name().map(|n| n.display().to_string());
                 self.name_head(p.key.span().start, Some(p.value.span().start));
             }
+            AstKind::ObjectMethodProperty(m) => {
+                self.pending_name = m.key.static_name().map(|n| n.display().to_string());
+                self.name_head(m.key.span().start, Some(m.value.span.start));
+            }
             AstKind::CallExpression(call) => {
                 if let Some((title, callback)) = test_case(call) {
                     self.pending_name = Some(title);
@@ -238,7 +242,8 @@ impl<'a> Visit<'a> for Extractor<'_> {
             AstKind::VariableDeclarator(_)
             | AstKind::MethodDefinition(_)
             | AstKind::PropertyDefinition(_)
-            | AstKind::ObjectProperty(_) => {
+            | AstKind::ObjectProperty(_)
+            | AstKind::ObjectMethodProperty(_) => {
                 self.pending_name = None;
                 self.pending_head = None;
             }
@@ -438,6 +443,9 @@ mod tests {
         let add = &found[2];
         // A method's text starts at its key.
         assert_eq!(add.head.offset as usize, "export function total(items) { return items.length; }\nconst double = (x) => x * 2;\nclass Cart { ".len());
+        // So does an object method's.
+        let run = &found[3];
+        assert_eq!(run.head.offset as usize, "export function total(items) { return items.length; }\nconst double = (x) => x * 2;\nclass Cart { add(item) { this.items.push(item); } }\nconst obj = { ".len());
     }
 
     #[test]
