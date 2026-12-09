@@ -66,7 +66,7 @@ inputs:
     required: false
     default: "false"
   fail-on-new-clones:
-    description: "Exit 1 when new clones are found (requires baseline or baseline-from-ref). Use 'true' for zero tolerance, or an integer N to allow up to N new clones"
+    description: "Exit 1 when new clones are found (requires baseline or baseline-from-ref). Use 'true' for zero tolerance, or an integer N to allow up to N new clones; 'false' leaves it off"
     required: false
     default: ""
   fail-on-empty:
@@ -86,7 +86,7 @@ inputs:
     required: false
     default: "false"
   exit-code:
-    description: "Exit with code when duplicates found. Use 'true' for default code 1, or an integer like '2' for a custom code"
+    description: "Exit with code when duplicates found. Use 'true' for default code 1, or an integer like '2' for a custom code; 'false' leaves it off"
     required: false
     default: ""
   pattern:
@@ -430,12 +430,14 @@ runs:
             ARGS+=("--history=$INPUT_HISTORY")
           fi
         fi
-        # Fail on new clones: empty=omit, 'true'=bare flag (N=0), integer=value
-        if [ -n "$INPUT_FAIL_ON_NEW_CLONES" ]; then
+        # Fail on new clones: empty or 'false'=omit, 'true'=bare flag (N=0),
+        # integer=value. The value goes after `=`: with a space jscpd takes
+        # only a number as N, and anything else would become a scan path.
+        if [ -n "$INPUT_FAIL_ON_NEW_CLONES" ] && [ "$INPUT_FAIL_ON_NEW_CLONES" != "false" ]; then
           if [ "$INPUT_FAIL_ON_NEW_CLONES" = "true" ]; then
             ARGS+=("--fail-on-new-clones")
           else
-            ARGS+=("--fail-on-new-clones" "$INPUT_FAIL_ON_NEW_CLONES")
+            ARGS+=("--fail-on-new-clones=$INPUT_FAIL_ON_NEW_CLONES")
           fi
         fi
 
@@ -444,12 +446,13 @@ runs:
           ARGS+=("--blame")
         fi
 
-        # Exit code: empty=omit, 'true'=bare flag, integer=value
-        if [ -n "$INPUT_EXIT_CODE" ]; then
+        # Exit code: empty or 'false'=omit, 'true'=bare flag, integer=value,
+        # after `=` like fail-on-new-clones.
+        if [ -n "$INPUT_EXIT_CODE" ] && [ "$INPUT_EXIT_CODE" != "false" ]; then
           if [ "$INPUT_EXIT_CODE" = "true" ]; then
             ARGS+=("--exit-code")
           else
-            ARGS+=("--exit-code" "$INPUT_EXIT_CODE")
+            ARGS+=("--exit-code=$INPUT_EXIT_CODE")
           fi
         fi
 

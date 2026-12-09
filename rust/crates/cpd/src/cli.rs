@@ -187,15 +187,27 @@ impl Cli {
 
         let matches = Cli::command()
             .name(invoked_name())
-            .get_matches_from(join_similarity_ratio(std::env::args_os()));
+            .get_matches_from(join_optional_numbers(std::env::args_os()));
         Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
     }
 }
 
-/// `--similarity 0.7` as `--similarity=0.7`. The ratio is optional, so a
-/// value after a space is taken only when it is a number: `jscpd
-/// --similarity src/` keeps `src/` a path.
-pub fn join_similarity_ratio<I, T>(args: I) -> Vec<std::ffi::OsString>
+/// Whether `value` is a number given to `flag`, one of the flags whose
+/// value is optional and a number, so clap takes it only as `--flag=value`.
+fn is_optional_number(flag: &std::ffi::OsStr, value: &str) -> bool {
+    match flag.to_str() {
+        Some("--similarity") => value.parse::<f64>().is_ok(),
+        Some("--exit-code") => value.parse::<i32>().is_ok(),
+        Some("--fail-on-new-clones") => value.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+/// `--similarity 0.7` as `--similarity=0.7`, and the same for `--exit-code`
+/// and `--fail-on-new-clones`. Their value is optional, so a value after a
+/// space is taken only when it is a number: `jscpd --similarity src/` and
+/// `jscpd --fail-on-new-clones .` keep the path a path.
+pub fn join_optional_numbers<I, T>(args: I) -> Vec<std::ffi::OsString>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString>,
@@ -208,13 +220,15 @@ where
             out.extend(args);
             break;
         }
-        let ratio = (arg == "--similarity")
-            .then(|| args.next_if(|next| next.to_str().is_some_and(|s| s.parse::<f64>().is_ok())))
-            .flatten();
-        match ratio {
-            Some(ratio) => {
-                let mut joined = std::ffi::OsString::from("--similarity=");
-                joined.push(ratio);
+        let number = args.next_if(|next| {
+            next.to_str()
+                .is_some_and(|value| is_optional_number(&arg, value))
+        });
+        match number {
+            Some(number) => {
+                let mut joined = arg;
+                joined.push("=");
+                joined.push(number);
                 out.push(joined);
             }
             None => out.push(arg),
@@ -380,8 +394,16 @@ pub struct Cli {
     #[arg(long, short = 'c')]
     pub config: Option<PathBuf>,
 
-    /// Exit with code if duplicates found (default code: 1)
-    #[arg(long, num_args(0..=1), default_missing_value = "1")]
+    /// Exit with code if duplicates found (default code: 1). A number after
+    /// the flag is the code, so write the paths before it or the code as
+    /// --exit-code=N
+    #[arg(
+        long,
+        value_name = "CODE",
+        num_args(0..=1),
+        default_missing_value = "1",
+        require_equals = true
+    )]
     pub exit_code: Option<i32>,
 
     /// Maximum duplication percentage before exit 1
@@ -404,8 +426,15 @@ pub struct Cli {
     pub update_baseline: bool,
 
     /// Exit 1 when more than N new clones are found (default N: 0; requires
-    /// --baseline, --baseline-from-ref or --changed)
-    #[arg(long, value_name = "N", num_args(0..=1), default_missing_value = "0")]
+    /// --baseline, --baseline-from-ref or --changed). A number after the flag
+    /// is N, so write the paths before it or N as --fail-on-new-clones=N
+    #[arg(
+        long,
+        value_name = "N",
+        num_args(0..=1),
+        default_missing_value = "0",
+        require_equals = true
+    )]
     pub fail_on_new_clones: Option<u64>,
 
     /// Exit 1 when the scan analyzes no files: the paths exist but nothing
@@ -2057,9 +2086,28 @@ mod tests {
     }
 
     #[test]
+    fn optional_number_flags_leave_a_following_path_a_path() {
+        let parse = |args: &[&str]| Cli::parse_from(join_optional_numbers(args.iter().copied()));
+
+        let cli = parse(&["cpd", "--baseline", "b.json", "--fail-on-new-clones", "."]);
+        assert_eq!(cli.fail_on_new_clones, Some(0));
+        assert_eq!(cli.paths, vec![PathBuf::from(".")]);
+        let cli = parse(&["cpd", "--exit-code", "src"]);
+        assert_eq!(cli.exit_code, Some(1));
+        assert_eq!(cli.paths, vec![PathBuf::from("src")]);
+
+        let cli = parse(&["cpd", "--fail-on-new-clones", "3", "--exit-code", "7", "."]);
+        assert_eq!(cli.fail_on_new_clones, Some(3));
+        assert_eq!(cli.exit_code, Some(7));
+        assert_eq!(cli.paths, vec![PathBuf::from(".")]);
+        let cli = parse(&["cpd", ".", "--fail-on-new-clones=2", "--exit-code=4"]);
+        assert_eq!((cli.fail_on_new_clones, cli.exit_code), (Some(2), Some(4)));
+    }
+
+    #[test]
     fn similarity_flag_and_config() {
         let options = |args: &[&str], config: &str| {
-            let cli = Cli::parse_from(join_similarity_ratio(args.iter().copied()));
+            let cli = Cli::parse_from(join_optional_numbers(args.iter().copied()));
             let config: ConfigFile = serde_json::from_str(config).unwrap();
             let opts = crate::options::Options::from_cli_and_config(&cli, &config);
             (opts.similarity, opts.min_nodes)
@@ -2170,7 +2218,7 @@ mod tests {
     #[test]
     fn semantic_flags_and_config_section() {
         let options = |args: &[&str], config: &str| {
-            let cli = Cli::parse_from(join_similarity_ratio(args.iter().copied()));
+            let cli = Cli::parse_from(join_optional_numbers(args.iter().copied()));
             let file: ConfigFile = serde_json::from_str(config).unwrap();
             crate::options::Options::from_cli_and_config(&cli, &file).semantic
         };
