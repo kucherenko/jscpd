@@ -469,7 +469,7 @@ Isolation groups use the nested-array form in the config file: `"skipIsolated": 
 
 The `boundaries` key holds rules that keep the code of a module, a folder, a file or a method out of other places; see [Boundaries](#boundaries).
 
-Config discovery order: `--config <path>` → `.jscpd.json` → `.config/jscpd.json` (the [dot-config convention](https://dot-config.github.io/), also accepts `.config/.jscpd.json`) → the `jscpd` key in `package.json`.
+Config discovery order: `--config <path>` → `.jscpd.json` → `.config/jscpd.json` (the [dot-config convention](https://dot-config.github.io/), also accepts `.config/.jscpd.json`) → the `jscpd` key in `package.json`. A config file that is not valid JSON stops the run with exit code 1, whether it was given with `--config` or found; a `package.json` that is not valid JSON is only a warning, since it may hold no `jscpd` key.
 
 ### Ignoring source regions
 

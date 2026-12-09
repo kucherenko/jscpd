@@ -1088,6 +1088,29 @@ pub(crate) struct ConfigResult {
     pub diagnostics: Vec<ConfigDiagnostic>,
 }
 
+impl ConfigResult {
+    /// Whether a CLI run stops on this config. A config file jscpd cannot
+    /// read stops the run whether it was named with --config or found in
+    /// the working directory: going on with defaults would drop its
+    /// threshold and ignores, and a CI gate would pass without them. The
+    /// one exception is a `package.json` that does not parse: it may hold
+    /// no `jscpd` section at all, so it stays a warning.
+    pub fn stops_cli_run(&self) -> bool {
+        let package_json_is_the_config =
+            matches!(self.source, Some(ConfigSource::AutoPackageJson(_)));
+        self.diagnostics.iter().any(|d| match d {
+            ConfigDiagnostic::ParseError { source, .. }
+                if !package_json_is_the_config
+                    && !matches!(self.source, Some(ConfigSource::Explicit(_)))
+                    && source.file_name() == Some(std::ffi::OsStr::new("package.json")) =>
+            {
+                false
+            }
+            d => d.is_fatal(),
+        })
+    }
+}
+
 pub(crate) fn print_diagnostics(diagnostics: &[ConfigDiagnostic]) {
     for d in diagnostics {
         eprintln!("{}", d);
@@ -1548,9 +1571,9 @@ fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
 /// a config beside the scanned path (e.g. `fixtures/.jscpd.json` with
 /// `"silent": true`) must not change what `jscpd fixtures` prints.
 /// Reports diagnostics for any errors encountered (IO, parse, unknown fields, invalid values).
-/// For explicit --config paths, all diagnostics are fatal (caller should exit with code 1).
-/// For auto-discovered configs, diagnostics are warnings and the cascade falls through
-/// to the next source on IO/parse errors.
+/// A config file that cannot be parsed is fatal whether it was named with --config or
+/// discovered (see [`ConfigResult::stops_cli_run`]); for a discovered one the cascade
+/// still falls through to the next source, so every broken file is reported.
 /// Paths in the config file are resolved relative to the config file's directory,
 /// matching jscpd v4 behavior.
 pub fn load_config(path: Option<&Path>) -> ConfigResult {
