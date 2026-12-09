@@ -394,8 +394,16 @@ pub struct Cli {
     #[arg(long, short = 'c')]
     pub config: Option<PathBuf>,
 
-    /// Exit with code if duplicates found (default code: 1)
-    #[arg(long, num_args(0..=1), default_missing_value = "1", require_equals = true)]
+    /// Exit with code if duplicates found (default code: 1). A number after
+    /// the flag is the code, so write the paths before it or the code as
+    /// --exit-code=N
+    #[arg(
+        long,
+        value_name = "CODE",
+        num_args(0..=1),
+        default_missing_value = "1",
+        require_equals = true
+    )]
     pub exit_code: Option<i32>,
 
     /// Maximum duplication percentage before exit 1
@@ -418,7 +426,8 @@ pub struct Cli {
     pub update_baseline: bool,
 
     /// Exit 1 when more than N new clones are found (default N: 0; requires
-    /// --baseline, --baseline-from-ref or --changed)
+    /// --baseline, --baseline-from-ref or --changed). A number after the flag
+    /// is N, so write the paths before it or N as --fail-on-new-clones=N
     #[arg(
         long,
         value_name = "N",
