@@ -71,6 +71,7 @@ Uploads SARIF results to GitHub Code Scanning by default. See [CI & Pre-Commit H
 | [Editors](docs/editors.md) | `jscpd --lsp`, the language server: setup for Neovim, Helix, Sublime Text, Emacs and JetBrains IDEs |
 | [Programming API](docs/api.md) | Rust API (`cpd-finder` crate) |
 | [CI & Pre-Commit Hooks](docs/ci-and-hooks.md) | GitHub Action, Docker image, pre-commit hooks |
+| [Monorepos](docs/monorepos.md) | Root or per-package runs, `--skip-isolated`, Turborepo task settings |
 | [Packages](docs/packages.md) | npm packages and crates that make up a release |
 | [Supported formats](FORMATS.md) | All 224 formats with their file extensions |
 | [Runnable demos](fixtures) | One `fixtures/<feature>-demo/` directory per feature, each README lists the commands with their expected output |
