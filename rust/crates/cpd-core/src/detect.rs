@@ -77,9 +77,8 @@ pub fn detect(files: &[SourceFile], min_tokens: usize) -> Vec<CpdClone> {
 
 /// Detect clones with extended options.
 ///
-/// - `min_lines`: reject clones whose fragment line span is shorter than this.
-///   The line span is `end.line - start.line`; a clone is kept only if this value
-///   is >= `min_lines`. This mirrors jscpd's `LinesLengthCloneValidator`.
+/// - `min_lines`: reject clones whose fragment spans fewer lines than this.
+///   The lines are counted as reported, `end.line - start.line + 1`.
 /// - `filters`: path-based clone pair filters ([`PathFilters`]).
 pub fn detect_with_options(
     files: &[SourceFile],
@@ -961,9 +960,7 @@ fn reach_back(
 
 /// Flush an open clone to the clones list.
 ///
-/// A clone is rejected if its line span is shorter than `min_lines`.
-/// The line span is measured as `end.line - start.line` (which equals
-/// `number_of_lines - 1`). Mirrors jscpd's `LinesLengthCloneValidator`.
+/// A clone is rejected if it spans fewer than `min_lines` lines.
 /// A clone whose names match consistently only in parts is reported as
 /// those parts, each of `min_tokens` tokens at least (see
 /// [`consistent_runs`]).
@@ -1054,11 +1051,9 @@ fn push_clone(
         fragment_b.range,
     );
 
-    // min_lines filter: reject clones whose fragment A line span is shorter than min_lines.
-    // Mirrors jscpd's LinesLengthCloneValidator which checks only duplicationA:
-    //   duplicationA.end.line - duplicationA.start.line >= minLines
+    // min_lines filter: reject clones whose fragment A spans fewer than min_lines lines.
     if min_lines > 0 {
-        let lines = fragment_a.end.line as usize - fragment_a.start.line as usize;
+        let lines = fragment_a.end.line as usize - fragment_a.start.line as usize + 1;
         if lines < min_lines {
             return;
         }
@@ -1111,7 +1106,7 @@ fn consistent_runs(
     // Whether tokens `from..to` would make a clone big enough to report.
     let reported = |from: usize, to: usize| {
         let (first, last) = (&a.spans[a_start + from].0, &a.spans[a_start + to - 1].1);
-        to - from >= min_tokens && last.line.saturating_sub(first.line) as usize >= min_lines
+        to - from >= min_tokens && last.line.saturating_sub(first.line) as usize + 1 >= min_lines
     };
     let mut runs = Vec::new();
     let mut from = 0;
@@ -2269,8 +2264,17 @@ mod tests {
         let a = [t[5..].to_vec(), t.clone()].concat();
         let c = [t.clone(), t].concat();
         let group = vec![token_per_line("a", a), token_per_line("c", c)];
-        let clones = detect_prepared(vec![group], 5, 10, &PathFilters::default());
+        let clones = detect_prepared(vec![group], 5, 11, &PathFilters::default());
         assert_eq!(ranges_between(&clones, "a", "c"), [([0, 14], [5, 19])]);
+    }
+
+    /// A clone of exactly `--min-lines` lines is reported (issue #1356).
+    #[test]
+    fn a_clone_of_min_lines_lines_is_reported() {
+        let t: Vec<u64> = (100..105).collect();
+        let group = vec![token_per_line("a", t.clone()), token_per_line("b", t)];
+        let clones = detect_prepared(vec![group], 5, 5, &PathFilters::default());
+        assert_eq!(ranges_between(&clones, "a", "b"), [([0, 4], [0, 4])]);
     }
 
     /// Two copies in one file give the clone the file gives scanned alone,
