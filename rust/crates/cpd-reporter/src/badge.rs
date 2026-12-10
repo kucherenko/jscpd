@@ -2,15 +2,20 @@
 
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::shared::Style;
 use cpd_core::health::Health;
 use cpd_core::models::CpdClone;
 use std::{fs, path::Path};
 
-pub struct BadgeReporter;
+pub struct BadgeReporter {
+    style: Style,
+}
 
 impl BadgeReporter {
-    pub fn new(_opts: &ReporterOptions) -> Self {
-        Self
+    pub fn new(opts: &ReporterOptions) -> Self {
+        Self {
+            style: Style::new(opts.no_colors),
+        }
     }
 }
 
@@ -37,8 +42,11 @@ impl Reporter for BadgeReporter {
         fs::write(output_dir.join("jscpd-lines-badge.svg"), lines_badge)?;
 
         println!(
-            "\x1b[32mBadge saved to {}\x1b[39m",
-            output_dir.join("jscpd-badge.svg").display()
+            "{}",
+            self.style.green_prefix(&format!(
+                "Badge saved to {}",
+                output_dir.join("jscpd-badge.svg").display()
+            ))
         );
         Ok(())
     }

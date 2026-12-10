@@ -356,6 +356,63 @@ fn config_files_that_all_fail_to_read_stop_the_run() {
 }
 
 #[test]
+fn console_colors_follow_the_terminal_no_color_and_force_color() {
+    // The test reads cpd's stdout through a pipe, so it is not a terminal.
+    let (root, dir) = greet_root("console-colors", "src");
+    let run = |env: &[(&str, &str)]| {
+        let mut command = Command::new(cpd_bin());
+        command
+            .args([
+                "--min-tokens",
+                "10",
+                "--reporters",
+                "console,badge",
+                "--output",
+            ])
+            .arg(root.join("report"))
+            .arg(&dir)
+            .env_remove("NO_COLOR")
+            .env_remove("FORCE_COLOR");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().expect("failed to run cpd");
+        assert!(output.status.success(), "{env:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let piped = run(&[]);
+    let forced = run(&[("FORCE_COLOR", "1")]);
+    let forced_off = run(&[("FORCE_COLOR", "0"), ("NO_COLOR", "")]);
+    let no_color_forced = run(&[("NO_COLOR", "1"), ("FORCE_COLOR", "1")]);
+    let flag_wins = {
+        let mut command = Command::new(cpd_bin());
+        let output = command
+            .args(["--min-tokens", "10", "--no-colors"])
+            .arg(&dir)
+            .env("FORCE_COLOR", "1")
+            .output()
+            .expect("failed to run cpd");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    std::fs::remove_dir_all(&root).ok();
+    for (name, text) in [
+        ("piped", &piped),
+        ("FORCE_COLOR=0", &forced_off),
+        ("--no-colors", &flag_wins),
+    ] {
+        assert!(text.contains("Found 1"), "{name}: {text}");
+        assert!(!text.contains('\x1b'), "{name}: {text}");
+    }
+    for (name, text) in [
+        ("FORCE_COLOR=1", &forced),
+        ("NO_COLOR=1 FORCE_COLOR=1", &no_color_forced),
+    ] {
+        assert!(text.contains("\x1b[1m"), "{name}: {text}");
+        assert!(text.contains("\x1b[32mBadge saved to"), "{name}: {text}");
+    }
+}
+
+#[test]
 fn a_package_json_that_does_not_parse_is_only_a_warning() {
     // It may hold no jscpd section at all, so the run goes on.
     let dir = config_dir(
