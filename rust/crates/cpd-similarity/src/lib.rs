@@ -615,7 +615,7 @@ impl SimilarityIndex {
 }
 
 fn eligible(form: &Form, min_nodes: u32, min_lines: u32) -> bool {
-    form.nodes >= min_nodes && form.line_span() >= min_lines
+    form.nodes >= min_nodes && form.line_span() + 1 >= min_lines
 }
 
 /// Two units of one file over the same lines: Clojure forms on one line.
@@ -917,6 +917,24 @@ mod tests {
         assert_eq!(structure.language, "python");
         assert_eq!(structure.shared, structure.total);
         assert_eq!(found.reported.len(), 1);
+    }
+
+    #[test]
+    fn units_of_exactly_min_lines_lines_pair() {
+        let sources = vec![
+            source("a.py", "python", ALPHA),
+            source("b.py", "python", BETA),
+        ];
+        let found = find_similar(
+            sources,
+            DEFAULT_THRESHOLD,
+            20,
+            6,
+            &[],
+            &PathFilters::default(),
+            true,
+        );
+        assert_eq!(found.all.len(), 1);
     }
 
     #[test]

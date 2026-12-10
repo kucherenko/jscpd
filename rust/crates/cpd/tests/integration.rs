@@ -3347,7 +3347,9 @@ fn setup_baseline_scan(suffix: &str) -> (PathBuf, PathBuf) {
 
 /// Add a second, distinct duplicated pair to the scan dir.
 fn add_new_duplicate(scan: &std::path::Path) {
-    let body = dup_function("fresh").replace("alpha", "omega");
+    let body = dup_function("fresh")
+        .replace("alpha", "omega")
+        .replace("fifth", "sixth");
     std::fs::write(scan.join("c.js"), &body).unwrap();
     std::fs::write(scan.join("d.js"), &body).unwrap();
 }
