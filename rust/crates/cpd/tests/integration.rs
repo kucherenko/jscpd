@@ -274,6 +274,110 @@ fn root_config_wins_over_dot_config_subfolder() {
 }
 
 #[test]
+fn a_discovered_config_that_does_not_parse_stops_the_run() {
+    // Going on with defaults would drop the file's threshold and ignores, and
+    // a CI gate would pass without them, so this exits 1 like --config does.
+    let dir = config_dir(
+        "broken-discovered-config",
+        &[
+            (".jscpd.json", "{\n  \"threshold\": 0,\n}\n"),
+            ("a.js", "const a = 1;\n"),
+        ],
+    );
+    let Some(output) = run_cpd_in_dir(&dir) else {
+        return;
+    };
+    std::fs::remove_dir_all(&dir).ok();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("config file .jscpd.json"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_broken_config_passed_over_for_a_good_one_is_only_a_warning() {
+    // The run uses the first config file that reads, and names the broken one.
+    let broken = "{\n  \"threshold\": 0,\n}\n";
+    for (name, good, used) in [
+        (
+            "broken-then-dot-config",
+            (".config/jscpd.json", "{ \"minTokens\": 10 }\n"),
+            ".config/jscpd.json",
+        ),
+        (
+            "broken-then-package-json",
+            ("package.json", "{ \"jscpd\": { \"minTokens\": 10 } }\n"),
+            "package.json",
+        ),
+    ] {
+        let dir = config_dir(
+            name,
+            &[(".jscpd.json", broken), good, ("a.js", "const a = 1;\n")],
+        );
+        let Some(output) = run_cpd_in_dir(&dir) else {
+            return;
+        };
+        std::fs::remove_dir_all(&dir).ok();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{name}: {stderr}");
+        assert!(
+            stderr.contains(&format!("Using config from {used}"))
+                && stderr.contains("config file .jscpd.json line 3"),
+            "{name}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn config_files_that_all_fail_to_read_stop_the_run() {
+    // A .jscpd.json in UTF-16, as Windows PowerShell 5 writes `echo '{}' >
+    // .jscpd.json`, cannot be read; it is not a missing file.
+    let dir = config_dir(
+        "unreadable-configs",
+        &[
+            (".config/jscpd.json", "{ \"minTokens\": 10, }\n"),
+            ("a.js", "const a = 1;\n"),
+        ],
+    );
+    std::fs::write(dir.join(".jscpd.json"), b"\xff\xfe{\x00}\x00").unwrap();
+    let Some(output) = run_cpd_in_dir(&dir) else {
+        return;
+    };
+    std::fs::remove_dir_all(&dir).ok();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("config file .jscpd.json:")
+            && stderr.contains("config file .config/jscpd.json line 1"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
+fn a_package_json_that_does_not_parse_is_only_a_warning() {
+    // It may hold no jscpd section at all, so the run goes on.
+    let dir = config_dir(
+        "broken-package-json",
+        &[
+            ("package.json", "{ \"name\": \"x\", }\n"),
+            ("a.js", "const a = 1;\n"),
+        ],
+    );
+    let Some(output) = run_cpd_in_dir(&dir) else {
+        return;
+    };
+    std::fs::remove_dir_all(&dir).ok();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr: {stderr}");
+    assert!(
+        stderr.contains("config file package.json"),
+        "stderr: {stderr}"
+    );
+}
+
+#[test]
 fn a_config_beside_the_scanned_path_is_not_read() {
     // `npx jscpd ../project` reads config from the working directory only; a
     // `.jscpd.json` inside the scanned project (fixtures/ has one with
