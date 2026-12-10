@@ -2426,6 +2426,17 @@ mod tests {
     );
 
     #[test]
+    fn colors_follow_no_color_force_color_and_the_terminal() {
+        use crate::options::env_disables_colors;
+        assert!(!env_disables_colors(None, None, true));
+        assert!(env_disables_colors(None, None, false));
+        assert!(env_disables_colors(Some("1"), None, true));
+        assert!(!env_disables_colors(Some(""), None, true));
+        assert!(!env_disables_colors(Some("1"), Some("1"), false));
+        assert!(env_disables_colors(None, Some("0"), false));
+    }
+
+    #[test]
     fn no_tips_default_and_env_vars_in_options() {
         // The default and the env-var cases share one test so their env
         // mutations cannot race under `cargo test`'s threaded runner.

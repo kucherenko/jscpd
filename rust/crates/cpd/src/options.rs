@@ -1,6 +1,7 @@
 // options.rs — normalized runtime configuration for cpd, merged from CLI and config file
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use super::cli::{DeadCodeSetting, IdentifierMatching};
@@ -329,7 +330,13 @@ impl Options {
             follow_symlinks: cli.follow_symlinks || config.follow_symlinks.unwrap_or(false),
             max_size,
             workers: cli.workers,
-            no_colors: cli.no_colors || config.no_colors.unwrap_or(false),
+            no_colors: cli.no_colors
+                || config.no_colors.unwrap_or(false)
+                || env_disables_colors(
+                    std::env::var("NO_COLOR").ok().as_deref(),
+                    std::env::var("FORCE_COLOR").ok().as_deref(),
+                    std::io::stdout().is_terminal(),
+                ),
             absolute: cli.absolute || config.absolute.unwrap_or(false),
             ignore_case: cli.ignore_case || config.ignore_case.unwrap_or(false),
             ignore_identifiers: identifiers != IdentifierMatching::Off,
@@ -452,6 +459,18 @@ fn semantic_download(cli: &super::cli::Cli) -> DownloadRequest {
 /// `--semantic` and its tuning flags laid over the config file's `semantic`
 /// section, with `model` (from the command line) over the section's model.
 /// Whether the mode is on is decided by the caller.
+/// Colours are off when `NO_COLOR` is set or stdout is not a terminal,
+/// unless `FORCE_COLOR` (other than `0`) asks for them.
+pub(crate) fn env_disables_colors(
+    no_color: Option<&str>,
+    force_color: Option<&str>,
+    stdout_is_terminal: bool,
+) -> bool {
+    let forced = force_color.is_some_and(|v| v != "0");
+    let no_color = no_color.is_some_and(|v| !v.is_empty());
+    !forced && (no_color || !stdout_is_terminal)
+}
+
 pub(crate) fn semantic_options(
     cli: &super::cli::Cli,
     config: &super::cli::ConfigFile,
