@@ -456,21 +456,24 @@ fn semantic_download(cli: &super::cli::Cli) -> DownloadRequest {
     }
 }
 
-/// `--semantic` and its tuning flags laid over the config file's `semantic`
-/// section, with `model` (from the command line) over the section's model.
-/// Whether the mode is on is decided by the caller.
-/// Colours are off when `NO_COLOR` is set or stdout is not a terminal,
-/// unless `FORCE_COLOR` (other than `0`) asks for them.
+/// Whether the environment turns the console colors off, as in 4.x.
+/// `FORCE_COLOR` decides when it is set: `0` or `false` turns them off, any
+/// other value on, as in Node. Without it the colors are off when `NO_COLOR`
+/// is set and not empty, or when stdout is not a terminal.
 pub(crate) fn env_disables_colors(
     no_color: Option<&str>,
     force_color: Option<&str>,
     stdout_is_terminal: bool,
 ) -> bool {
-    let forced = force_color.is_some_and(|v| v != "0");
-    let no_color = no_color.is_some_and(|v| !v.is_empty());
-    !forced && (no_color || !stdout_is_terminal)
+    match force_color {
+        Some(force) => matches!(force, "0" | "false"),
+        None => no_color.is_some_and(|v| !v.is_empty()) || !stdout_is_terminal,
+    }
 }
 
+/// `--semantic` and its tuning flags laid over the config file's `semantic`
+/// section, with `model` (from the command line) over the section's model.
+/// Whether the mode is on is decided by the caller.
 pub(crate) fn semantic_options(
     cli: &super::cli::Cli,
     config: &super::cli::ConfigFile,
@@ -583,6 +586,33 @@ mod report_name_tests {
             "gl-code-quality-report",
         ] {
             assert!(report_name_problem(name).is_some(), "{name:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod color_env_tests {
+    use super::env_disables_colors;
+
+    #[test]
+    fn colors_follow_no_color_force_color_and_the_terminal() {
+        // (NO_COLOR, FORCE_COLOR, stdout is a terminal) -> colors off
+        let cases = [
+            (None, None, true, false),
+            (None, None, false, true),
+            (Some("1"), None, true, true),
+            (Some(""), None, true, false),
+            (Some("1"), Some("1"), false, false),
+            (None, Some(""), false, false),
+            (None, Some("0"), true, true),
+            (None, Some("false"), true, true),
+        ];
+        for (no_color, force_color, terminal, off) in cases {
+            assert_eq!(
+                env_disables_colors(no_color, force_color, terminal),
+                off,
+                "NO_COLOR={no_color:?} FORCE_COLOR={force_color:?} terminal={terminal}"
+            );
         }
     }
 }
