@@ -2640,6 +2640,42 @@ fn report_snippets_populated_when_scan_root_differs_from_cwd() {
 }
 
 #[test]
+fn sarif_paths_start_at_the_repository_root_with_git_root() {
+    // #1353: a run inside a package of a monorepo wrote `src/a.js`, and
+    // GitHub code scanning looked for it at the root of the repository.
+    if maybe_bin().is_none() {
+        return;
+    }
+    let (root, package) = greet_root("sarif-git-root", "packages/app/src");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let package = package.parent().unwrap();
+    let uris = |extra: &[&str]| {
+        let out = root.join(format!("report{}", extra.len()));
+        let mut args = vec!["src", "--min-tokens", "10", "--reporters", "sarif"];
+        args.extend_from_slice(extra);
+        args.extend(["--output", out.to_str().unwrap()]);
+        run_ok_in(package, &args);
+        let parsed = read_json(&out.join("jscpd-report.sarif"));
+        let mut uris: Vec<String> = parsed["runs"][0]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["location"]["uri"].as_str().unwrap().to_string())
+            .collect();
+        uris.sort();
+        uris
+    };
+    let from_package = uris(&[]);
+    let from_root = uris(&["--git-root"]);
+    std::fs::remove_dir_all(&root).ok();
+    assert_eq!(from_package, ["src/a.js", "src/b.js"]);
+    assert_eq!(
+        from_root,
+        ["packages/app/src/a.js", "packages/app/src/b.js"]
+    );
+}
+
+#[test]
 fn sarif_includes_original_uri_base_ids() {
     if maybe_bin().is_none() {
         return;
@@ -2681,9 +2717,11 @@ fn sarif_includes_original_uri_base_ids() {
     let uri = run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
         .as_str()
         .unwrap_or("");
+    // #1353: the URI starts at the working directory, where GitHub code
+    // scanning looks for it, not at the scanned folder.
     assert!(
-        uri == "a.js" || uri == "b.js",
-        "SARIF artifact URI must be scan-root-relative, got: {}",
+        uri == "pkg/a.js" || uri == "pkg/b.js",
+        "SARIF artifact URI must be relative to the working directory, got: {}",
         uri
     );
 

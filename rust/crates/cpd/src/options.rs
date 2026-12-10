@@ -74,6 +74,8 @@ pub struct Options {
     pub workers: Option<usize>,
     pub no_colors: bool,
     pub absolute: bool,
+    /// SARIF paths start at the repository root, not the working directory.
+    pub git_root: bool,
     pub ignore_case: bool,
     pub ignore_identifiers: bool,
     /// With `ignore_identifiers`, any name matches any other
@@ -338,6 +340,7 @@ impl Options {
                     std::io::stdout().is_terminal(),
                 ),
             absolute: cli.absolute || config.absolute.unwrap_or(false),
+            git_root: cli.git_root || config.git_root.unwrap_or(false),
             ignore_case: cli.ignore_case || config.ignore_case.unwrap_or(false),
             ignore_identifiers: identifiers != IdentifierMatching::Off,
             blind_identifiers: identifiers == IdentifierMatching::Blind,

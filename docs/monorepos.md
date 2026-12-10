@@ -80,6 +80,21 @@ Turborepo runs a package task in the package folder, and jscpd reads `.jscpd.jso
 
 Without `$TURBO_ROOT$/.jscpd.json` in `inputs`, a change to the root config is a cache hit and the old result is replayed.
 
+### SARIF from a package run
+
+GitHub code scanning reads the file paths of a SARIF report from the repository root. A per-package run starts them at the package folder, `src/a.ts`, and the alerts point at files that are not there. Add `--git-root`, or `"gitRoot": true` to the shared config, so the paths start at the repository root.
+
+`package.json` of each package:
+
+```json
+{ "scripts": { "dup": "jscpd src --git-root --reporters console,sarif --output report" } }
+```
+
+| Run in `packages/app` | Path in `report/jscpd-report.sarif` |
+|---|---|
+| `jscpd src` | `src/a.ts` |
+| `jscpd src --git-root` | `packages/app/src/a.ts` |
+
 ### Root task for cross-package clones
 
 Define the task on the root package with the `//#` prefix and add a script to the root `package.json`. This run starts at the root, so it reads the root `.jscpd.json` as is.
