@@ -63,10 +63,10 @@ pub struct SarifReporter {
     threshold: Option<f64>,
     /// `--report-name` with this report's extension.
     file_name: String,
-    /// The folder URIs start from when a scan path lies inside it: the
-    /// working directory, which is the repository root in a CI checkout.
-    /// GitHub code scanning reads a relative URI from the repository root,
-    /// so `jscpd ./src` must write `src/a.ts`, not `a.ts`.
+    /// The folder URIs start from when a scan path lies inside it, from
+    /// [`ReporterOptions::sarif_root`]. GitHub code scanning reads a relative
+    /// URI from the repository root, so `jscpd ./src` must write `src/a.ts`,
+    /// not `a.ts`.
     base: Option<PathBuf>,
 }
 
@@ -79,7 +79,7 @@ impl SarifReporter {
             error_tokens: opts.sarif_error_tokens,
             threshold: opts.threshold,
             file_name: opts.report_file("sarif"),
-            base: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
+            base: opts.sarif_root.clone(),
         }
     }
 
@@ -124,6 +124,33 @@ impl SarifReporter {
     }
 }
 
+/// A scan root as the `file:` URI of a folder, with the trailing slash
+/// SARIF wants in `originalUriBaseIds`: `/repo` is `file:///repo/`, and on
+/// Windows `C:\repo` and its canonical form `\\?\C:\repo` are
+/// `file:///C:/repo/`, a share `\\server\x` or `\\?\UNC\server\x` is
+/// `file://server/x/`.
+fn folder_file_uri(root: &str) -> String {
+    let path = root.replace('\\', "/");
+    let path = if let Some(share) = path.strip_prefix("//?/UNC/") {
+        format!("//{share}")
+    } else if let Some(local) = path.strip_prefix("//?/") {
+        local.to_string()
+    } else {
+        path
+    };
+    let mut uri = if let Some(share) = path.strip_prefix("//") {
+        format!("file://{share}")
+    } else if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    };
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    uri
+}
+
 fn make_region(frag: &cpd_core::models::Fragment) -> Value {
     json!({
         "startLine": frag.start.line,
@@ -166,6 +193,19 @@ impl Reporter for SarifReporter {
         let mut seen_artifacts: Vec<(Option<String>, String)> = Vec::new();
         let mut root_to_base_id: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        // `%SRCROOT%` is the folder URIs start from; scan paths outside it
+        // get `%SRCROOT1%`, `%SRCROOT2%`, ... When no URI starts there, the
+        // first scan path seen gets `%SRCROOT%`.
+        let base_root = self
+            .base
+            .as_ref()
+            .map(|b| b.to_string_lossy().into_owned())
+            .filter(|base| {
+                clones
+                    .iter()
+                    .flat_map(|c| [&c.fragment_a, &c.fragment_b])
+                    .any(|f| self.artifact_uri(f).0.as_ref() == Some(base))
+            });
 
         let make_artifact_loc = |frag: &cpd_core::models::Fragment,
                                  seen: &mut Vec<(Option<String>, String)>,
@@ -182,15 +222,16 @@ impl Reporter for SarifReporter {
             };
             let mut loc = json!({ "uri": uri, "index": idx });
             if let Some(root) = root {
-                let next_id = roots.len();
+                let is_base = match &base_root {
+                    Some(base) => *base == root,
+                    None => roots.is_empty(),
+                };
+                let others = roots.values().filter(|id| *id != "%SRCROOT%").count();
                 let base_id = roots
                     .entry(root)
-                    .or_insert_with(|| {
-                        if next_id == 0 {
-                            "%SRCROOT%".to_string()
-                        } else {
-                            format!("%SRCROOT{}%", next_id)
-                        }
+                    .or_insert_with(|| match is_base {
+                        true => "%SRCROOT%".to_string(),
+                        false => format!("%SRCROOT{}%", others + 1),
                     })
                     .clone();
                 loc["uriBaseId"] = json!(base_id);
@@ -278,16 +319,7 @@ impl Reporter for SarifReporter {
 
         let mut original_uri_base_ids = json!({});
         for (root, base_id) in &root_to_base_id {
-            let uri = if root.starts_with('/') {
-                format!("file://{}/", root)
-            } else {
-                let mut s = root.clone();
-                if !s.ends_with('\\') && !s.ends_with('/') {
-                    s.push('\\');
-                }
-                s
-            };
-            original_uri_base_ids[base_id] = json!({ "uri": uri });
+            original_uri_base_ids[base_id] = json!({ "uri": folder_file_uri(root) });
         }
 
         // The duplicate-code rule is always declared; the others only when a
@@ -563,13 +595,35 @@ mod tests {
             "jscpd-report.sarif",
             &[clone],
             &stats_with_pct(0.0, 0),
-            |_| {},
-            |opts| SarifReporter {
-                base: Some(PathBuf::from(base)),
-                ..SarifReporter::new(opts)
-            },
+            |opts| opts.sarif_root = Some(PathBuf::from(base)),
+            SarifReporter::new,
         );
         serde_json::from_str(&content).unwrap()
+    }
+
+    #[test]
+    fn the_folder_uris_start_from_is_srcroot_whatever_root_comes_first() {
+        let mut clone = make_clone();
+        clone.fragment_a.source_root = Some("/elsewhere".to_string());
+        clone.fragment_b.source_root = Some("/repo/lib".to_string());
+        let parsed = sarif_with_base(clone, "/repo");
+        let bases = &parsed["runs"][0]["originalUriBaseIds"];
+        assert_eq!(bases["%SRCROOT%"]["uri"], "file:///repo/", "{bases}");
+        assert_eq!(bases["%SRCROOT1%"]["uri"], "file:///elsewhere/", "{bases}");
+    }
+
+    #[test]
+    fn scan_roots_become_folder_file_uris() {
+        for (root, uri) in [
+            ("/repo", "file:///repo/"),
+            ("/repo/", "file:///repo/"),
+            (r"C:\work\repo", "file:///C:/work/repo/"),
+            (r"\\?\C:\work\repo", "file:///C:/work/repo/"),
+            (r"\\server\share\repo", "file://server/share/repo/"),
+            (r"\\?\UNC\server\share\repo", "file://server/share/repo/"),
+        ] {
+            assert_eq!(folder_file_uri(root), uri, "{root}");
+        }
     }
 
     #[test]

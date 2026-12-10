@@ -917,6 +917,7 @@ fn detect_and_report(
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
         sarif_error_tokens: opts.sarif_error_tokens,
         report_name: opts.report_name.clone(),
+        sarif_root: sarif_root(opts),
     };
     let plan = plan_reporters(opts);
     let ctx = ReportContext::new(&statistics, elapsed)
@@ -1105,6 +1106,7 @@ fn scan_options(opts: &Options) -> serde_json::Value {
         "workers",
         "no_colors",
         "absolute",
+        "git_root",
         "no_tips",
         "silent",
         "summary",
@@ -1481,6 +1483,31 @@ fn relativize_to_scan_root(
         }
     }
     fragment.source_id = strip_dot_prefix(&fragment.source_id);
+}
+
+/// The folder SARIF file paths start from when a scan path lies inside it
+/// (#1353): the working directory, or with --git-root the root of the
+/// repository that holds it, so a run inside a package of a monorepo writes
+/// `packages/app/src/a.ts` where GitHub code scanning looks for it.
+fn sarif_root(opts: &Options) -> Option<PathBuf> {
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .ok()?;
+    if !opts.git_root {
+        return Some(cwd);
+    }
+    match find_vcs_root(&cwd) {
+        Some((root, _)) => Some(root),
+        None => {
+            if opts.reporters.iter().any(|r| r == "sarif") {
+                eprintln!(
+                    "Warning: --git-root: {} is not in a git repository, SARIF paths start there",
+                    cwd.display()
+                );
+            }
+            Some(cwd)
+        }
+    }
 }
 
 /// What the nearest version control folder above a path belongs to.

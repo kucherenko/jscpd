@@ -491,6 +491,10 @@ pub struct Cli {
     #[arg(long, short = 'a')]
     pub absolute: bool,
 
+    /// Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning finds the files. Outside a repository the paths start at the working directory
+    #[arg(long)]
+    pub git_root: bool,
+
     /// Ignore case of symbols in code (experimental)
     #[arg(long)]
     pub ignore_case: bool,
@@ -776,6 +780,7 @@ pub struct ConfigFile {
     #[serde(alias = "no-colors")]
     pub no_colors: Option<bool>,
     pub absolute: Option<bool>,
+    pub git_root: Option<bool>,
     #[serde(alias = "ignore-case")]
     pub ignore_case: Option<bool>,
     #[serde(alias = "ignore-identifiers")]
@@ -1203,6 +1208,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "maxSize",
     "noColors",
     "absolute",
+    "gitRoot",
     "ignoreCase",
     "ignoreIdentifiers",
     "ignoreLiterals",
@@ -2684,6 +2690,15 @@ mod tests {
         absolute_from_config,
         absolute,
         "absolute"
+    );
+
+    bool_flag_tests!(
+        git_root_defaults_to_false,
+        git_root_flag_long,
+        git_root_propagates_to_options,
+        git_root_from_config,
+        git_root,
+        "git-root"
     );
 
     bool_flag_tests!(
