@@ -954,6 +954,18 @@ pub(crate) enum ConfigSource {
     AutoPackageJson(PathBuf),
 }
 
+impl ConfigSource {
+    /// The file the config was read from.
+    pub fn path(&self) -> &Path {
+        match self {
+            ConfigSource::Explicit(path)
+            | ConfigSource::AutoJscpdJson(path)
+            | ConfigSource::AutoDotConfig(path)
+            | ConfigSource::AutoPackageJson(path) => path,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ConfigDiagnostic {
     IoError {
@@ -985,6 +997,17 @@ pub(crate) enum ConfigDiagnostic {
 }
 
 impl ConfigDiagnostic {
+    /// The config file the diagnostic is about.
+    pub fn source(&self) -> &Path {
+        match self {
+            ConfigDiagnostic::IoError { source, .. }
+            | ConfigDiagnostic::ParseError { source, .. }
+            | ConfigDiagnostic::UnknownField { source, .. }
+            | ConfigDiagnostic::InvalidValue { source, .. }
+            | ConfigDiagnostic::SecretInConfig { source, .. } => source,
+        }
+    }
+
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,
@@ -1086,6 +1109,27 @@ pub(crate) struct ConfigResult {
     pub config: ConfigFile,
     pub source: Option<ConfigSource>,
     pub diagnostics: Vec<ConfigDiagnostic>,
+}
+
+impl ConfigResult {
+    /// Whether a CLI run stops on this config. It stops when the config in
+    /// use could not be read, and when config files were found but none of
+    /// them could be read: going on with defaults would drop their threshold
+    /// and ignores, and a CI gate would pass without them. A broken file
+    /// found before a good one is only a warning, the run uses the good one.
+    /// A `package.json` that does not parse is a warning too: it may hold no
+    /// `jscpd` section at all. A credential stops any run.
+    pub fn stops_cli_run(&self) -> bool {
+        let in_use = self.source.as_ref().map(ConfigSource::path);
+        self.diagnostics.iter().any(|d| {
+            d.stops_any_run()
+                || d.is_fatal()
+                    && match in_use {
+                        Some(path) => d.source() == path,
+                        None => d.source().file_name() != Some("package.json".as_ref()),
+                    }
+        })
+    }
 }
 
 pub(crate) fn print_diagnostics(diagnostics: &[ConfigDiagnostic]) {
@@ -1548,9 +1592,10 @@ fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
 /// a config beside the scanned path (e.g. `fixtures/.jscpd.json` with
 /// `"silent": true`) must not change what `jscpd fixtures` prints.
 /// Reports diagnostics for any errors encountered (IO, parse, unknown fields, invalid values).
-/// For explicit --config paths, all diagnostics are fatal (caller should exit with code 1).
-/// For auto-discovered configs, diagnostics are warnings and the cascade falls through
-/// to the next source on IO/parse errors.
+/// A discovered config file that cannot be read or parsed is skipped for the
+/// next one, and its diagnostic stays in the result: it is a warning when a
+/// later file is used, and stops the run when none is (see
+/// [`ConfigResult::stops_cli_run`]). A broken --config file always stops it.
 /// Paths in the config file are resolved relative to the config file's directory,
 /// matching jscpd v4 behavior.
 pub fn load_config(path: Option<&Path>) -> ConfigResult {
@@ -1565,7 +1610,9 @@ pub fn load_config(path: Option<&Path>) -> ConfigResult {
         try_load_dot_config,
         try_load_package_json,
     ] {
-        if let Some(result) = attempt(Path::new(""), &mut auto_diagnostics) {
+        if let Some(mut result) = attempt(Path::new(""), &mut auto_diagnostics) {
+            auto_diagnostics.append(&mut result.diagnostics);
+            result.diagnostics = auto_diagnostics;
             return result;
         }
     }
@@ -1648,8 +1695,7 @@ fn try_load_jscpd_json(
     auto_diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<ConfigResult> {
     let path = directory.join(".jscpd.json");
-    let content = std::fs::read_to_string(&path).ok()?;
-    let value = parse_json_config(&content, &path, auto_diagnostics)?;
+    let value = read_json_config(&path, auto_diagnostics)?;
     Some(build_config_result(
         value,
         ConfigSource::AutoJscpdJson(path.clone()),
@@ -1666,8 +1712,7 @@ fn try_load_dot_config(
 ) -> Option<ConfigResult> {
     for candidate in [".config/jscpd.json", ".config/.jscpd.json"] {
         let path = directory.join(candidate);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let value = parse_json_config(&content, &path, auto_diagnostics)?;
+        if let Some(value) = read_json_config(&path, auto_diagnostics) {
             return Some(build_config_result(
                 value,
                 ConfigSource::AutoDotConfig(path.clone()),
@@ -1683,8 +1728,7 @@ fn try_load_package_json(
     auto_diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<ConfigResult> {
     let path = directory.join("package.json");
-    let content = std::fs::read_to_string(&path).ok()?;
-    let pkg = parse_json_config(&content, &path, auto_diagnostics)?;
+    let pkg = read_json_config(&path, auto_diagnostics)?;
     let jscpd_cfg = pkg.get("jscpd")?;
     Some(build_config_result(
         jscpd_cfg.clone(),
@@ -1693,12 +1737,33 @@ fn try_load_package_json(
     ))
 }
 
-fn parse_json_config(
-    content: &str,
+/// The JSON of a config file jscpd looks for. A file that is not there is
+/// `None` with no diagnostic; one that is there but cannot be read (a
+/// folder, a file that is not UTF-8) or parsed is `None` with one.
+fn read_json_config(
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<serde_json::Value> {
-    match serde_json::from_str(content) {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        // `.config` may be a file, then `.config/jscpd.json` is not there either.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
+        Err(e) => {
+            diagnostics.push(ConfigDiagnostic::IoError {
+                source: path.to_path_buf(),
+                error: e.to_string(),
+            });
+            return None;
+        }
+    };
+    match serde_json::from_str(&content) {
         Ok(v) => Some(v),
         Err(e) => {
             diagnostics.push(ConfigDiagnostic::ParseError {

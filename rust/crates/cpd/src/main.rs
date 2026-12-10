@@ -14,7 +14,7 @@ mod options;
 #[cfg(test)]
 mod testing;
 
-use cli::{Cli, ConfigSource, load_config, print_diagnostics};
+use cli::{Cli, load_config, print_diagnostics};
 use cpd_core::models::{CpdClone, KindFilter, Statistics};
 use cpd_finder::blame::BlameMap;
 use cpd_finder::orchestrate::{RunConfig, run};
@@ -304,23 +304,14 @@ fn run_cli(cli: &Cli) -> Result<(), Exit> {
 /// diagnostics, and every flag value that is ignored or corrected.
 fn load_options(cli: &Cli) -> Result<Options, Exit> {
     let config_result = load_config(cli.config.as_deref());
-    if let Some(
-        ConfigSource::Explicit(path)
-        | ConfigSource::AutoJscpdJson(path)
-        | ConfigSource::AutoDotConfig(path)
-        | ConfigSource::AutoPackageJson(path),
-    ) = &config_result.source
-    {
-        eprintln!("Using config from {}", path.display());
+    if let Some(source) = &config_result.source {
+        eprintln!("Using config from {}", source.path().display());
     }
     print_diagnostics(&config_result.diagnostics);
-    // For explicit --config, exit with error code 1 only on fatal diagnostics
-    // (IO errors and parse errors). Unknown fields and invalid values are warnings.
-    // A credential in the file stops any run, wherever the file came from.
-    if (matches!(config_result.source, Some(ConfigSource::Explicit(_)))
-        && config_result.diagnostics.iter().any(|d| d.is_fatal()))
-        || config_result.diagnostics.iter().any(|d| d.stops_any_run())
-    {
+    // Exit 1 when the config in use, or every config file found, cannot be
+    // read, and on a credential in it. Unknown fields and invalid values,
+    // and a broken file passed over for a good one, are warnings.
+    if config_result.stops_cli_run() {
         return Err(Exit(1));
     }
 
