@@ -59,6 +59,14 @@ The npm packages ship prebuilt binaries for 8 platforms — no Node.js runtime i
 | Windows arm64 | `jscpd-windows-arm64-msvc` | `aarch64-pc-windows-msvc` |
 | Windows x64 | `jscpd-windows-x64-msvc` | `x86_64-pc-windows-msvc` |
 
+The musl builds are static and run on any Linux. The glibc builds need glibc 2.34 or newer and the standard loader path, so on NixOS, and on Debian 11, Ubuntu 20.04 or RHEL 8 with npm, install the musl build:
+
+```bash
+npm install -g jscpd --libc=musl
+```
+
+The `jscpd` and `cpd` commands run the musl build when the glibc one is not installed, or when its loader is missing, as on NixOS. `pip install jscpd` picks the musl wheel by itself where glibc is older than 2.34.
+
 The same binaries are attached to every [GitHub Release](https://github.com/kucherenko/jscpd/releases) as `jscpd-<platform>.tar.gz` with a `checksums.txt` and SLSA provenance, and packaged as a multi-arch Docker image at `ghcr.io/kucherenko/jscpd` (see [CI docs](ci-and-hooks.md#docker)).
 
 ## CLI Usage

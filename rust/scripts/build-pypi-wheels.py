@@ -25,6 +25,7 @@ import base64
 import hashlib
 import os
 import re
+import struct
 import sys
 import tarfile
 import zipfile
@@ -37,11 +38,22 @@ SCRIPTS = ("jscpd", "cpd")
 # (rust/npm/prebuilt-targets.json). glibc wheels take their manylinux floor
 # from the binary itself (see `glibc_floor`), because it depends on the
 # runner image the target was built on, not on anything we choose.
+#
+# The musl binaries are static, so they run on any Linux: their wheels are
+# also tagged manylinux 2.17 (and its manylinux2014 alias for pip < 20.3).
+# pip and uv still pick the gnu wheel where glibc is new enough for it, and
+# take this one on older glibc (Debian 11, Ubuntu 20.04, RHEL 8) (#1362).
 PLATFORMS = {
     "linux-x64-gnu": {"arch": "x86_64"},
     "linux-arm64-gnu": {"arch": "aarch64"},
-    "linux-x64-musl": {"tag": "musllinux_1_2_x86_64"},
-    "linux-arm64-musl": {"tag": "musllinux_1_2_aarch64"},
+    "linux-x64-musl": {
+        "tag": "manylinux_2_17_x86_64.manylinux2014_x86_64.musllinux_1_2_x86_64",
+        "static": True,
+    },
+    "linux-arm64-musl": {
+        "tag": "manylinux_2_17_aarch64.manylinux2014_aarch64.musllinux_1_2_aarch64",
+        "static": True,
+    },
     # Rust's minimum supported macOS: 10.12 on x86_64, 11.0 on arm64.
     "darwin-x64": {"tag": "macosx_10_12_x86_64"},
     "darwin-arm64": {"tag": "macosx_11_0_arm64"},
@@ -169,8 +181,25 @@ def glibc_floor(binary: bytes) -> tuple[int, int]:
     return max(versions)
 
 
+def has_interpreter(binary: bytes) -> bool:
+    """Whether a little-endian ELF64 binary names a dynamic loader (PT_INTERP)."""
+    if binary[:6] != b"\x7fELF\x02\x01":
+        raise SystemExit("not a little-endian 64-bit ELF binary")
+    phoff, = struct.unpack_from("<Q", binary, 0x20)
+    phentsize, phnum = struct.unpack_from("<HH", binary, 0x36)
+    return any(
+        struct.unpack_from("<I", binary, phoff + i * phentsize)[0] == 3  # PT_INTERP
+        for i in range(phnum)
+    )
+
+
 def platform_tag(key: str, binary: bytes) -> str:
+    """The wheel's platform tag; several are joined by dots."""
     spec = PLATFORMS[key]
+    if spec.get("static") and has_interpreter(binary):
+        # A manylinux tag on a binary that needs musl's loader would install
+        # a jscpd that cannot start on glibc systems.
+        raise SystemExit(f"{key}: the binary is not static, refusing manylinux tags")
     if "tag" in spec:
         return spec["tag"]
     major, minor = glibc_floor(binary)
@@ -250,9 +279,11 @@ def build_wheel(key: str, tarball: Path, version: str, out_dir: Path) -> Path:
     for script in SCRIPTS:
         w.add(f"{scripts_dir}/{script}{exe}", binary, 0o755)
     w.add(f"{dist_info}/METADATA", metadata(version))
+    # The file name holds the compressed tag set, WHEEL one line per tag.
+    tags = "".join(f"Tag: py3-none-{plat}\n" for plat in tag.split("-")[2].split("."))
     w.add(
         f"{dist_info}/WHEEL",
-        f"Wheel-Version: 1.0\nGenerator: jscpd-release\nRoot-Is-Purelib: false\nTag: {tag}\n".encode(),
+        f"Wheel-Version: 1.0\nGenerator: jscpd-release\nRoot-Is-Purelib: false\n{tags}".encode(),
     )
     w.add(f"{dist_info}/LICENSE", license_text)
     w.close(f"{dist_info}/RECORD")

@@ -373,6 +373,20 @@ jobs:
           done
           .venv/bin/jscpd fixtures --silent --reporters console || true
 
+      # glibc older than the gnu wheel's floor gets the static musl wheel,
+      # tagged manylinux_2_17 too (#1362). Install and run it on Debian 11
+      # (glibc 2.31), where the manylinux_2_34 wheel can't be installed.
+      - name: Smoke test on glibc 2.31
+        run: |
+          version="${{ needs.rust-version.outputs.version }}"
+          pypi_version=$(python3 rust/scripts/build-pypi-wheels.py --pep440 "$version")
+          # python:3.12-slim-bullseye
+          image="python@sha256:411fa4dcfdce7e7a3057c45662beba9dcd4fa36b2e50a2bfcd6c9333e59bf0db"
+          installed=$(docker run --rm -v "$PWD/dist:/dist:ro" "$image" sh -c \
+            "pip install --quiet --no-index --find-links /dist jscpd==${pypi_version} && jscpd --version")
+          echo "glibc 2.31: ${installed}, expected ${version}"
+          echo "$installed" | grep -qF "$version" || { echo "::error::the wheel does not run on glibc 2.31"; exit 1; }
+
       - name: Upload wheels artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
