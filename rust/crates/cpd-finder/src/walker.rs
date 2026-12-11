@@ -169,6 +169,11 @@ fn anchor_at_root(path: &Path, root: &Path, root_canon: &Path) -> PathBuf {
 struct Rules<'a> {
     config: &'a WalkConfig,
     ignore_set: GlobSet,
+    /// The absolute `--ignore` globs, matched against the whole path too.
+    absolute_ignore_set: GlobSet,
+    /// The canonical working directory: `--ignore` sees a path inside it
+    /// from there, as it sees the walk of a relative scan path.
+    cwd: Option<PathBuf>,
     /// The positive `--pattern` filter, if set. In v4, `pattern` (e.g.
     /// `**/*.ts`) was appended to each scan path to form the glob passed to
     /// fast-glob; here files are filtered as they are walked.
@@ -200,9 +205,20 @@ impl Root {
 
 impl<'a> Rules<'a> {
     fn new(config: &'a WalkConfig) -> Self {
+        let absolute: Vec<String> = config
+            .ignore_patterns
+            .iter()
+            .filter(|p| p.starts_with('/') || (cfg!(windows) && is_windows_drive_path(p)))
+            .cloned()
+            .collect();
+        let cwd = std::env::current_dir()
+            .ok()
+            .map(|cwd| std::fs::canonicalize(&cwd).unwrap_or(cwd));
         Self {
             config,
             ignore_set: build_ignore_glob_set(&config.ignore_patterns),
+            absolute_ignore_set: build_ignore_glob_set(&absolute),
+            cwd,
             pattern_set: config.pattern.as_deref().map(build_positive_glob_set),
         }
     }
@@ -220,8 +236,25 @@ impl<'a> Rules<'a> {
         }
     }
 
-    fn ignored(&self, path: &Path) -> bool {
-        !self.ignore_set.is_empty() && self.ignore_set.is_match(path)
+    /// Whether `--ignore` leaves out `path`, found under the scan root
+    /// `root` (canonical: `root_canon`). A relative glob sees the path from
+    /// the working directory, or from the scan root when the path is outside
+    /// it, so the folders above the root count only inside the working
+    /// directory, and an absolute scan path is matched as its relative form
+    /// is (#1354). An absolute glob sees the whole path.
+    fn ignored(&self, path: &Path, root: &Path, root_canon: &Path) -> bool {
+        if self.ignore_set.is_empty() {
+            return false;
+        }
+        let anchored;
+        let view = if path.is_relative() && !path.starts_with("..") {
+            // The walk of a relative scan path starts at the working directory.
+            path
+        } else {
+            anchored = anchor_at_root(path, root, root_canon);
+            ignore_view(&anchored, root_canon, self.cwd.as_deref())
+        };
+        self.ignore_set.is_match(view) || self.absolute_ignore_set.is_match(path)
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -258,21 +291,22 @@ impl<'a> Rules<'a> {
         }
         // The path the patterns match, and the root it is relative to: the
         // file's place in the tree the root stands for, if any.
-        let (matched, matched_root) = match &root.stand_in {
+        let (matched, matched_root, matched_given) = match &root.stand_in {
             Some((tree, tree_canon)) => (
                 match path.strip_prefix(&root.given) {
                     Ok(rel) if !rel.as_os_str().is_empty() => tree.join(rel),
                     _ => tree.clone(),
                 },
                 tree_canon,
+                tree,
             ),
-            None => (path.to_path_buf(), &root.canon),
+            None => (path.to_path_buf(), &root.canon, &root.given),
         };
         if !self.pattern_allows(&matched, matched_root) {
             return None;
         }
         let format = self.format(path)?;
-        if self.ignored(&matched) {
+        if self.ignored(&matched, matched_given, matched_root) {
             return None;
         }
         // Only a walk that follows links can reach a file by a name that is
@@ -296,7 +330,7 @@ impl<'a> Rules<'a> {
             return None;
         }
         let format = self.format(path)?;
-        if self.ignored(path)
+        if self.ignored(path, root, root)
             || self.too_big(path)
             || ignored_by_files(path, root, false, self.config.no_gitignore)
         {
@@ -304,6 +338,24 @@ impl<'a> Rules<'a> {
         }
         Some(format)
     }
+}
+
+/// The part of `path`, below the scan root `root`, that relative `--ignore`
+/// globs see: the path from the working directory `cwd` when it lies inside
+/// it, else the path from `root`, or the file name when the root is the file
+/// itself. Both paths are canonical, as is `cwd`.
+fn ignore_view<'p>(path: &'p Path, root: &Path, cwd: Option<&Path>) -> &'p Path {
+    if let Some(rel) = cwd.and_then(|cwd| path.strip_prefix(cwd).ok()) {
+        return rel;
+    }
+    let base = if path == root {
+        root.parent()
+    } else {
+        Some(root)
+    };
+    base.and_then(|base| path.strip_prefix(base).ok())
+        .filter(|rel| !rel.as_os_str().is_empty())
+        .unwrap_or(path)
 }
 
 /// Walk the folder `root` in parallel, appending the files `rules` take.
@@ -1062,6 +1114,57 @@ mod tests {
     }
 
     #[test]
+    fn ignore_globs_do_not_see_the_folders_above_the_scan_root() {
+        // #1354: a scan of an absolute path inside a folder that an
+        // `--ignore` glob names took no file.
+        let dir = temp_dir("ignore-above-root");
+        let root = dir.join("proj/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "gen/b.js", "let b = 1;\n");
+        let config = |ignore: String| WalkConfig {
+            paths: vec![root.clone()],
+            ignore_patterns: vec![ignore],
+            ..Default::default()
+        };
+        assert_eq!(names(&config("proj/**".into())), ["a.js", "b.js"]);
+        assert_eq!(names(&config("**/proj/**".into())), ["a.js", "b.js"]);
+        assert_eq!(names(&config("gen/**".into())), ["a.js"], "below the root");
+        let absolute = format!("{}/gen/**", root.display());
+        assert_eq!(names(&config(absolute)), ["a.js"], "an absolute glob");
+        // A named file is the root itself: its name still counts.
+        let file = WalkConfig {
+            paths: vec![root.join("a.js")],
+            ..config("*.js".into())
+        };
+        assert!(names(&file).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ignore_globs_see_a_path_from_the_working_directory_inside_it() {
+        let cwd = std::env::temp_dir().join("work");
+        let root = cwd.join("proj/src");
+        let file = root.join("gen/a.js");
+        let view = |path: &Path, root: &Path, cwd: Option<&Path>| {
+            ignore_view(path, root, cwd).to_path_buf()
+        };
+        assert_eq!(
+            view(&file, &root, Some(&cwd)),
+            Path::new("proj/src/gen/a.js")
+        );
+        assert_eq!(
+            view(&file, &root, Some(&cwd.join("proj"))),
+            Path::new("src/gen/a.js")
+        );
+        // Outside the working directory: from the scan root.
+        let elsewhere = std::env::temp_dir().join("elsewhere");
+        assert_eq!(view(&file, &root, Some(&elsewhere)), Path::new("gen/a.js"));
+        assert_eq!(view(&file, &root, None), Path::new("gen/a.js"));
+        // A file named as the scan root goes by its name.
+        assert_eq!(view(&file, &file, Some(&elsewhere)), Path::new("a.js"));
+    }
+
+    #[test]
     fn pattern_with_absolute_path_matches_relative_subdirs() {
         // Issue #811: a relative pattern must match under an absolute root,
         // whose walked paths are absolute.
@@ -1287,9 +1390,10 @@ mod tests {
             match_as,
             ..Default::default()
         };
-        assert!(
-            names(&config(vec![])).is_empty(),
-            "the copy's own path is ignored"
+        assert_eq!(
+            names(&config(vec![])),
+            ["a.js", "b.js"],
+            "a tmp folder above the copy is not one of its folders"
         );
         assert_eq!(
             names(&config(vec![tree.clone()])),
