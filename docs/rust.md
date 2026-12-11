@@ -499,6 +499,54 @@ const generatedLookup = {
 
 All source between the markers is excluded during tokenization. This works in every detection mode.
 
+Add a reason on the opening marker line, for example
+`// jscpd:ignore-start Generated from the legacy API schema.` Use
+`--require-ignore-reason` (`requireIgnoreReason` in `.jscpd.json`) to fail a
+regular scan when a marker has no reason.
+
+`--audit-ignores` (`auditIgnores`) re-enables all auditable ignore regions in
+one exact-clone scan. A region is used when it touches an exact clone exposed
+by that scan. If both copies are marked, both regions count as used. Use
+`--fail-on-unused-ignores` (`failOnUnusedIgnores`) to enable the audit and fail
+when it finds an unused region. The audit warns when a marker cannot be
+checked, such as a non-standalone marker or a marker in strict mode. When
+those regions remain suppressed, the audit reports unmatched regions as
+unverified because a counterpart could still be hidden.
+
+To allow exact duplicates with specific files, put these markers on their own
+comment lines around the intentional copy. These markers are recognized in
+JavaScript, TypeScript (including JSX and TSX), Python, Java, Go, Rust,
+Kotlin, Scala, C#, C, C++, PHP, Ruby, and Swift.
+
+```javascript
+// jscpd:expect-start [./legacy.js, ../shared/mapping.js, "./fixtures/a,b.js"] Generated from the same schema.
+const generatedLookup = { alpha: 1, beta: 2 };
+// jscpd:expect-end
+```
+
+The list must contain at least one path. Double-quote entries that contain a
+comma, bracket, or surrounding whitespace, using JSON string escaping.
+`./` and `../` start from the file containing the marker. Other paths start
+from the repository root or, outside a repository, the containing scan
+root. Set `--expect-root` or `expectRoot` in the config to choose another
+base for bare paths. A relative config value is resolved from the config
+directory.
+
+An expectation applies to a single side of an exact match when that side
+lies wholly within the region and lists the other file. If only one side
+is expected, the report flags the other side and retains the expected
+side as context. The JSON, SARIF, HTML, and console reports identify that
+context, and Code Climate emits a finding only for the unmarked side.
+If both sides are expected, jscpd omits the pair. Pairs with expected context
+stay separate from gap-merged clones. Ignore and expect regions must not overlap. The optional text after the path list
+is a reason. Require it with `--require-expect-reason` or
+`requireExpectReason`. Use `--audit-expects` or `auditExpects` to report
+listed files with no matching exact clone and distinguish files outside
+the scan. Expectation checks compare annotated files with each compatible
+peer to find pairings that an ordinary scan may omit. Expectation markers
+apply to regular clone scans. The incremental LSP and MCP index does not
+apply them.
+
 License headers are a common use case in languages whose comments are tokenized: C#, Java, Go, Python and every other format handled by the generic tokenizer. JavaScript and TypeScript comments never produce tokens, so a header in those files is never part of a clone and needs no exception. Mark a header explicitly when only a few files need it:
 
 ```csharp

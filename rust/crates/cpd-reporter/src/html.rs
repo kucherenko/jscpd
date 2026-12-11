@@ -29,6 +29,7 @@ struct FormatView {
 /// two fragments side by side (issue #1263).
 struct SideView {
     file: String,
+    expected: bool,
     start: u32,
     start_col: u32,
     end: u32,
@@ -68,6 +69,7 @@ impl SideView {
         let segments = segments(file, fragment, format, code);
         Self {
             file: fragment.source_id.clone(),
+            expected: fragment.expected,
             start: fragment.start.line,
             start_col: fragment.start.column + 1,
             end: fragment.end.line,

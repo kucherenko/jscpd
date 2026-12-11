@@ -44,6 +44,7 @@ pub mod test_files;
 
 pub use join::jaccard;
 pub use prints::Names;
+pub use syntax::comment_ranges;
 /// Shared with `--semantic`, which names C and C++ functions the same way.
 pub use syntax::declared_name;
 
@@ -697,6 +698,7 @@ fn make_clone(
         start: f.start.clone(),
         end: f.end.clone(),
         range: f.range,
+        expected: false,
         blame: None,
     };
     // The first fragment is the one of the first file, then the first one in
@@ -812,6 +814,9 @@ pub fn discount_token_lines(clones: &mut [CpdClone]) {
     let mut held: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
     for clone in clones.iter().filter(|c| token_clone(c)) {
         for f in [&clone.fragment_a, &clone.fragment_b] {
+            if f.expected {
+                continue;
+            }
             held.entry(file(f))
                 .or_default()
                 .push((f.start.line, f.end.line));

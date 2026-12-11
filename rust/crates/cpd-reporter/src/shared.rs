@@ -768,6 +768,7 @@ pub mod fixtures {
             start: start.clone(),
             end: end.clone(),
             range: [0, 100],
+            expected: false,
             blame: None,
         };
         let frag_b = Fragment {
@@ -776,6 +777,7 @@ pub mod fixtures {
             start,
             end,
             range: [0, 100],
+            expected: false,
             blame: None,
         };
         CpdClone::exact("javascript".to_string(), frag_a, frag_b, token_count)

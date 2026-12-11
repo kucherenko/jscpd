@@ -588,6 +588,7 @@ mod tests {
             start: Location::new(start, 0, 0),
             end: Location::new(end, 0, 0),
             range: [0, 0],
+            expected: false,
             blame: None,
         }
     }
