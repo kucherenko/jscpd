@@ -8,6 +8,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
+- **The console header of a `--similarity` clone gave too few lines.** It printed only the lines no other clone covers, such as `a.ts [1:8 - 36:2] (3 lines, 259 tokens)`, while the JSON report gives `"lines": 36` for the same clone and `--kind ast` printed 36. The header now gives the lines of the clone; the statistics still count a line covered by several clones once. By [@robin11030o](https://github.com/robin11030o). ([#1357](https://github.com/kucherenko/jscpd/issues/1357))
+
 - **The Markdown report wrote the total row twice.** The table ended with `| Total: | 4 | 138 | ...` and then `| **Total:** | 4 | 138 | ...`. It now ends with one `**Total:**` row, as in 4.x. By [@robin11030o](https://github.com/robin11030o). ([#1357](https://github.com/kucherenko/jscpd/issues/1357))
 
 - **`newDuplicatedLines` was one line short per new clone.** The JSON report counted the lines of a new clone as its last line minus its first, while `duplicatedLines` counts both ends, so two new clones of 30 and 39 lines gave `newDuplicatedLines` 67 next to `duplicatedLines` 69. A new clone now adds the lines it adds to `duplicatedLines`, in the JSON report and in the `jscpd_new_duplicated_lines` gauge of `openmetrics`. By [@robin11030o](https://github.com/robin11030o). ([#1357](https://github.com/kucherenko/jscpd/issues/1357))

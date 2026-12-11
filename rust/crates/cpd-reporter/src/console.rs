@@ -3,7 +3,7 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::shared::{BoxChars, Style, format_location, print_clone_header, report_console_style};
-use cpd_core::models::CpdClone;
+use cpd_core::models::{CpdClone, SimilarityMethod};
 use std::path::Path;
 
 pub struct ConsoleReporter {
@@ -33,8 +33,14 @@ impl Reporter for ConsoleReporter {
             let fa = &clone.fragment_a;
             // What the statistics count, so the header and the table agree.
             // For an embedded block that is the code itself, not the host
-            // text the span happens to reach across (issue #1090).
-            let lines = clone.matched_lines();
+            // text the span happens to reach across (issue #1090). A
+            // `--similarity` pair leaves out of that the lines other clones
+            // hold, so a line counts once; its header shows the whole pair,
+            // as the json report does (#1357).
+            let lines = match clone.similarity_method {
+                Some(SimilarityMethod::Ast) => fa.end.line.saturating_sub(fa.start.line) as u64 + 1,
+                _ => clone.matched_lines(),
+            };
             print_clone_header(&self.style, clone);
             println!(
                 " - {} [{}:{} - {}:{}] ({} lines, {} tokens)",
