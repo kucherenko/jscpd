@@ -955,6 +955,11 @@ the same filters as a duplication run — `--ignore`, `--format`, `.gitignore`
 handling, `--max-size`, `--follow-symlinks` — and reports through the same
 reporter names, so `-r sarif -o report` means the same thing in both modes.
 
+When you scan a subfolder, basta also looks for manifests and framework
+configs in its parent directories up to the repository root, or up to the
+working directory outside a repository. Files those configs import can be
+recognized as used without adding the configs to the scan.
+
 ### What it reports
 
 | Category         | What it means                                                     |

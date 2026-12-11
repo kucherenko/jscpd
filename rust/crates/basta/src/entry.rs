@@ -35,9 +35,9 @@
 //! off.
 
 use crate::framework::{DetectedFramework, ManifestSignals, Registry, Rooted};
-use crate::lang::{ANALYZERS, is_source_path};
-use crate::model::Module;
-use crate::resolve::PathAlias;
+use crate::lang::{ANALYZERS, AnalyzeInput, analyzer_for, is_source_path};
+use crate::model::{ImportKind, Module, ModuleId};
+use crate::resolve::{ModuleIndex, PathAlias};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::path::{Path, PathBuf};
@@ -121,6 +121,44 @@ impl Entries {
 
     pub fn entry_count(&self) -> usize {
         self.entry.len()
+    }
+
+    pub(crate) fn add_external_config_entries(&mut self, roots: &[PathBuf], index: &ModuleIndex) {
+        let mut seen = FxHashSet::default();
+        for framework in &self.rooted.rooted {
+            let Some((path, source)) = &framework.config else {
+                continue;
+            };
+            if roots.iter().any(|root| path.starts_with(root)) || !seen.insert(path) {
+                continue;
+            }
+            let Some((format, analyzer)) = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .and_then(cpd_tokenizer::formats::get_format_by_extension)
+                .and_then(|format| Some((format, analyzer_for(format)?)))
+            else {
+                continue;
+            };
+            let facts = analyzer.analyze(&AnalyzeInput {
+                module: ModuleId(0),
+                format,
+                path: &path.to_string_lossy(),
+                source,
+            });
+            for mut import in facts.imports {
+                analyzer.normalize_import(&mut import, path, index);
+                let targets = match import.kind {
+                    ImportKind::Dynamic => continue,
+                    ImportKind::Glob => analyzer.glob_targets(&import.specifier, path, index),
+                    _ => analyzer
+                        .resolve(&import.specifier, path, index)
+                        .into_iter()
+                        .collect(),
+                };
+                self.entry.extend(targets.iter().map(|id| id.0 as usize));
+            }
+        }
     }
 
     /// The frameworks found at work, sorted, each with the directory that
@@ -278,8 +316,8 @@ struct ManifestEntries {
     frameworks: Vec<Rooted>,
 }
 
-/// Every directory that could hold a config for a scanned file: the ancestors
-/// of each analyzed file up to a scan root, plus the roots themselves.
+/// Every directory that could hold a config for a scanned file: ancestors
+/// up to a scan root, plus ancestors of the scan roots within the project.
 ///
 /// Walking ancestors rather than the tree finds every workspace package of a
 /// monorepo without listing directories, and reads nothing in a repository
@@ -301,8 +339,16 @@ pub(crate) fn config_directories<'a>(
             directory = current.parent();
         }
     }
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| std::fs::canonicalize(cwd).ok());
     for root in roots {
-        directories.insert(root);
+        let project = root
+            .ancestors()
+            .find(|dir| dir.join(".git").exists() || dir.join(".jj").exists())
+            .or_else(|| cwd.as_deref().filter(|cwd| root.starts_with(cwd)))
+            .unwrap_or(root);
+        directories.extend(root.ancestors().take_while(|dir| dir.starts_with(project)));
     }
     directories
 }
