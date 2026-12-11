@@ -7,7 +7,7 @@
 mod common;
 
 use common::repo_root;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cpd_bin() -> PathBuf {
@@ -55,6 +55,70 @@ fn dead_code_reports_every_category_on_the_typescript_demo() {
         text.contains("Found 4 dead code findings"),
         "the demo is pinned at four findings:\n{text}"
     );
+}
+
+#[test]
+fn subfolder_scans_use_project_manifests_and_framework_configs() {
+    let root =
+        std::env::temp_dir().join(format!("jscpd-dead-code-subfolders-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("src/content")).unwrap();
+    std::fs::create_dir_all(root.join("src/plugins")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"check":"tsx scripts/check.ts"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("astro.config.mjs"),
+        "import plugin from './src/plugins/remark.mjs';\nexport default { markdown: { remarkPlugins: [plugin] } };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/plugins/remark.mjs"),
+        "export default function plugin() { return () => {}; }\n",
+    )
+    .unwrap();
+    for file in ["scripts/check.ts", "src/content/config.ts", "src/orphan.ts"] {
+        std::fs::write(root.join(file), "export function run() { return 42; }\n").unwrap();
+    }
+
+    let scan = |cwd: &Path, paths: &[&str]| {
+        let out = Command::new(cpd_bin())
+            .current_dir(cwd)
+            .args([
+                "--dead-code",
+                "--dead-code-categories",
+                "unused-file",
+                "--no-colors",
+                "--no-tips",
+            ])
+            .args(paths)
+            .output()
+            .expect("failed to run cpd");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out)
+    };
+    let whole = scan(&root, &["."]);
+    let from_project = scan(&root, &["src", "scripts"]);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let from_subfolder = scan(&root.join("src"), &[".", "../scripts"]);
+    std::fs::remove_dir_all(&root).unwrap();
+
+    for text in [whole, from_project, from_subfolder] {
+        assert!(text.contains("orphan.ts"), "{text}");
+        assert!(!text.contains("check.ts"), "{text}");
+        assert!(
+            text.contains("Frameworks") && text.contains("astro"),
+            "{text}"
+        );
+        assert!(!text.contains("content/config.ts"), "{text}");
+        assert!(!text.contains("plugins/remark.mjs"), "{text}");
+    }
 }
 
 #[test]
