@@ -499,6 +499,20 @@ const generatedLookup = {
 
 All source between the markers is excluded during tokenization. This works in every detection mode.
 
+Add a reason on the opening marker line, for example
+`// jscpd:ignore-start Generated from the legacy API schema.` Use
+`--require-ignore-reason` (`requireIgnoreReason` in `.jscpd.json`) to fail a
+regular scan when a marker has no reason.
+
+`--audit-ignores` (`auditIgnores`) re-enables all auditable ignore regions in
+one exact-clone scan. A region is used when it touches an exact clone exposed
+by that scan. If both copies are marked, both regions count as used. Use
+`--fail-on-unused-ignores` (`failOnUnusedIgnores`) to enable the audit and fail
+when it finds an unused region. The audit warns when a marker cannot be
+checked, such as a non-standalone marker or a marker in strict mode. When
+those regions remain suppressed, the audit reports unmatched regions as
+unverified because a counterpart could still be hidden.
+
 License headers are a common use case in languages whose comments are tokenized: C#, Java, Go, Python and every other format handled by the generic tokenizer. JavaScript and TypeScript comments never produce tokens, so a header in those files is never part of a clone and needs no exception. Mark a header explicitly when only a few files need it:
 
 ```csharp
