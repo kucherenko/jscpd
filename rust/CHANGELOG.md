@@ -8,6 +8,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
+- **The Markdown report wrote the total row twice.** The table ended with `| Total: | 4 | 138 | ...` and then `| **Total:** | 4 | 138 | ...`. It now ends with one `**Total:**` row, as in 4.x. By [@robin11030o](https://github.com/robin11030o). ([#1357](https://github.com/kucherenko/jscpd/issues/1357))
+
 - **`newDuplicatedLines` was one line short per new clone.** The JSON report counted the lines of a new clone as its last line minus its first, while `duplicatedLines` counts both ends, so two new clones of 30 and 39 lines gave `newDuplicatedLines` 67 next to `duplicatedLines` 69. A new clone now adds the lines it adds to `duplicatedLines`, in the JSON report and in the `jscpd_new_duplicated_lines` gauge of `openmetrics`. By [@robin11030o](https://github.com/robin11030o). ([#1357](https://github.com/kucherenko/jscpd/issues/1357))
 
 - **`pip install jscpd` found nothing on glibc older than 2.34, and the npm package could not start on NixOS ([#1362](https://github.com/kucherenko/jscpd/issues/1362)).** The Linux wheels for glibc were tagged `manylinux_2_34`, so Debian 11, Ubuntu 20.04 and RHEL 8 had no wheel to install, and the pre-commit hook failed there. The static musl wheels are now tagged `manylinux_2_17` too, and pip and uv take them where the glibc wheel can't be installed. On npm, `npm install jscpd --libc=musl` installs the static build, on NixOS and on glibc older than 2.34. The `jscpd` and `cpd` commands now run it when the glibc build is not installed, or when its loader is missing, as on NixOS. When only the glibc build is there and it can't start, the command says so and names this install, not `binary not found`.
