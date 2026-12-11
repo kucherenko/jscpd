@@ -7,7 +7,9 @@
 // `--blame` columns, summaries.
 
 use cpd_core::deadcode::{Category, Finding, Reason, Stats, SymbolKind};
-use cpd_core::models::{BlameEntry, CpdClone, Fragment, Location, StatRow, Statistics};
+use cpd_core::models::{
+    BlameEntry, CpdClone, Fragment, Location, SimilarityMethod, StatRow, Statistics,
+};
 use cpd_finder::blame::BlameMap;
 use cpd_reporter::context::ReportContext;
 use cpd_reporter::deadcode::{DeadCodeContext, create_dead_code_reporter};
@@ -212,6 +214,14 @@ fn run_scenario(name: &str, dir: &Path) {
             run_clone_reporter("console", &options(false), &[clone], &stats(1, 0));
         }
         "console-empty" => run_clone_reporter("console", &options(true), &[], &stats(0, 0)),
+        "console-similar" => {
+            // A `--similarity` pair whose lines 2-5 hold 3 lines of token
+            // clones: the statistics count 1 line, the header the pair.
+            let mut clone = clone_of(dir, (2, 5), (7, 10), 12);
+            clone.similarity_method = Some(SimilarityMethod::Ast);
+            clone.unmatched_lines = [3, 3];
+            run_clone_reporter("console", &options(true), &[clone], &stats(1, 0));
+        }
         "console-new" => {
             let mut clone = clone_of(dir, (2, 5), (7, 10), 12);
             clone.is_new = true;
@@ -456,6 +466,16 @@ fn console_names_each_clone_with_its_two_locations_and_size() {
     );
     assert!(!out.contains('\x1b'), "--no-colors: {out:?}");
     assert!(has_line(&out, "Found 1 clones."), "{out}");
+}
+
+#[test]
+fn console_gives_a_similarity_clone_all_of_its_lines() {
+    let out = capture("console-similar");
+    assert!(
+        out.lines()
+            .any(|l| l.ends_with("a.js [2:1 - 5:14] (4 lines, 50 tokens)")),
+        "{out}"
+    );
 }
 
 #[test]

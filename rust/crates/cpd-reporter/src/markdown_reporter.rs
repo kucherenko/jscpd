@@ -58,11 +58,11 @@ impl Reporter for MarkdownReporter {
         let sep = "|--------|---------------|-------------|--------------|--------------|------------------|-------------------|";
         md.push_str(&format!("{}\n{}\n", header, sep));
 
+        // The last row is the total, in bold as in 4.x.
         for_each_sorted_format(ctx.stats, |fmt, row| {
+            let fmt = if fmt == "Total:" { "**Total:**" } else { fmt };
             md.push_str(&format!("{}\n", stat_row(fmt, row)));
         });
-        md.push_str(&stat_row("**Total:**", total));
-        md.push('\n');
 
         write_report_file(output_dir, &self.file_name, &md, &self.style, "Markdown")?;
         Ok(())
@@ -112,5 +112,17 @@ mod tests {
     fn markdown_contains_format_row() {
         let (_dir, content) = run_markdown_report(&[]);
         assert!(content.contains("javascript"));
+    }
+
+    #[test]
+    fn markdown_writes_the_total_row_once() {
+        let (_dir, content) = run_markdown_report(&[]);
+        let totals: Vec<&str> = content
+            .lines()
+            .filter(|line| line.contains("Total:"))
+            .collect();
+        assert_eq!(totals.len(), 1, "{content}");
+        assert!(totals[0].starts_with("| **Total:** |"), "{content}");
+        assert!(content.ends_with("|\n"), "{content:?}");
     }
 }
