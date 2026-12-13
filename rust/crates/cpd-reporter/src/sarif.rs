@@ -4,11 +4,10 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clean_source_id, clone_pair_hash, print_saved_report};
+use crate::shared::{FingerprintCache, Style, clean_source_id, print_saved_report};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
-    collections::HashMap,
     fs,
     path::{Path, PathBuf},
 };
@@ -238,13 +237,13 @@ impl Reporter for SarifReporter {
             }
             loc
         };
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let mut fp_cache = FingerprintCache::default();
 
         let results: Vec<Value> = clones.iter().map(|clone| {
             let loc_a = make_artifact_loc(&clone.fragment_a, &mut seen_artifacts, &mut root_to_base_id);
             let loc_b = make_artifact_loc(&clone.fragment_b, &mut seen_artifacts, &mut root_to_base_id);
 
-            let clone_hash = clone_pair_hash(&mut file_cache, clone);
+            let clone_hash = fp_cache.clone_pair_hash(clone);
             let mut props = json!({
                 "token_count": clone.token_count,
             });

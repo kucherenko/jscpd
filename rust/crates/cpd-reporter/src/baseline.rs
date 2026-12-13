@@ -1,11 +1,13 @@
 // baseline.rs — clone-fingerprint baseline (issue #944, phase 1).
 //
 // A committed baseline file records fingerprints of accepted clones so CI can
-// gate on *new* duplication only. A clone's fingerprint is the content hash of
-// its two duplicated snippets — the same `snippet_pair_hash` value the SARIF
-// reporter emits as `partialFingerprints["jscpdCloneHash/v1"]` — so it is
-// stable under line-number shifts, file renames and unrelated edits, while any
-// edit inside a duplicated fragment produces a new fingerprint.
+// gate on *new* duplication only. A clone's fingerprint is the token hash of
+// its two duplicated spans (excluding whitespace, comments, and tokens outside
+// the clone on its first/last lines) — the same value the SARIF reporter emits
+// as `partialFingerprints["jscpdCloneHash/v1"]` — so it is stable under
+// line-number shifts, file renames, re-indentation, comments and edits on
+// surrounding lines, while any code edit inside a duplicated fragment produces
+// a new fingerprint.
 //
 // Fingerprints carry a multiplicity count: removing one instance of a clone
 // and adding an identical one elsewhere keeps the count unchanged, while a
@@ -16,7 +18,7 @@
 // from HEAD also names that commit (`head`) and the scan it took (`scan`), so
 // it is rebuilt when either changes.
 
-use crate::shared::identity_texts;
+use crate::shared::FingerprintCache;
 use cpd_core::hash::snippet_pair_hash;
 use cpd_core::models::{CpdClone, Statistics};
 use serde::{Deserialize, Serialize};
@@ -161,15 +163,16 @@ pub fn save(path: &Path, baseline: &BaselineFile) -> Result<(), BaselineError> {
     })
 }
 
-/// Compute one fingerprint per clone, in clone order. Reads fragment snippets
-/// from disk with a shared per-call file cache.
+/// Compute one fingerprint per clone, in clone order. Reads fragment spans
+/// from disk with a shared per-call file/token cache and hashes their code tokens.
 pub fn compute_fingerprints(clones: &[CpdClone]) -> Vec<String> {
-    let mut file_cache: HashMap<String, String> = HashMap::new();
+    let mut cache = FingerprintCache::default();
     clones
         .iter()
         .map(|clone| {
-            let (a, b) = identity_texts(&mut file_cache, clone).unwrap_or_default();
-            format!("{:016x}", snippet_pair_hash(&a, &b))
+            cache
+                .clone_pair_hash(clone)
+                .unwrap_or_else(|| format!("{:016x}", snippet_pair_hash("", "")))
         })
         .collect()
 }
@@ -578,5 +581,96 @@ mod tests {
         let mut stats = one_clone_stats();
         let err = apply(&mut clones, &mut stats, &dir.join("nope.json"), false).unwrap_err();
         assert!(matches!(err, BaselineError::Missing { .. }));
+    }
+
+    #[test]
+    fn fingerprint_ignores_whitespace_comments_crlf_and_outer_line_tokens() {
+        use cpd_core::models::{Fragment, Location};
+
+        let dir = tmp_dir("baseline-token-fp");
+        let make_span_clone = |name_a: &str,
+                               body_a: &str,
+                               range_a: (usize, usize),
+                               name_b: &str,
+                               body_b: &str,
+                               range_b: (usize, usize)| {
+            let path_a = dir.join(name_a);
+            let path_b = dir.join(name_b);
+            std::fs::write(&path_a, body_a).unwrap();
+            std::fs::write(&path_b, body_b).unwrap();
+            let loc = |content: &str, off: usize| {
+                let prefix = &content[..off];
+                let line = prefix.bytes().filter(|&b| b == b'\n').count() as u32 + 1;
+                let line_start = prefix.rfind('\n').map(|i| i + 1).unwrap_or(0);
+                Location::new(line, (off - line_start) as u32, off as u32)
+            };
+            let frag_a = Fragment::new(
+                path_a.to_string_lossy().into_owned(),
+                loc(body_a, range_a.0),
+                loc(body_a, range_a.1),
+                [0, 10],
+            );
+            let frag_b = Fragment::new(
+                path_b.to_string_lossy().into_owned(),
+                loc(body_b, range_b.0),
+                loc(body_b, range_b.1),
+                [0, 10],
+            );
+            CpdClone::exact("typescript", frag_a, frag_b, 20)
+        };
+
+        let base_a = "function leadA(x: number) { return x + 1; } const v = a + b;\nconst w = v * 2; y.trim();\n";
+        let base_b = "function leadB(z: number) { return z + 9; } const v = a + b;\nconst w = v * 2; q.slice(0);\n";
+        let start_a = base_a.find('}').unwrap();
+        let end_a = base_a.find(" y.trim").unwrap();
+        let start_b = base_b.find('}').unwrap();
+        let end_b = base_b.find(" q.slice").unwrap();
+        let base_clone = make_span_clone(
+            "a1.ts",
+            base_a,
+            (start_a, end_a),
+            "b1.ts",
+            base_b,
+            (start_b, end_b),
+        );
+
+        // Same clone tokens with outer edits, re-indentation, comments, and CRLF.
+        let edited_a = "function leadA(x: number) { return x + 2; }   const v = a + b; // note\r\n    /* block */ const w = v * 2; y.trimEnd();\r\n";
+        let edited_b = "function leadB(z: number) { return z + 9; } const v = a + b;\r\n\tconst w = v * 2; q.slice(0);\r\n";
+        let e_start_a = edited_a.find('}').unwrap();
+        let e_end_a = edited_a.find(" y.trimEnd").unwrap();
+        let e_start_b = edited_b.find('}').unwrap();
+        let e_end_b = edited_b.find(" q.slice").unwrap();
+        let edited_clone = make_span_clone(
+            "a2.ts",
+            edited_a,
+            (e_start_a, e_end_a),
+            "b2.ts",
+            edited_b,
+            (e_start_b, e_end_b),
+        );
+
+        // Real code change inside the clone must produce a different fingerprint.
+        let changed_a = "function leadA(x: number) { return x + 1; } const v = a - b;\nconst w = v * 2; y.trim();\n";
+        let c_start_a = changed_a.find('}').unwrap();
+        let c_end_a = changed_a.find(" y.trim").unwrap();
+        let changed_clone = make_span_clone(
+            "a3.ts",
+            changed_a,
+            (c_start_a, c_end_a),
+            "b3.ts",
+            base_b,
+            (start_b, end_b),
+        );
+
+        let fps = compute_fingerprints(&[base_clone, edited_clone, changed_clone]);
+        assert_eq!(
+            fps[0], fps[1],
+            "outer edits, whitespace, comments and CRLF must keep the fingerprint stable"
+        );
+        assert_ne!(
+            fps[0], fps[2],
+            "real token change inside clone must change the fingerprint"
+        );
     }
 }

@@ -15,10 +15,10 @@
 
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
-use crate::shared::{Style, clean_source_id, clone_pair_hash, write_report_file};
+use crate::shared::{FingerprintCache, Style, clean_source_id, write_report_file};
 use cpd_core::models::{CpdClone, Fragment};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path};
+use std::path::Path;
 use xxhash_rust::xxh3::xxh3_64;
 
 pub struct CodeClimateReporter {
@@ -121,12 +121,12 @@ impl Reporter for CodeClimateReporter {
             .threshold
             .is_some_and(|t| ctx.stats.total.percentage > t);
 
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let mut fp_cache = FingerprintCache::default();
         let issues: Vec<Value> = clones
             .iter()
             .flat_map(|clone| {
                 let severity = self.severity(clone, over_threshold);
-                let clone_hash = clone_pair_hash(&mut file_cache, clone);
+                let clone_hash = fp_cache.clone_pair_hash(clone);
                 let hash = clone_hash.as_deref();
                 [
                     make_issue(clone, &clone.fragment_a, &clone.fragment_b, severity, hash),
