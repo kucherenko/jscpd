@@ -88,8 +88,8 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 |--------|-------|-------------|---------|
 | `--min-tokens` | `-k` | Minimum tokens in a clone | 50 |
 | `--min-lines` | `-l` | Minimum lines in a clone | 5 |
-| `--max-lines` | `-x` | Maximum source file lines | — |
-| `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`) | no limit |
+| `--max-lines` | `-x` | Skip files with more than N lines | — |
+| `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`) | `1mb` |
 | `--mode` | `-m` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `--ignore-pattern` | | Comma-separated regular expressions; source text matched by a pattern is excluded from clone detection. See [Ignoring source regions](#ignoring-source-regions) | — |
 | `--workers` | | Number of worker threads for parallel tokenization/detection | auto (all CPU cores) |

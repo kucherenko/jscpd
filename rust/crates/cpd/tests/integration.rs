@@ -5287,6 +5287,16 @@ fn min_duplicated_lines_is_hidden_from_help() {
 }
 
 #[test]
+fn max_lines_help_says_it_skips_files() {
+    let output = run_cpd(["--help"]).expect("cpd binary must exist");
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.contains("Skip files with more than MAX_LINES lines"),
+        "--max-lines drops whole files, --help should say so, got: {help}"
+    );
+}
+
+#[test]
 fn an_invalid_mode_warns_and_the_scan_runs_in_mild_mode() {
     let dir = config_dir("mode-invalid", &[("a.js", GREET_DUP), ("b.js", GREET_DUP)]);
     let (code, stderr) = run_scratch(
