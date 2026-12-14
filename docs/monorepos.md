@@ -26,6 +26,25 @@ jscpd packages --skip-isolated "packages/a|packages/b"   # Found 0 clones.
 
 In a config file the groups are nested arrays: `"skipIsolated": [["packages/a", "packages/b"]]`.
 
+## Large monorepos and memory limits
+
+Without `--workers`, jscpd uses `RAYON_NUM_THREADS` (or legacy `RAYON_RS_NUM_CPUS`) if set to a positive integer, else the host's available CPU cores, capped on Linux by the container's cgroup CPU quota (`cpu.max` on cgroup v2, `cpu.cfs_quota_us` / `cpu.cfs_period_us` on cgroup v1), with fractional quotas rounded up (`ceil`) and a minimum of `1` (for example, a 1.5-CPU quota permits `2` workers). Passing a positive `--workers N` explicitly overrides all of these, while `--workers 0` uses the automatic default. Note that a Linux cgroup namespace hides ancestor quotas above the container's visible mount root.
+
+- **Containers without a CPU limit:** The scan pool requests a 64 MiB stack per worker to accommodate deeply nested JS/TS files. Actual memory consumption depends on stack usage and scan data. In memory-limited pods without a CPU quota, consider setting `--workers 1` or `--workers 2`.
+- **Peak memory across large polyglot trees:** Threads are only part of memory usage because tokenized streams for all scanned files stay in memory together during matching. When a single full-tree run approaches a runner's RAM limit, run formats separately or scan packages individually, and exclude generated or oversized files:
+
+```bash
+# Scan one language group at a time to reduce peak memory
+jscpd . --format python --workers 2
+jscpd . --format typescript,tsx --workers 2
+
+# Or scan individual directories when cross-package clones are not needed
+jscpd packages/app --workers 2
+
+# Skip build outputs and oversized files
+jscpd . --ignore "**/dist/**,**/build/**,**/*.min.js" --max-size 500kb
+```
+
 ## Turborepo
 
 ### Per-package task

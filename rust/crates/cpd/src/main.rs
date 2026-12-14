@@ -775,22 +775,27 @@ fn detect_and_report(
             ..semantic_config.clone()
         });
     // The working tree's dead code, for the health of the series' last
-    // point: analyzed beside the clone scan as a commit's is, unless
-    // --workers holds the run to its threads; then after the run is timed.
+    // point: analyzed beside the clone scan within the resolved worker budget
+    // when neither `--workers` nor a single-worker budget forces sequential
+    // execution.
     let tree_health = series
         .as_ref()
         .and_then(|(_, health)| health.as_ref())
         .filter(|health| health.reads_dead_code());
-    let beside = opts
-        .workers
-        .is_none()
-        .then(|| history::series_workers(None).1)
-        .flatten();
+    let (clone_workers, beside) = working_tree_beside_workers(
+        tree_health.is_some(),
+        opts.workers,
+        cpd_finder::orchestrate::default_workers(),
+    );
+    let mut active_config = narrowed.unwrap_or_else(|| semantic_config.clone());
+    if let Some(workers) = clone_workers {
+        active_config.workers = Some(workers);
+    }
     let (run_result, dead_code_beside) = std::thread::scope(|scope| {
         let dead_code = tree_health
             .zip(beside)
             .map(|(health, workers)| scope.spawn(move || health.dead_code(paths, Some(workers))));
-        let result = run(narrowed.as_ref().unwrap_or(&semantic_config));
+        let result = run(&active_config);
         let dead_code = dead_code.map(|analysis| {
             analysis.join().unwrap_or_else(|_| {
                 eprintln!(
@@ -1714,5 +1719,36 @@ mod tests {
         let roots = vec![std::path::PathBuf::from("/project")];
         relativize_to_scan_root(&mut frag, &roots);
         assert_eq!(frag.source_id, "src/foo.rs");
+    }
+
+    #[test]
+    fn working_tree_beside_workers_splits_auto_and_skips_explicit_single_or_absent_health() {
+        assert_eq!(working_tree_beside_workers(false, None, 8), (None, None));
+        assert_eq!(working_tree_beside_workers(true, Some(4), 8), (None, None));
+        assert_eq!(working_tree_beside_workers(true, None, 1), (None, None));
+        assert_eq!(
+            working_tree_beside_workers(true, None, 2),
+            (Some(1), Some(1))
+        );
+        assert_eq!(
+            working_tree_beside_workers(true, Some(0), 5),
+            (Some(3), Some(2))
+        );
+    }
+}
+
+/// Worker counts `(clone_workers_override, dead_code_workers)` for a
+/// working-tree dead-code analysis run beside the clone scan.
+fn working_tree_beside_workers(
+    reads_dead_code: bool,
+    explicit_workers: Option<usize>,
+    default_total: usize,
+) -> (Option<usize>, Option<usize>) {
+    match (reads_dead_code, explicit_workers) {
+        (true, None | Some(0)) => {
+            let (clones, dead_code) = dashboard::split_worker_total(default_total);
+            (dead_code.map(|_| clones), dead_code)
+        }
+        _ => (None, None),
     }
 }

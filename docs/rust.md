@@ -92,7 +92,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`) | no limit |
 | `--mode` | `-m` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `--ignore-pattern` | | Comma-separated regular expressions; source text matched by a pattern is excluded from clone detection. See [Ignoring source regions](#ignoring-source-regions) | — |
-| `--workers` | | Number of worker threads for parallel tokenization/detection | auto (all CPU cores) |
+| `--workers` | | Number of worker threads for parallel tokenization/detection | auto (CPU cores, capped by Linux container cgroup CPU quota) |
 | `--no-colors` | | Disable ANSI color output. Colors are also off when `NO_COLOR` is set or stdout is not a terminal (a pipe, a file, a CI log). `FORCE_COLOR` decides over both: `0` or `false` turns colors off, any other value on | off |
 | `--absolute` | `-a` | Use absolute paths in reports | off |
 | `--git-root` | | Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory: `cd packages/app && jscpd src --git-root -r sarif` writes `packages/app/src/a.ts`, where GitHub code scanning looks for it. Config `gitRoot: true` | off |
@@ -291,7 +291,7 @@ Reporters: `console` (the badge), `ai` (one line: `health 74 B (duplication 75, 
 
 `--history [range]` answers "is the code getting better or worse?" without a hosted dashboard. Every commit `git log --first-parent` yields for the range is checked out into a temporary detached worktree (the same machinery as `--baseline-from-ref`), scanned with the run's own configuration, and becomes one point of a series: its duplication totals and its [health score](#health-score), the one `--health` gives the same tree. The current run is the last point. The walk follows the first parents, the states the branch itself went through, so a merged branch counts as its merge commit rather than as its own commits in between. The commits are chosen before the working tree is scanned, so a range git cannot read fails at once.
 
-A commit is scanned as the working tree is: `--ignore` and `--pattern` see its files at their place in the working tree, not in the temporary folder, and the `--skip-isolated` folders and the files a run leaves out, such as the baseline file of `--changed`, are the commit's own. The checkout runs none of the repository's hooks and leaves Git LFS files as pointers. Commits are scanned one after another, since each scan is already parallel across files, and the dead-code scan of a commit runs beside its clone scan: without `--workers`, the clone scan takes every core and the dead-code scan half as many threads, and `--workers N` is a budget the two share, as in `--dashboard`. On a terminal, a line on stderr says which commit is being scanned.
+A commit is scanned as the working tree is: `--ignore` and `--pattern` see its files at their place in the working tree, not in the temporary folder, and the `--skip-isolated` folders and the files a run leaves out, such as the baseline file of `--changed`, are the commit's own. The checkout runs none of the repository's hooks and leaves Git LFS files as pointers. Commits are scanned one after another, since each scan is already parallel across files, and the dead-code scan of a commit runs beside its clone scan: the two share the resolved worker budget (from `--workers`, `RAYON_NUM_THREADS`, or available CPU cores capped by container CPU quota on Linux), just as in `--dashboard`, and a single-worker budget runs them one after the other. On a terminal, a line on stderr says which commit is being scanned.
 
 ```bash
 jscpd --history                                  # the current folder over the last 30 commits of the branch
@@ -449,7 +449,12 @@ jscpd --skip-local /path/to/source
 
 # Monorepo: don't compare team-owned packages with each other
 jscpd . --skip-isolated "packages/team-a|packages/team-b"
+
+# Constrained CI pod or large monorepo: bound workers and scan formats separately
+jscpd . --workers 2 --format typescript,tsx
 ```
+
+For large monorepos and memory-constrained containers, see [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits).
 
 ### Config File
 

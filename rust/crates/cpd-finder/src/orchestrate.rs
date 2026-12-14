@@ -184,6 +184,18 @@ pub struct PreparedScan {
     pub prepared: Vec<PreparedSource>,
 }
 
+/// Resolve the default worker thread count for this process.
+///
+/// Uses `RAYON_NUM_THREADS` (falling back to deprecated `RAYON_RS_NUM_CPUS`)
+/// when set to a positive integer, else `std::thread::available_parallelism()`,
+/// capped by the Linux container's cgroup v2 (`cpu.max`) or cgroup v1
+/// (`cpu.cfs_quota_us` / `cpu.cfs_period_us`) CPU quota when present, always
+/// returning at least `1`. The resolved count is cached for the process
+/// lifetime.
+pub fn default_workers() -> usize {
+    crate::workers::default_workers()
+}
+
 /// Build the rayon thread pool used for tokenization and detection.
 ///
 /// The pool uses a large stack to survive OXC parsing of deeply-nested
@@ -194,14 +206,21 @@ pub struct PreparedScan {
 /// A local pool (not build_global) avoids poisoning any caller-owned global pool
 /// and can be created unconditionally.
 pub fn build_thread_pool(workers: Option<usize>) -> rayon::ThreadPool {
-    let mut builder =
-        rayon::ThreadPoolBuilder::new().stack_size(64 * 1024 * 1024 /* 64 MiB */);
-    if let Some(n) = workers {
-        builder = builder.num_threads(n);
-    }
-    builder
+    let threads = crate::workers::resolve_workers(workers);
+    rayon::ThreadPoolBuilder::new()
+        .stack_size(64 * 1024 * 1024 /* 64 MiB */)
+        .num_threads(threads)
         .build()
-        .unwrap_or_else(|_| rayon::ThreadPoolBuilder::new().build().expect("rayon pool"))
+        .or_else(|_| {
+            // Preserve the resolved worker count even if 64 MiB stacks fail to allocate.
+            rayon::ThreadPoolBuilder::new().num_threads(threads).build()
+        })
+        .unwrap_or_else(|_| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("rayon pool")
+        })
 }
 
 /// Run the full detection pipeline.
@@ -1054,5 +1073,20 @@ mod tests {
             r2.sources.len(),
             "--workers 1 must produce same source count as default"
         );
+    }
+
+    #[test]
+    fn explicit_workers_overrides_default_in_thread_pool() {
+        let pool_one = build_thread_pool(Some(1));
+        assert_eq!(pool_one.current_num_threads(), 1);
+
+        let pool_three = build_thread_pool(Some(3));
+        assert_eq!(pool_three.current_num_threads(), 3);
+
+        let pool_default = build_thread_pool(None);
+        assert_eq!(pool_default.current_num_threads(), default_workers());
+
+        let pool_zero = build_thread_pool(Some(0));
+        assert_eq!(pool_zero.current_num_threads(), default_workers());
     }
 }

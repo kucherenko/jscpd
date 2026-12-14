@@ -479,7 +479,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, capped by container CPU quota on Linux)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -4231,5 +4231,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    #[test]
+    fn workers_cli_flag_overrides_default_and_propagates_to_options() {
+        let default_cli = Cli::parse_from(["cpd", "."]);
+        let default_opts =
+            crate::options::Options::from_cli_and_config(&default_cli, &ConfigFile::default());
+        assert_eq!(default_opts.workers, None);
+
+        let override_cli = Cli::parse_from(["cpd", "--workers", "3", "."]);
+        let override_opts =
+            crate::options::Options::from_cli_and_config(&override_cli, &ConfigFile::default());
+        assert_eq!(override_opts.workers, Some(3));
     }
 }
