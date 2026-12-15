@@ -92,7 +92,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`) | no limit |
 | `--mode` | `-m` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `--ignore-pattern` | | Comma-separated regular expressions; source text matched by a pattern is excluded from clone detection. See [Ignoring source regions](#ignoring-source-regions) | — |
-| `--workers` | | Number of worker threads for parallel tokenization/detection | auto (all CPU cores) |
+| `--workers` | | Number of worker threads for parallel tokenization/detection | auto: the CPUs jscpd may use, a container CPU limit included on Linux. `0` is auto too. See [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits) |
 | `--no-colors` | | Disable ANSI color output. Colors are also off when `NO_COLOR` is set or stdout is not a terminal (a pipe, a file, a CI log). `FORCE_COLOR` decides over both: `0` or `false` turns colors off, any other value on | off |
 | `--absolute` | `-a` | Use absolute paths in reports | off |
 | `--git-root` | | Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory: `cd packages/app && jscpd src --git-root -r sarif` writes `packages/app/src/a.ts`, where GitHub code scanning looks for it. Config `gitRoot: true` | off |
@@ -449,7 +449,12 @@ jscpd --skip-local /path/to/source
 
 # Monorepo: don't compare team-owned packages with each other
 jscpd . --skip-isolated "packages/team-a|packages/team-b"
+
+# A pod without a CPU limit, or a large monorepo: fewer threads, one language at a time
+jscpd . --workers 2 --format typescript,tsx
 ```
+
+For large monorepos and memory-constrained containers, see [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits).
 
 ### Config File
 

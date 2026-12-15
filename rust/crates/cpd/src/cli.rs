@@ -479,7 +479,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -4231,5 +4231,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
+    #[test]
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }
