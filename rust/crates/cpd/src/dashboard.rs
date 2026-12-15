@@ -398,14 +398,9 @@ pub(crate) fn dead_code_report(config: &BastaConfig) -> DeadCode {
 /// `None` for the second means the scans run one after the other, which is
 /// what a single-worker run asks for.
 pub(crate) fn split_workers(workers: Option<usize>) -> (usize, Option<usize>) {
-    let total = match workers {
-        Some(0) | None => cpd_finder::orchestrate::default_workers(),
-        Some(n) => n,
-    };
-    split_worker_total(total)
-}
-
-pub(crate) fn split_worker_total(total: usize) -> (usize, Option<usize>) {
+    let total = workers.unwrap_or_else(|| {
+        std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get)
+    });
     match total {
         0 | 1 => (1, None),
         total => {
@@ -429,6 +424,5 @@ mod tests {
             (1, None),
             "one worker means one scan at a time"
         );
-        assert_eq!(split_workers(Some(0)), split_workers(None));
     }
 }

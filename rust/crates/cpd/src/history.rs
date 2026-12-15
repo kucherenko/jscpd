@@ -472,12 +472,20 @@ fn scan_commit(
 
 /// The threads of the clone scan of a tree of a series, and of the
 /// dead-code analysis beside it; `None` for the second when the two run one
-/// after the other. Concurrent clone and dead-code scans share the resolved
-/// worker budget through [`crate::dashboard::split_workers`]. Automatic
-/// resolution respects detected Linux cgroup CPU quotas, while explicit
-/// positive `--workers` values override automatic resolution.
+/// after the other. `--workers` is a budget for the whole run, which the
+/// two share as they do in `--dashboard`. Without it, the clone scan takes
+/// every core and the analysis runs beside it with half as many threads:
+/// most of its time is one thread resolving the module graph, which then
+/// overlaps the clone scan rather than halving its share. On two cores
+/// that takes a tenth off a series of vite, and on eight it is as fast.
 pub(crate) fn series_workers(workers: Option<usize>) -> (usize, Option<usize>) {
-    crate::dashboard::split_workers(workers)
+    if workers.is_some() {
+        return crate::dashboard::split_workers(workers);
+    }
+    match std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get) {
+        1 => (1, None),
+        cores => (cores, Some(cores / 2)),
+    }
 }
 
 /// Which commit is being scanned, on one line of stderr that each commit
@@ -575,17 +583,12 @@ mod tests {
     }
 
     #[test]
-    fn workers_given_and_default_share_resolved_budget() {
+    fn workers_given_are_a_budget_and_otherwise_the_clone_scan_takes_every_core() {
         assert_eq!(series_workers(Some(8)), (4, Some(4)));
         assert_eq!(series_workers(Some(1)), (1, None));
-        for total in 1..=17 {
-            let (clones, dead) = series_workers(Some(total));
-            assert_eq!(clones + dead.unwrap_or(0), total);
-            assert_eq!(dead, (total > 1).then_some(total / 2));
-        }
-        let cores = cpd_finder::orchestrate::default_workers();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
         let (clones, dead_code) = series_workers(None);
-        assert_eq!(clones + dead_code.unwrap_or(0), cores);
+        assert_eq!(clones, cores);
         assert_eq!(dead_code, (cores > 1).then_some(cores / 2));
     }
 

@@ -479,7 +479,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto, capped by container CPU quota on Linux)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -4233,16 +4233,16 @@ mod tests {
         assert!(v.no_gitignore.is_none());
     }
 
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
     #[test]
-    fn workers_cli_flag_overrides_default_and_propagates_to_options() {
-        let default_cli = Cli::parse_from(["cpd", "."]);
-        let default_opts =
-            crate::options::Options::from_cli_and_config(&default_cli, &ConfigFile::default());
-        assert_eq!(default_opts.workers, None);
-
-        let override_cli = Cli::parse_from(["cpd", "--workers", "3", "."]);
-        let override_opts =
-            crate::options::Options::from_cli_and_config(&override_cli, &ConfigFile::default());
-        assert_eq!(override_opts.workers, Some(3));
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }
