@@ -3546,6 +3546,71 @@ fn console_marks_new_clones() {
     );
 }
 
+/// #1359: the ai report marks the new clones, --new-only lists them alone
+/// and keeps the totals and the gate of every clone.
+#[test]
+fn new_only_lists_the_new_clones_and_ai_marks_them() {
+    let (scan, baseline) = setup_baseline_scan("new-only");
+    run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    add_new_duplicate(&scan);
+
+    let ai = run_baseline_cpd(&scan, &baseline, &["--reporters", "ai", "--no-colors"]);
+    let stdout = String::from_utf8_lossy(&ai.stdout);
+    let marked: Vec<&str> = stdout.lines().filter(|l| l.ends_with(" [new]")).collect();
+    assert_eq!(marked.len(), 1, "ai must mark the new clone, got: {stdout}");
+    assert!(marked[0].contains("c.js"), "got: {stdout}");
+    assert!(stdout.contains("2 clones (1 new)"), "got: {stdout}");
+
+    let only = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &[
+            "--new-only",
+            "--fail-on-new-clones",
+            "--reporters",
+            "console,json",
+            "--no-colors",
+            "--output",
+            scan.parent().unwrap().join("report").to_str().unwrap(),
+        ],
+    );
+    let stdout = String::from_utf8_lossy(&only.stdout);
+    assert_eq!(
+        only.status.code(),
+        Some(1),
+        "the gate still counts: {stdout}"
+    );
+    assert_eq!(stdout.matches("[NEW]").count(), 1, "got: {stdout}");
+    assert!(
+        !stdout.contains("a.js"),
+        "the known clone is left out: {stdout}"
+    );
+    let report =
+        std::fs::read_to_string(scan.parent().unwrap().join("report/jscpd-report.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&report).unwrap();
+    assert_eq!(json["duplicates"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        json["statistics"]["total"]["clones"], 2,
+        "totals count every clone"
+    );
+}
+
+#[test]
+fn new_only_without_a_baseline_is_an_error() {
+    let (scan, _baseline) = setup_baseline_scan("new-only-alone");
+    let output = run_cpd(["--new-only", scan.to_str().unwrap()]).expect("cpd binary must exist");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--new-only requires"),
+        "got: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 // ---------------------------------------------------------------------------
 // Ephemeral baseline from a git ref (--baseline-from-ref, issue #944 phase 2)
 // ---------------------------------------------------------------------------

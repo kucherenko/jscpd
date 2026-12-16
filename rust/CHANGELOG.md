@@ -6,6 +6,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## Unreleased
 
+### New Features
+
+- **`--new-only` lists only the new clones of a baseline run.** With `--baseline`, `--baseline-from-ref` or `--changed`, the reports used to list every clone and mark the new ones, so a script or an agent had to read the JSON to find what a change added. `--new-only` (config key `newOnly`) leaves the known clones out of every report. The totals, `--threshold` and the exit code still count every clone. The `ai` report now marks a new clone with `[new]` and counts them in its total, and the `markdown` report has a `New clones` line. ([#1359](https://github.com/kucherenko/jscpd/issues/1359))
+
 ### Bug Fixes
 
 - **`--similarity` paired functions differently from run to run.** With one scan path the files came in the order the walker threads found them, and a function with many look-alikes is linked to the first eight of them only, so on Linux an unchanged tree could report other pairs on the next run and `--baseline` failed with new clones nobody wrote. The files are now sorted by path for one scan path too, and the look-alikes of a function by their place in the files, so the pairs are the same on every run and with any `--workers`. By [@hackandtoss](https://github.com/hackandtoss). ([#1302](https://github.com/kucherenko/jscpd/issues/1302), [#1389](https://github.com/kucherenko/jscpd/pull/1389))
