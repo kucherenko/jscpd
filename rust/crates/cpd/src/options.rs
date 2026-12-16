@@ -331,7 +331,7 @@ impl Options {
             no_gitignore: cli.no_gitignore || config.no_gitignore.unwrap_or(false),
             follow_symlinks: cli.follow_symlinks || config.follow_symlinks.unwrap_or(false),
             max_size,
-            workers: cli.workers,
+            workers: cli.workers.filter(|&n| n > 0),
             no_colors: cli.no_colors
                 || config.no_colors.unwrap_or(false)
                 || env_disables_colors(

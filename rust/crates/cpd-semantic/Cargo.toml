@@ -23,11 +23,11 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # JavaScript and TypeScript functions
-oxc_parser = "0.161"
-oxc_allocator = "0.161"
-oxc_span = "0.161"
-oxc_ast = "0.161"
-oxc_ast_visit = "0.161"
+oxc_parser = "0.162"
+oxc_allocator = "0.162"
+oxc_span = "0.162"
+oxc_ast = "0.162"
+oxc_ast_visit = "0.162"
 # Python functions
 ruff_python_ast = "0.0.23"
 ruff_python_parser = "0.0.23"
