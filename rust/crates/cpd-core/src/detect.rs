@@ -1712,7 +1712,7 @@ fn fits_secondary(
     }
     // min_lines filter: only check fragment A, mirroring jscpd's LinesLengthCloneValidator.
     if min_lines > 0 {
-        let lines = clone.fragment_a.end.line as usize - clone.fragment_a.start.line as usize;
+        let lines = clone.fragment_a.end.line as usize - clone.fragment_a.start.line as usize + 1;
         if lines < min_lines {
             return false;
         }
