@@ -170,7 +170,10 @@ pub fn tokenize_js(source: &str, format: &str) -> Vec<Token> {
 /// the token stream (cross-format detection). Token locations still reference
 /// the original source. Never panics.
 ///
-/// Sources the parser gives up on fall back to the word-split tokenizer
+/// A chunk that gives up only because its braces are unbalanced (a copied
+/// run across a function boundary) is parsed again with the missing braces
+/// added, and keeps the oxc token stream of the file it came from. Other
+/// sources the parser gives up on fall back to the word-split tokenizer
 /// WITHOUT stripping — they simply won't cross-match JavaScript files.
 /// Recoverable errors keep the oxc token stream (and best-effort stripping
 /// from the partial AST).
@@ -198,71 +201,115 @@ fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token>
     }
 }
 
+/// How many synthetic braces [`parse_with_oxc`] may add to a fragment that
+/// does not parse on its own, before it gives the fragment to the fallback.
+const MAX_BRACE_REPAIRS: usize = 16;
+
 fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<Token>> {
-    let allocator = Allocator::new();
     let source_type = source_type_for_format(format);
+    // Braces added before and after `source` so that a copied chunk (the tail
+    // of one function, the head of the next) parses like the file it came
+    // from. Only their effect on the parse matters: their own tokens are
+    // dropped below.
+    let (mut opened, mut closed) = (0, 0);
 
-    let parser_return = Parser::new(&allocator, source, source_type)
-        .with_config(TokensParserConfig)
-        .parse();
+    loop {
+        let text = if opened + closed == 0 {
+            std::borrow::Cow::Borrowed(source)
+        } else {
+            std::borrow::Cow::Owned(format!(
+                "{}{source}{}",
+                "{".repeat(opened),
+                "}".repeat(closed)
+            ))
+        };
+        let allocator = Allocator::new();
+        let parser_return = Parser::new(&allocator, &text, source_type)
+            .with_config(TokensParserConfig)
+            .parse();
 
-    // Parse diagnostics (redeclarations, recoverable syntax errors) do not
-    // touch the token stream: tokens come from the lexer. Only a parser that
-    // gave up, or one that produced no tokens, sends the file to the
-    // word-split fallback. Anything else would tokenize a file with one
-    // error differently from every other file, so it could never match
-    // them (issue #1023).
-    if parser_return.fatal_error || parser_return.tokens.is_empty() {
-        return None;
-    }
-
-    let erasable = if strip_types {
-        crate::ts_strip::collect_erasable_spans(&parser_return.program, source)
-    } else {
-        crate::ts_strip::ErasableSpans::default()
-    };
-
-    let ignore_ranges = find_ignore_ranges(source);
-    let bytes = source.as_bytes();
-    // Build LineIndex once — O(n) — then all location calls are O(log n).
-    let line_index = LineIndex::new(bytes);
-
-    let tokens = parser_return
-        .tokens
-        .into_iter()
-        .filter_map(|token| {
-            let start = (token.start() as usize).min(source.len());
-            let end = (token.end() as usize).min(source.len());
-            if start >= end {
-                return None;
-            }
-            let kind = token.kind();
-            if matches!(kind, Kind::Eof | Kind::Undetermined | Kind::Skip) {
-                return None;
-            }
-            let value = &source[start..end];
-            if !erasable.is_empty()
-                && (erasable.intersects_range(start as u32, end as u32)
-                    || erasable.is_modifier_token(start as u32, end as u32, value))
-            {
-                return None;
-            }
-            let token_kind = if in_ignore(start, end, &ignore_ranges) {
-                TokenKind::Ignore
+        // A parser that gave up has no tokens: oxc drops them. Looking at
+        // where it gave up tells whether the chunk is just unbalanced, and
+        // one more brace on that side gets the real token stream. Anything
+        // else goes to the word-split fallback.
+        if parser_return.fatal_error {
+            let end = opened + source.len();
+            let gave_up_at = parser_return
+                .diagnostics
+                .last()
+                .and_then(|diagnostic| diagnostic.labels.first())
+                .map(|label| label.offset() as usize)?;
+            if gave_up_at >= end {
+                closed += 1;
+            } else if gave_up_at >= opened && text.as_bytes()[gave_up_at] == b'}' {
+                opened += 1;
             } else {
-                map_kind(kind)
-            };
+                return None;
+            }
+            if opened + closed > MAX_BRACE_REPAIRS {
+                return None;
+            }
+            continue;
+        }
 
-            Some(Token {
-                kind: token_kind,
-                value: value.to_string(),
-                start: line_index.location(start),
-                end: line_index.location(end),
+        // Parse diagnostics (redeclarations, recoverable syntax errors) do
+        // not touch the token stream: tokens come from the lexer. Only a
+        // parser that gave up for good, or one that produced no tokens,
+        // sends the file to the word-split fallback. Anything else would
+        // tokenize a file with one error differently from every other file,
+        // so it could never match them (issue #1023).
+        if parser_return.tokens.is_empty() {
+            return None;
+        }
+
+        let erasable = if strip_types {
+            crate::ts_strip::collect_erasable_spans(&parser_return.program, &text)
+        } else {
+            crate::ts_strip::ErasableSpans::default()
+        };
+
+        let ignore_ranges = find_ignore_ranges(source);
+        // Build LineIndex once — O(n) — then all location calls are O(log n).
+        let line_index = LineIndex::new(source.as_bytes());
+
+        let tokens = parser_return
+            .tokens
+            .into_iter()
+            .filter_map(|token| {
+                let start = (token.start() as usize).min(text.len());
+                let end = (token.end() as usize).min(text.len());
+                if start >= end || start < opened || end > opened + source.len() {
+                    return None;
+                }
+                let kind = token.kind();
+                if matches!(kind, Kind::Eof | Kind::Undetermined | Kind::Skip) {
+                    return None;
+                }
+                let value = &text[start..end];
+                if !erasable.is_empty()
+                    && (erasable.intersects_range(start as u32, end as u32)
+                        || erasable.is_modifier_token(start as u32, end as u32, value))
+                {
+                    return None;
+                }
+                let (start, end) = (start - opened, end - opened);
+                let token_kind = if in_ignore(start, end, &ignore_ranges) {
+                    TokenKind::Ignore
+                } else {
+                    map_kind(kind)
+                };
+
+                Some(Token {
+                    kind: token_kind,
+                    value: value.to_string(),
+                    start: line_index.location(start),
+                    end: line_index.location(end),
+                })
             })
-        })
-        .collect::<Vec<Token>>();
+            .collect::<Vec<Token>>();
 
-    Some(tokens)
+        return Some(tokens);
+    }
 }
 
 // ── ignore markers in JSX ─────────────────────────────────────────────────────
@@ -469,6 +516,28 @@ mod tests {
     fn typescript_produces_tokens() {
         let tokens = tokenize_js("const x: number = 5;", "typescript");
         assert!(!tokens.is_empty());
+    }
+
+    #[test]
+    fn fragment_across_a_function_boundary_tokenizes_like_its_source() {
+        // The tail of one function and the head of the next: a stray `}` and
+        // an unclosed body make the parser give up. Its tokens must still be
+        // the ones the whole file gets, or the copy never matches its source.
+        let source = "export function a(x: string) {\n  const y = x.map(i => i !== 1);\n  return y;\n}\n\nexport function b(z: string) {\n  if (z !== 'a') throw new Error(z + ' bad');\n  return z;\n}\n";
+        let fragment = "  return y;\n}\n\nexport function b(z: string) {\n  if (z !== 'a') throw new Error(z + ' bad');\n  return z;\n";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "typescript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(!part.is_empty());
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
     }
 
     #[test]
