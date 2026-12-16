@@ -394,6 +394,16 @@ impl SimilarityIndex {
                 }
             }
         }
+        // A copy links to the first `LINKS` copies of its group only, so the
+        // units of a group go in the order of their places, not of the
+        // sources: the pairs then do not depend on the order of the walk.
+        for items in groups.values_mut() {
+            items.sort_by(|&a, &b| {
+                unit_key(&sources, a)
+                    .cmp(&unit_key(&sources, b))
+                    .then_with(|| a.cmp(&b))
+            });
+        }
         Self {
             sources,
             groups,
@@ -523,13 +533,12 @@ impl SimilarityIndex {
             .then_with(|| self.ends(x).cmp(&self.ends(y)))
     }
 
-    /// The two units of a pair as their source and offset, the first first.
-    fn ends(&self, edge: &Edge) -> ((&str, u32), (&str, u32)) {
-        let end = |(si, fi): (usize, usize)| {
-            let source = &self.sources[si];
-            (source.id.as_str(), source.forms[fi].start.offset)
-        };
-        let (a, b) = (end(edge.a), end(edge.b));
+    /// The two units of a pair as their source and span, the first first.
+    fn ends(&self, edge: &Edge) -> ((&str, u32, u32), (&str, u32, u32)) {
+        let (a, b) = (
+            unit_key(&self.sources, edge.a),
+            unit_key(&self.sources, edge.b),
+        );
         match a <= b {
             true => (a, b),
             false => (b, a),
@@ -667,6 +676,13 @@ pub fn find_similar(
     }
     SimilarityIndex::build(sources, min_nodes, min_lines)
         .pairs(threshold, existing, filters, keep_all)
+}
+
+/// A unit as its source and span: one unit of the walked files, whatever
+/// the order of the sources.
+fn unit_key(sources: &[FormSource], (si, fi): (usize, usize)) -> (&str, u32, u32) {
+    let (source, form) = (&sources[si], &sources[si].forms[fi]);
+    (source.id.as_str(), form.start.offset, form.end.offset)
 }
 
 /// Most similar first, then by language, the first file and line, and the
@@ -1105,5 +1121,225 @@ mod tests {
         );
         assert!(found.all.is_empty());
         assert_eq!(found.reported.len(), 4);
+    }
+
+    #[test]
+    fn similarity_pairs_do_not_depend_on_source_order_across_ten_look_alikes() {
+        let make_ctor = |index: usize, rows: &[&str]| -> FormSource {
+            let fields: Vec<Vec<&str>> = rows
+                .iter()
+                .map(|r| r.split_whitespace().collect())
+                .collect();
+            let params = fields
+                .iter()
+                .map(|f| format!("{}: {}", f[1], f[2]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let body = fields
+                .iter()
+                .map(|f| format!("        self.{} = {}\n", f[0], f[1]))
+                .collect::<String>();
+            let code = format!(
+                "class Service{index}:\n    def __init__(self, *, {params}) -> None:\n{body}"
+            );
+            source(&format!("service_{index}.py"), "python", &code)
+        };
+        let same_a = ["_a1 a1 T1", "_a2 a2 T2", "_a3 a3 T3", "_c c C", "_a4 a4 T4"];
+        let same_b = [
+            "_b1 b1 U1",
+            "_b2 b2 U2",
+            "_b3 b3 U3",
+            "_b4 b4 U4",
+            "_b5 b5 U5",
+        ];
+        let constructors: Vec<[&str; 5]> = vec![
+            ["_p1 p1 P1", "_p2 p2 P2", "_c c C", "_p3 p3 P3", "_p4 p4 P4"],
+            same_a,
+            same_a,
+            [
+                "_d1 d1 D1",
+                "_d2 d2 D2",
+                "_d3 d3 D3",
+                "_d4 d4 D4",
+                "_d5 d5 D5",
+            ],
+            [
+                "_d1 d1 D1",
+                "_e2 e2 E2",
+                "_e3 e3 E3",
+                "_d4 d4 D4",
+                "_e5 e5 E5",
+            ],
+            same_b,
+            same_b,
+            same_b,
+            same_b,
+            ["_p1 p1 Q1", "_q2 q2 Q2", "_q3 q3 Q3", "_c c C", "_a4 a4 T4"],
+        ];
+        let base_sources: Vec<FormSource> = constructors
+            .iter()
+            .enumerate()
+            .map(|(i, rows)| make_ctor(i, rows))
+            .collect();
+
+        let exact_clone = |a_idx: usize, b_idx: usize| -> CpdClone {
+            let fa = &base_sources[a_idx].forms[0];
+            let fb = &base_sources[b_idx].forms[0];
+            CpdClone {
+                format: "python".into(),
+                fragment_a: Fragment::new(
+                    base_sources[a_idx].id.clone(),
+                    fa.start.clone(),
+                    fa.end.clone(),
+                    [0, 50],
+                ),
+                fragment_b: Fragment::new(
+                    base_sources[b_idx].id.clone(),
+                    fb.start.clone(),
+                    fb.end.clone(),
+                    [0, 50],
+                ),
+                token_count: 50,
+                is_new: false,
+                kind: CloneKind::Exact,
+                similarity: None,
+                similarity_method: None,
+                structure: None,
+                unmatched_lines: [0, 0],
+                after_cut: false,
+            }
+        };
+        let existing = vec![
+            exact_clone(1, 2),
+            exact_clone(5, 6),
+            exact_clone(5, 7),
+            exact_clone(5, 8),
+        ];
+        let snapshot = |pairs: &SimilarPairs| {
+            let norm = |clones: &[CpdClone]| -> Vec<_> {
+                clones
+                    .iter()
+                    .map(|c| {
+                        (
+                            c.fragment_a.source_id.clone(),
+                            c.fragment_a.start.offset,
+                            c.fragment_a.end.offset,
+                            c.fragment_b.source_id.clone(),
+                            c.fragment_b.start.offset,
+                            c.fragment_b.end.offset,
+                            c.structure.as_ref().map(|s| (s.shared, s.total)),
+                        )
+                    })
+                    .collect()
+            };
+            (norm(&pairs.reported), norm(&pairs.all))
+        };
+
+        let expected = snapshot(&find_similar(
+            base_sources.clone(),
+            1.0,
+            50,
+            1,
+            &existing,
+            &PathFilters::default(),
+            false,
+        ));
+        assert_eq!(
+            expected.0.len(),
+            5,
+            "expected 5 reported similarity pairs, got {:?}",
+            expected.0
+        );
+
+        // Permutations including reversed, rotated, and adversarial orderings
+        // where identical-text copies sit past LINKS (= 8).
+        let mut orders: Vec<Vec<usize>> = vec![
+            (0..10).rev().collect(),
+            vec![5, 6, 7, 8, 3, 9, 0, 1, 2, 4],
+            vec![0, 3, 4, 5, 6, 7, 8, 9, 1, 2],
+            vec![9, 8, 7, 6, 5, 4, 3, 0, 1, 2],
+            vec![2, 3, 4, 5, 6, 7, 8, 9, 0, 1],
+            vec![1, 2, 4, 5, 6, 7, 8, 9, 0, 3],
+        ];
+        for shift in 1..10 {
+            let rotated: Vec<usize> = (0..10).map(|i| (i + shift) % 10).collect();
+            orders.push(rotated);
+        }
+        for order in orders {
+            let permuted: Vec<FormSource> =
+                order.iter().map(|&i| base_sources[i].clone()).collect();
+            let got = snapshot(&find_similar(
+                permuted,
+                1.0,
+                50,
+                1,
+                &existing,
+                &PathFilters::default(),
+                false,
+            ));
+            assert_eq!(got, expected, "order {order:?} drifted");
+        }
+    }
+
+    #[test]
+    fn units_sharing_start_line_keep_canonical_order_across_input_permutations() {
+        let same_line_a = "def f1(x): y = step(x, 1); z = y + 2; return wrap(z, 3)\n";
+        let same_line_b = "def f2(a): b = step(a, 1); c = b + 2; return wrap(c, 3)\n";
+        // Three non-nested units sharing start.line == 1 with distinct end lines
+        // and offsets so `same_span` does not discard them while `position_key()`
+        // still ties at ("one.py", 1, "one.py", 1).
+        let mut fa = forms(same_line_a, "python", &[], Names::Consistent)
+            .pop()
+            .unwrap();
+        let mut fb = forms(same_line_b, "python", &[], Names::Consistent)
+            .pop()
+            .unwrap();
+        fa.start = Location::new(1, 0, 0);
+        fa.end = Location::new(2, 10, 50);
+        fb.start = Location::new(1, 60, 60);
+        fb.end = Location::new(3, 10, 110);
+        let mut fc = fa.clone();
+        fc.name = "f3".to_string();
+        fc.start = Location::new(1, 120, 120);
+        fc.end = Location::new(4, 10, 170);
+
+        let forward = vec![FormSource {
+            id: "one.py".to_string(),
+            format: "python".to_string(),
+            real_path: String::new(),
+            forms: vec![fa.clone(), fb.clone(), fc.clone()],
+        }];
+        let reverse = vec![FormSource {
+            id: "one.py".to_string(),
+            format: "python".to_string(),
+            real_path: String::new(),
+            forms: vec![fc, fb, fa],
+        }];
+        let res_fwd = find_similar(forward, 1.0, 1, 0, &[], &PathFilters::default(), true);
+        let res_rev = find_similar(reverse, 1.0, 1, 0, &[], &PathFilters::default(), true);
+
+        let offsets = |clones: &[CpdClone]| -> Vec<(u32, u32, u32, u32)> {
+            clones
+                .iter()
+                .map(|c| {
+                    (
+                        c.fragment_a.start.offset,
+                        c.fragment_a.end.offset,
+                        c.fragment_b.start.offset,
+                        c.fragment_b.end.offset,
+                    )
+                })
+                .collect()
+        };
+        assert_eq!(
+            offsets(&res_fwd.reported),
+            [(0, 50, 60, 110), (0, 50, 120, 170)]
+        );
+        assert_eq!(
+            offsets(&res_fwd.all),
+            [(0, 50, 60, 110), (0, 50, 120, 170), (60, 110, 120, 170)]
+        );
+        assert_eq!(res_fwd.reported, res_rev.reported);
+        assert_eq!(res_fwd.all, res_rev.all);
     }
 }
