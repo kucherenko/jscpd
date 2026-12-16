@@ -217,9 +217,12 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
         let text = if opened + closed == 0 {
             std::borrow::Cow::Borrowed(source)
         } else {
+            // The closing braces go on a line of their own, so a chunk that
+            // ends inside a line comment does not swallow them.
             std::borrow::Cow::Owned(format!(
-                "{}{source}{}",
+                "{}{source}{}{}",
                 "{".repeat(opened),
+                if closed > 0 { "\n" } else { "" },
                 "}".repeat(closed)
             ))
         };
@@ -534,6 +537,28 @@ mod tests {
         let whole = values(source);
         let part = values(fragment);
         assert!(!part.is_empty());
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
+    fn fragment_ending_in_a_line_comment_tokenizes_like_its_source() {
+        let source = "function b(z) {\n  if (z) throw new Error(z);\n  return z; // tail\n}\n";
+        let fragment = "function b(z) {\n  if (z) throw new Error(z);\n  return z; // tail";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "javascript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(
+            part.iter().any(|v| v == "throw"),
+            "fragment fell back: {part:?}"
+        );
         assert!(
             whole.windows(part.len()).any(|w| w == part.as_slice()),
             "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
