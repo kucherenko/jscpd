@@ -5805,3 +5805,180 @@ fn the_dashboard_says_it_ignores_the_report_name() {
         "{stderr}"
     );
 }
+
+/// Issue #1302: `--similarity` must produce the exact same clone pairs across
+/// repeated runs and worker counts so `--baseline` never reports spurious new
+/// clones on an unchanged tree.
+#[test]
+fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
+    if maybe_bin().is_none() {
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("cpd-1302-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let src = root.join("src");
+    std::fs::create_dir_all(&src).unwrap();
+
+    let same_a = ["_a1 a1 T1", "_a2 a2 T2", "_a3 a3 T3", "_c c C", "_a4 a4 T4"];
+    let same_b = [
+        "_b1 b1 U1",
+        "_b2 b2 U2",
+        "_b3 b3 U3",
+        "_b4 b4 U4",
+        "_b5 b5 U5",
+    ];
+    let constructors: Vec<[&str; 5]> = vec![
+        ["_p1 p1 P1", "_p2 p2 P2", "_c c C", "_p3 p3 P3", "_p4 p4 P4"],
+        same_a,
+        same_a,
+        [
+            "_d1 d1 D1",
+            "_d2 d2 D2",
+            "_d3 d3 D3",
+            "_d4 d4 D4",
+            "_d5 d5 D5",
+        ],
+        [
+            "_d1 d1 D1",
+            "_e2 e2 E2",
+            "_e3 e3 E3",
+            "_d4 d4 D4",
+            "_e5 e5 E5",
+        ],
+        same_b,
+        same_b,
+        same_b,
+        same_b,
+        ["_p1 p1 Q1", "_q2 q2 Q2", "_q3 q3 Q3", "_c c C", "_a4 a4 T4"],
+    ];
+    for (index, rows) in constructors.iter().enumerate() {
+        let fields: Vec<Vec<&str>> = rows
+            .iter()
+            .map(|r| r.split_whitespace().collect())
+            .collect();
+        let params = fields
+            .iter()
+            .map(|f| format!("{}: {}", f[1], f[2]))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let body = fields
+            .iter()
+            .map(|f| format!("        self.{} = {}\n", f[0], f[1]))
+            .collect::<String>();
+        std::fs::write(
+            src.join(format!("service_{index}.py")),
+            format!("class Service{index}:\n    def __init__(self, *, {params}) -> None:\n{body}"),
+        )
+        .unwrap();
+    }
+
+    let baseline_path = root.join(".jscpd-baseline.json");
+    let report_dir = root.join("report");
+    let config_path = root.join(".jscpd.json");
+    std::fs::write(
+        &config_path,
+        serde_json::json!({
+            "format": ["python"],
+            "similarity": 1,
+            "minNodes": 50,
+            "kind": ["ast"],
+            "reporters": ["json", "silent"],
+            "output": report_dir,
+            "baseline": baseline_path,
+            "failOnNewClones": 0
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let run_once = |extra: &[&str]| -> (Output, serde_json::Value) {
+        let report_file = report_dir.join("jscpd-report.json");
+        let _ = std::fs::remove_file(&report_file);
+        let mut cmd = Command::new(maybe_bin().unwrap());
+        cmd.current_dir(&root)
+            .arg("--config")
+            .arg(&config_path)
+            .args(extra)
+            .arg(&src);
+        let out = cmd.output().expect("failed to run cpd");
+        let json = serde_json::from_str(&std::fs::read_to_string(&report_file).unwrap()).unwrap();
+        (out, json)
+    };
+
+    let pair_signatures = |json: &serde_json::Value| -> Vec<serde_json::Value> {
+        json["duplicates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                serde_json::json!({
+                    "format": d["format"],
+                    "kind": d["kind"],
+                    "method": d["method"],
+                    "similarity": d["similarity"],
+                    "first": {
+                        "name": d["firstFile"]["name"],
+                        "startLoc": d["firstFile"]["startLoc"],
+                        "endLoc": d["firstFile"]["endLoc"],
+                        "nodes": d["firstFile"]["nodes"],
+                    },
+                    "second": {
+                        "name": d["secondFile"]["name"],
+                        "startLoc": d["secondFile"]["startLoc"],
+                        "endLoc": d["secondFile"]["endLoc"],
+                        "nodes": d["secondFile"]["nodes"],
+                    },
+                })
+            })
+            .collect()
+    };
+
+    let (init_out, init_json) = run_once(&["--workers", "1", "--update-baseline"]);
+    assert!(
+        init_out.status.success(),
+        "initial --update-baseline failed: {}",
+        String::from_utf8_lossy(&init_out.stderr)
+    );
+    assert_eq!(init_json["duplicates"].as_array().unwrap().len(), 5);
+    let expected_baseline = std::fs::read_to_string(&baseline_path).unwrap();
+
+    let (first_check_out, first_check_json) = run_once(&["--workers", "1"]);
+    assert!(
+        first_check_out.status.success(),
+        "initial baseline check failed: {}",
+        String::from_utf8_lossy(&first_check_out.stderr)
+    );
+    assert_eq!(
+        pair_signatures(&init_json),
+        pair_signatures(&first_check_json),
+        "similarity partners changed between baseline creation and first baseline check"
+    );
+    let expected_dups = first_check_json["duplicates"].clone();
+    assert_eq!(expected_dups.as_array().unwrap().len(), 5);
+    assert_eq!(first_check_json["statistics"]["total"]["newClones"], 0);
+
+    for (workers, runs) in [("1", 15), ("4", 5)] {
+        for run_idx in 0..runs {
+            let (out, json) = run_once(&["--workers", workers]);
+            assert!(
+                out.status.success(),
+                "workers={workers} run={run_idx} failed baseline gate: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(
+                json["duplicates"], expected_dups,
+                "workers={workers} run={run_idx} duplicates drifted"
+            );
+            assert_eq!(
+                json["statistics"]["total"]["newClones"], 0,
+                "workers={workers} run={run_idx} reported new clones"
+            );
+        }
+    }
+    assert_eq!(
+        std::fs::read_to_string(&baseline_path).unwrap(),
+        expected_baseline
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

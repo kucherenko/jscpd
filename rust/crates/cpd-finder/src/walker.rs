@@ -132,6 +132,10 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
     }
     if config.follow_symlinks || config.paths.len() > 1 {
         dedup_by_real_path(&mut results);
+    } else {
+        // Keep parallel walk output deterministic across runs regardless of
+        // channel arrival order.
+        results.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.format.cmp(&b.format)));
     }
     results
 }
@@ -145,7 +149,13 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
 /// between links the lexicographically first walked path wins, so the result
 /// does not depend on the parallel walk order.
 fn dedup_by_real_path(results: &mut Vec<DiscoveredFile>) {
-    results.sort_by(|a, b| (a.path != a.real_path, &a.path).cmp(&(b.path != b.real_path, &b.path)));
+    results.sort_by(|a, b| {
+        (a.path != a.real_path, &a.path, &a.format).cmp(&(
+            b.path != b.real_path,
+            &b.path,
+            &b.format,
+        ))
+    });
     let mut seen: HashSet<PathBuf> = HashSet::with_capacity(results.len());
     results.retain(|f| seen.insert(f.real_path.clone()));
 }
@@ -1307,6 +1317,31 @@ mod tests {
             ["b.js"],
             "--pattern too"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_is_deterministic_across_repeated_runs() {
+        let dir = temp_dir("deterministic-walk");
+        for i in 0..24 {
+            let sub = match i % 3 {
+                0 => "a",
+                1 => "b",
+                _ => "c",
+            };
+            write(&dir, &format!("{sub}/file_{i:02}.py"), "def f(): pass\n");
+        }
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            ..Default::default()
+        };
+        let baseline: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+        assert_eq!(baseline.len(), 24);
+        assert!(baseline.windows(2).all(|w| w[0] <= w[1]));
+        for run in 0..20 {
+            let current: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+            assert_eq!(current, baseline, "walk order drifted on run {run}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
