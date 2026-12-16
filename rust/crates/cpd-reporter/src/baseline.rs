@@ -1,31 +1,32 @@
 // baseline.rs — clone-fingerprint baseline (issue #944, phase 1).
 //
 // A committed baseline file records fingerprints of accepted clones so CI can
-// gate on *new* duplication only. A clone's fingerprint is the token hash of
-// its two duplicated spans (excluding whitespace, comments, and tokens outside
-// the clone on its first/last lines) — the same value the SARIF reporter emits
-// as `partialFingerprints["jscpdCloneHash/v1"]` — so it is stable under
-// line-number shifts, file renames, re-indentation, comments and edits on
-// surrounding lines, while any code edit inside a duplicated fragment produces
-// a new fingerprint.
+// gate on *new* duplication only. A clone's fingerprint is a hash of the code
+// tokens of its two fragments: no whitespace, no comments and nothing of the
+// first and last lines outside the clone (#1358). It does not change when the
+// lines move, the file is renamed or re-indented, a comment is edited or a
+// neighbour on the same line changes, while any code edit inside a duplicated
+// fragment gives a new fingerprint.
 //
 // Fingerprints carry a multiplicity count: removing one instance of a clone
 // and adding an identical one elsewhere keeps the count unchanged, while a
 // genuinely new occurrence exceeds the recorded count and is marked new.
 //
-// File format (version 1): a sorted map that pretty-prints one fingerprint per
-// line — merge-friendly and reviewable in PRs. A baseline `--changed` built
-// from HEAD also names that commit (`head`) and the scan it took (`scan`), so
-// it is rebuilt when either changes.
+// File format: a sorted map that pretty-prints one fingerprint per line —
+// merge-friendly and reviewable in PRs. A baseline `--changed` built from
+// HEAD also names that commit (`head`) and the scan it took (`scan`), so it
+// is rebuilt when either changes. Version 1 files hold the hashes of the
+// whole lines of both fragments (the SARIF `jscpdCloneHash/v1`); they are
+// still read, by that hash, until `--update-baseline` writes version 2.
 
-use crate::shared::FingerprintCache;
+use crate::shared::{FingerprintCache, identity_texts};
 use cpd_core::hash::snippet_pair_hash;
 use cpd_core::models::{CpdClone, Statistics};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-pub const BASELINE_VERSION: u32 = 1;
+pub const BASELINE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BaselineFile {
@@ -111,6 +112,8 @@ pub struct BaselineOutcome {
     pub new_clones: u64,
     /// Present when the baseline file was rewritten (`--update-baseline`).
     pub update: Option<UpdateSummary>,
+    /// The file read was version 1 and was not rewritten.
+    pub old_format: bool,
 }
 
 pub fn load(path: &Path) -> Result<BaselineFile, BaselineError> {
@@ -166,13 +169,34 @@ pub fn save(path: &Path, baseline: &BaselineFile) -> Result<(), BaselineError> {
 /// Compute one fingerprint per clone, in clone order. Reads fragment spans
 /// from disk with a shared per-call file/token cache and hashes their code tokens.
 pub fn compute_fingerprints(clones: &[CpdClone]) -> Vec<String> {
-    let mut cache = FingerprintCache::default();
+    let cache = FingerprintCache::new(clones);
     clones
         .iter()
         .map(|clone| {
             cache
                 .clone_pair_hash(clone)
                 .unwrap_or_else(|| format!("{:016x}", snippet_pair_hash("", "")))
+        })
+        .collect()
+}
+
+/// The fingerprints of `clones` in the form `baseline` keeps them: `current`
+/// (from [`compute_fingerprints`]) for a version 2 file, the hashes of whole
+/// lines for a version 1 file, so an old baseline keeps its clones.
+pub fn matching_fingerprints(
+    clones: &[CpdClone],
+    baseline: &BaselineFile,
+    current: &[String],
+) -> Vec<String> {
+    if baseline.version >= BASELINE_VERSION {
+        return current.to_vec();
+    }
+    let mut file_cache: HashMap<String, String> = HashMap::new();
+    clones
+        .iter()
+        .map(|clone| {
+            let (a, b) = identity_texts(&mut file_cache, clone).unwrap_or_default();
+            format!("{:016x}", snippet_pair_hash(&a, &b))
         })
         .collect()
 }
@@ -290,7 +314,8 @@ pub fn apply_in_memory(
     baseline: &BaselineFile,
 ) -> u64 {
     let fingerprints = compute_fingerprints(clones);
-    let new_clones = mark_new(clones, &fingerprints, baseline);
+    let matching = matching_fingerprints(clones, baseline, &fingerprints);
+    let new_clones = mark_new(clones, &matching, baseline);
     apply_to_stats(clones, stats);
     new_clones
 }
@@ -311,13 +336,15 @@ pub fn apply(
     };
 
     let fingerprints = compute_fingerprints(clones);
-    let new_clones = mark_new(clones, &fingerprints, &old);
+    let matching = matching_fingerprints(clones, &old, &fingerprints);
+    let new_clones = mark_new(clones, &matching, &old);
     apply_to_stats(clones, stats);
 
     let update_summary = if update {
-        let rebuilt = build(&fingerprints);
-        save(path, &rebuilt)?;
-        Some(diff(&old, &rebuilt))
+        save(path, &build(&fingerprints))?;
+        // Counted by the hash the old file keeps, so a version 1 file
+        // rewritten as version 2 adds and removes only what really changed.
+        Some(diff(&old, &build(&matching)))
     } else {
         None
     };
@@ -325,6 +352,7 @@ pub fn apply(
     Ok(BaselineOutcome {
         new_clones,
         update: update_summary,
+        old_format: !update && old.version < BASELINE_VERSION,
     })
 }
 
@@ -572,6 +600,38 @@ mod tests {
         assert_eq!(new_count, 0);
         assert!(!clones[0].is_new);
         assert_eq!(stats.total.new_clones, 0);
+    }
+
+    #[test]
+    fn a_version_1_file_keeps_its_clones_and_update_writes_version_2() {
+        let dir = tmp_dir("baseline-v1");
+        let path = dir.join("baseline.json");
+        let clones = vec![make_real_clone(&dir, "a.js", "b.js")];
+        // What jscpd 5.4.3 wrote: the hash of the whole lines of both copies.
+        let mut old = build(&matching_fingerprints(
+            &clones,
+            &BaselineFile {
+                version: 1,
+                ..BaselineFile::empty()
+            },
+            &[],
+        ));
+        old.version = 1;
+        save(&path, &old).unwrap();
+        assert_ne!(old, build(&compute_fingerprints(&clones)));
+
+        let mut clones = vec![make_real_clone(&dir, "a.js", "b.js")];
+        let outcome = apply(&mut clones, &mut one_clone_stats(), &path, false).unwrap();
+        assert_eq!(outcome.new_clones, 0);
+        assert!(outcome.old_format);
+
+        let outcome = apply(&mut clones, &mut one_clone_stats(), &path, true).unwrap();
+        let summary = outcome.update.unwrap();
+        assert_eq!((summary.added, summary.removed, summary.total), (0, 0, 1));
+        assert!(!outcome.old_format);
+        let written = load(&path).unwrap();
+        assert_eq!(written.version, BASELINE_VERSION);
+        assert_eq!(written, build(&compute_fingerprints(&clones)));
     }
 
     #[test]

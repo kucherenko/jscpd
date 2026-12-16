@@ -3381,7 +3381,7 @@ fn update_baseline_creates_file_and_prints_counts() {
     );
     let content = std::fs::read_to_string(&baseline).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-    assert_eq!(parsed["version"], 1);
+    assert_eq!(parsed["version"], 2);
     assert_eq!(parsed["fingerprints"].as_object().unwrap().len(), 1);
 }
 
