@@ -86,6 +86,7 @@ struct MergedConfig {
     update_baseline: bool,
     fail_on_new_clones: Option<u64>,
     fail_on_empty: bool,
+    new_only: bool,
     baseline_from_ref: Option<String>,
     changed: bool,
     changed_only: bool,
@@ -152,6 +153,7 @@ impl MergedConfig {
             update_baseline: opts.update_baseline,
             fail_on_new_clones: opts.fail_on_new_clones,
             fail_on_empty: opts.fail_on_empty,
+            new_only: opts.new_only,
             baseline_from_ref: opts.baseline_from_ref.clone(),
             changed: opts.changed,
             changed_only: opts.changed_only,
@@ -539,6 +541,8 @@ fn validate_baseline_flags(opts: &Options) -> Result<(), Exit> {
         Some(
             "--fail-on-new-clones requires --baseline <file>, --baseline-from-ref <ref> or --changed",
         )
+    } else if opts.new_only && !has_file && !has_ref {
+        Some("--new-only requires --baseline <file>, --baseline-from-ref <ref> or --changed")
     } else {
         None
     };
@@ -925,7 +929,16 @@ fn detect_and_report(
         .with_history(history.as_ref())
         .with_similar(&similar)
         .with_boundaries(boundary_report.as_ref());
-    let outcome = run_reporters(&plan, &reporter_opts, &clones, &ctx, &opts.output_dir);
+    // The totals, the threshold and the exit code stay those of every clone.
+    let new_clones: Vec<CpdClone>;
+    let listed = match opts.new_only {
+        true => {
+            new_clones = clones.iter().filter(|c| c.is_new).cloned().collect();
+            &new_clones
+        }
+        false => &clones,
+    };
+    let outcome = run_reporters(&plan, &reporter_opts, listed, &ctx, &opts.output_dir);
     if !plan.silent {
         print_time_and_tips(opts, elapsed);
     }
@@ -1106,6 +1119,7 @@ fn scan_options(opts: &Options) -> serde_json::Value {
         "update_baseline",
         "fail_on_new_clones",
         "fail_on_empty",
+        "new_only",
         "baseline_from_ref",
         "changed",
         "changed_only",

@@ -69,7 +69,11 @@ impl Reporter for AiReporter {
             let path_b = &clone.fragment_b.source_id;
             let range_a = format_range(clone.fragment_a.start.line, clone.fragment_a.end.line);
             let range_b = format_range(clone.fragment_b.start.line, clone.fragment_b.end.line);
-            let line = compress_clone_line(path_a, path_b, &range_a, &range_b);
+            let mut line = compress_clone_line(path_a, path_b, &range_a, &range_b);
+            // A baseline run marks what this change added (#1359).
+            if clone.is_new {
+                line.push_str(" [new]");
+            }
             match (clone.kind, clone.similarity) {
                 (CloneKind::Renamed, _) => println!("{} (renamed)", line),
                 (CloneKind::Similar, Some(s)) => match clone.similarity_method {
@@ -84,9 +88,14 @@ impl Reporter for AiReporter {
         }
 
         println!("---");
+        let new = match ctx.stats.total.new_clones {
+            0 => String::new(),
+            n => format!(" ({n} new)"),
+        };
         println!(
-            "{} clones · {} duplication",
+            "{} clones{} · {} duplication",
             self.style.bold(&clones.len().to_string()),
+            new,
             self.style
                 .bold(&format!("{:.1}%", ctx.stats.total.percentage)),
         );

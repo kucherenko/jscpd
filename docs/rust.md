@@ -125,6 +125,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--baseline` | | Clone baseline file (e.g. `.jscpd-baseline.json`): clones whose fingerprint is absent from it are reported as new. See [Baseline](#baseline) | — |
 | `--update-baseline` | | Rewrite the baseline file from the current run, creating it if missing (requires `--baseline` or `--changed`) | off |
 | `--fail-on-new-clones` | | Exit 1 when more than N new clones are found (`--fail-on-new-clones` alone means N=0; requires `--baseline`, `--baseline-from-ref` or `--changed`) | — |
+| `--new-only` | | List only the new clones in the reports. The totals, `--threshold` and the exit code still count every clone (requires `--baseline`, `--baseline-from-ref` or `--changed`) | off |
 | `--fail-on-empty` | | Exit 1 when the scan analyzes no files: the paths exist but nothing matched the `--format`, `--ignore` and `--pattern` filters, or every file was below `--min-tokens`. See [Exit codes](#exit-codes) | off |
 | `--baseline-from-ref` | | Compare against an ephemeral baseline built from a git ref's tree (e.g. `origin/main`). Conflicts with `--baseline` | — |
 | `--changed` | | Report only the clones of the files git lists as changed, compared with every file of the scan. The first run saves the clones of HEAD as the baseline. See [Changed files](#changed-files) | off |
@@ -370,13 +371,16 @@ jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 3 .
 
 # Stateless variant for PR gates: compare against a git ref instead of a file
 jscpd --baseline-from-ref origin/main --fail-on-new-clones .
+
+# Show only what the change added, e.g. for an agent
+jscpd --baseline-from-ref origin/main --new-only --reporters ai .
 ```
 
 `--baseline-from-ref` checks the base ref's tree out into a temporary detached worktree, scans it with the same configuration, and compares fingerprints in memory. It costs a second scan of the corpus; the committed file needs only one. In CI, fetch the ref first (`fetch-depth: 0` or `git fetch origin main`).
 
-New-clone information flows through the reporters: `[NEW]` markers in `console`/`console-full`, per-clone `isNew` plus `newClones` / `newDuplicatedLines` statistics in `json`, level `error` in `sarif`, severity `major` in `codeclimate`, and `jscpd_new_clones` / `jscpd_new_duplicated_lines` gauges in `openmetrics`.
+New-clone information flows through the reporters: `[NEW]` markers in `console`/`console-full`, `[new]` after the clone and `(N new)` in the total in `ai`, a `New clones` line in `markdown`, per-clone `isNew` plus `newClones` / `newDuplicatedLines` statistics in `json`, level `error` in `sarif`, severity `major` in `codeclimate`, and `jscpd_new_clones` / `jscpd_new_duplicated_lines` gauges in `openmetrics`. With `--new-only` the reports list the new clones alone, while the totals, `--threshold` and the exit code still count every clone.
 
-Config file keys: `baseline`, `baselineFromRef`, `failOnNewClones`. A relative `baseline` is resolved against the folder of the config file. For Super Linter, which reads `.github/linters/.jscpd.json`, see [Using jscpd with Super Linter](ci-and-hooks.md#using-jscpd-with-super-linter).
+Config file keys: `baseline`, `baselineFromRef`, `failOnNewClones`, `newOnly`. A relative `baseline` is resolved against the folder of the config file. For Super Linter, which reads `.github/linters/.jscpd.json`, see [Using jscpd with Super Linter](ci-and-hooks.md#using-jscpd-with-super-linter).
 
 ### Changed files
 

@@ -6,6 +6,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## Unreleased
 
+### New Features
+
+- **`--new-only` lists only the new clones of a baseline run.** With `--baseline`, `--baseline-from-ref` or `--changed`, the reports used to list every clone and mark the new ones, so a script or an agent had to read the JSON to find what a change added. `--new-only` (config key `newOnly`) leaves the known clones out of every report. The totals, `--threshold` and the exit code still count every clone. The `ai` report now marks a new clone with `[new]` and counts them in its total, and the `markdown` report has a `New clones` line. ([#1359](https://github.com/kucherenko/jscpd/issues/1359))
+
 ### Bug Fixes
 
 - **A baseline marked an old clone new after an edit outside it.** The fingerprint was a hash of the whole lines of both copies, so changing code before the clone on its first line or after it on its last line, re-indenting both copies or adding a comment inside them made the clone new, and `--fail-on-new-clones` failed. The fingerprint is now a hash of the code tokens of the clone only, without whitespace and comments. It covers `--baseline`, `--baseline-from-ref` and `--changed`. Baseline files are `"version": 2` now: a version 1 file is still read by the old hash, with a hint to run `--update-baseline` once, and jscpd 5.4.3 and older can't read version 2. The SARIF and Code Climate fingerprints did not change. By [@a2499123744-del](https://github.com/a2499123744-del). ([#1358](https://github.com/kucherenko/jscpd/issues/1358), [#1339](https://github.com/kucherenko/jscpd/issues/1339), [#1387](https://github.com/kucherenko/jscpd/pull/1387))
