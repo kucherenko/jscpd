@@ -651,6 +651,7 @@ dependencies = [
  "cpd-tokenizer",
  "csv",
  "quick-xml",
+ "rayon",
  "serde",
  "serde_json",
  "xxhash-rust",

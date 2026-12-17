@@ -587,7 +587,7 @@ fn eligible_items(sources: &[&UnitSource], params: &SemanticParams) -> Vec<Item>
         let file = *files.entry(clean_source_id(&src.id)).or_insert(next);
         for (ui, unit) in src.units.iter().enumerate() {
             if (unit.token_count as usize) < params.min_tokens
-                || (unit.line_span() as usize) < params.min_lines
+                || (unit.line_span() as usize) + 1 < params.min_lines
             {
                 continue;
             }
@@ -1234,6 +1234,18 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[test]
+    fn a_function_of_exactly_min_lines_lines_takes_part() {
+        let lines = |n: u32| {
+            let mut u = unit("javascript", "f", 1, "f");
+            u.end = loc(n, 100 + 90);
+            u
+        };
+        let src = source("a.js", "javascript", vec![lines(5), lines(4)]);
+        let items = eligible_items(&[&src], &PARAMS);
+        assert_eq!(items.iter().map(|i| i.unit).collect::<Vec<_>>(), [0]);
     }
 
     /// The two files of every clone found.

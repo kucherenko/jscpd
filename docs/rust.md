@@ -355,7 +355,9 @@ Without a range, `--history` takes the `history` of the config file, or the newe
 
 ### Baseline
 
-Gate CI on *new* duplication only, tolerating clones that already exist. A baseline file records a content-hash fingerprint per accepted clone (the same hash the SARIF reporter emits as `partialFingerprints["jscpdCloneHash/v1"]`); clones absent from it are reported as new.
+Gate CI on *new* duplication only, tolerating clones that already exist. A baseline file records a fingerprint per accepted clone; clones absent from it are reported as new.
+
+The fingerprint is a hash of the code tokens of both copies. Whitespace, comments and code on the first and last lines outside the clone are not part of it, so moving the clone, renaming or re-indenting the file, editing a comment or changing a neighbour on the same line keeps the clone known. A code change inside either copy makes it new. Files written by jscpd 5.4.3 and older (`"version": 1`) hold a hash of the whole lines of both copies, the one the SARIF reporter emits as `partialFingerprints["jscpdCloneHash/v1"]`. jscpd still reads them by that hash and asks to run `--update-baseline` once; the rewritten file is `"version": 2`, which jscpd 5.4.3 and older can't read.
 
 ```bash
 # Create or refresh the committed baseline
@@ -554,7 +556,7 @@ jscpd --ignore-annotations src/main/java/             # @Override / @Deprecated 
 
 A field or a method reached through what holds it is a name of its own: a name after `.` or `?.`, in the languages where `.` reaches a member, or after `->` in C, C++, Objective-C, Perl and PHP, is another name than a local of the same text. A constructor that sets `this.url = url` still matches its copy that sets `this.url = link`, with the field `url` standing for the field and the parameter `url` for `link`. `.` reaches no member in PHP and Perl, where it joins strings, in Fortran, Haskell, Erlang or Lisp, or in prose and markup; nor do `..` and `...`, ranges, spreads, varargs and Dart's cascades. A field read without `this.` is not told from a local of its name, and in C++ a return type after `->` counts as a member. A clone that starts right after the dot does not show it, so there its first name counts as a local, and a copy whose first name is a member on one side only is reported whole.
 
-Normalized runs report other clones than exact runs, most often more and longer ones, so their snippet fingerprints (`jscpdCloneHash/v1`) differ from an exact run's. Keep a separate `--baseline` file per configuration, blind and consistent matching included: a clone that consistent matching cuts has another snippet, so a baseline of blind matching would report its parts as new. A baseline that jscpd 5.4 wrote with `--ignore-identifiers` is one of blind matching: keep `--ignore-identifiers=blind` with it, or update it. See [`fixtures/type2-demo`](../fixtures/type2-demo/README.md) for a runnable example of each flag.
+Normalized runs report other clones than exact runs, most often more and longer ones, so their fingerprints differ from an exact run's. Keep a separate `--baseline` file per configuration, blind and consistent matching included: a clone that consistent matching cuts has other tokens, so a baseline of blind matching would report its parts as new. A baseline that jscpd 5.4 wrote with `--ignore-identifiers` is one of blind matching: keep `--ignore-identifiers=blind` with it, or update it. See [`fixtures/type2-demo`](../fixtures/type2-demo/README.md) for a runnable example of each flag.
 
 ### Type-3 clones: near-miss merging with `--max-gap-lines`
 
