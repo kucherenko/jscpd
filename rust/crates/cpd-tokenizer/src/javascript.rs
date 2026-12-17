@@ -170,8 +170,11 @@ pub fn tokenize_js(source: &str, format: &str) -> Vec<Token> {
 /// the token stream (cross-format detection). Token locations still reference
 /// the original source. Never panics.
 ///
-/// Sources the parser gives up on fall back to the word-split tokenizer
-/// WITHOUT stripping — they simply won't cross-match JavaScript files.
+/// A source the parser gives up on (a copied chunk that cuts across
+/// functions, a file with a syntax error) is tokenized by the oxc lexer
+/// alone, so it still matches parsed files, but WITHOUT stripping: it won't
+/// cross-match JavaScript files. Only if that fails too, the word-split
+/// tokenizer takes it.
 /// Recoverable errors keep the oxc token stream (and best-effort stripping
 /// from the partial AST).
 pub fn tokenize_js_stripped(source: &str, format: &str) -> Vec<Token> {
@@ -187,10 +190,13 @@ fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token>
         parse_with_oxc(source, format, strip_types)
     })) {
         Ok(Some(tokens)) => tokens,
-        Ok(None) => {
-            log::debug!("cpd-tokenizer: OXC parse errors in {format} source, using fallback");
-            fallback::tokenize(source, format)
-        }
+        Ok(None) => match catch_unwind(AssertUnwindSafe(|| lex_with_oxc(source, format))) {
+            Ok(Some(tokens)) if !tokens.is_empty() => tokens,
+            _ => {
+                log::debug!("cpd-tokenizer: OXC parse errors in {format} source, using fallback");
+                fallback::tokenize(source, format)
+            }
+        },
         Err(_) => {
             log::debug!("cpd-tokenizer: OXC panicked on {format} source, using fallback");
             fallback::tokenize(source, format)
@@ -263,6 +269,201 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
         .collect::<Vec<Token>>();
 
     Some(tokens)
+}
+
+/// Tokens of a source the parser gave up on, straight from the oxc lexer.
+///
+/// The lexer alone cannot tell where a template substitution ends, because
+/// that `}` looks like any other. So braces are counted, and at the `}` that
+/// closes a `${` the rest of the template is read here as one token, as the
+/// parser would give it, and the lexer goes on after it. A regex still lexes
+/// as division and identifiers.
+///
+/// `None` when an unterminated template swallows the lines after it (a
+/// chunk cut inside a multi-line template, a stray backtick): the
+/// word-split fallback does better there. Smaller lexer errors, such as the
+/// `\\` of a regex read outside one, only cost that token.
+fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
+    use oxc_parser::{Source, config::TokensLexerConfig, lexer::Lexer};
+
+    // The lexer copies the text it is given, so it gets a window from
+    // `from`, doubled until a substitution's `}` or the end of the source
+    // falls inside it. A run of templates then costs a copy of each window,
+    // not of the whole rest of the source per substitution.
+    const FIRST_WINDOW: usize = 256;
+
+    let source_type = source_type_for_format(format);
+    let mut allocator = Allocator::new();
+    let mut raw: Vec<(usize, usize, Kind)> = Vec::new();
+    let mut from = 0usize;
+    let mut window = FIRST_WINDOW;
+    // Brace depth, and the depths at which an open `${` waits for its `}`.
+    let (mut depth, mut open) = (0usize, Vec::new());
+    loop {
+        allocator.reset();
+        let mut until = from.saturating_add(window).min(source.len());
+        while !source.is_char_boundary(until) {
+            until += 1;
+        }
+        let whole = until == source.len();
+        let saved = (raw.len(), depth, open.len());
+        let text = &source[from..until];
+        let src = Source::from_str(text, source_type, &allocator);
+        let stop = Lexer::scope(src, TokensLexerConfig, |mut lexer| {
+            let mut token = lexer.first_token();
+            loop {
+                let kind = token.kind();
+                if kind == Kind::Eof {
+                    return Ok(None);
+                }
+                let (start, end) = (token.start() as usize, token.end() as usize);
+                if kind == Kind::Undetermined && text[start..end].contains('\n') {
+                    return Err(());
+                }
+                let (start, end) = (from + start, from + end);
+                match kind {
+                    Kind::TemplateHead => open.push(depth),
+                    Kind::LCurly => depth += 1,
+                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some(start)),
+                    Kind::RCurly => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                raw.push((start, end, kind));
+                token = lexer.next_token();
+            }
+        });
+        let at = match stop {
+            Ok(Some(at)) => at,
+            // The window may have cut a token: lex the same text in a wider one.
+            _ if !whole => {
+                raw.truncate(saved.0);
+                depth = saved.1;
+                open.truncate(saved.2);
+                window = window.saturating_mul(2);
+                continue;
+            }
+            Ok(None) => break,
+            Err(()) => return None,
+        };
+        window = FIRST_WINDOW;
+        open.pop();
+        match template_continuation(source, at + 1) {
+            Some((end, true)) => {
+                raw.push((at, end, Kind::TemplateMiddle));
+                open.push(depth);
+                from = end;
+            }
+            Some((end, false)) => {
+                raw.push((at, end, Kind::TemplateTail));
+                from = end;
+            }
+            None if source[at..].contains('\n') => return None,
+            None => break,
+        }
+    }
+    let raw = join_right_angles(raw);
+
+    let ignore_ranges = find_ignore_ranges(source);
+    let line_index = LineIndex::new(source.as_bytes());
+    let tokens = raw
+        .into_iter()
+        .filter_map(|(start, end, kind)| {
+            let end = end.min(source.len());
+            if start >= end || matches!(kind, Kind::Undetermined | Kind::Skip) {
+                return None;
+            }
+            let token_kind = if in_ignore(start, end, &ignore_ranges) {
+                TokenKind::Ignore
+            } else {
+                map_kind(kind)
+            };
+            Some(Token {
+                kind: token_kind,
+                value: source[start..end].to_string(),
+                start: line_index.location(start),
+                end: line_index.location(end),
+            })
+        })
+        .collect();
+    Some(tokens)
+}
+
+/// Where the template text after a substitution's `}` at `i - 1` ends: the
+/// offset after its closing backtick or its next `${`, and whether a `${`
+/// ended it. `None` when the source ends first.
+fn template_continuation(source: &str, mut i: usize) -> Option<(usize, bool)> {
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return Some((i + 1, false)),
+            b'$' if bytes.get(i + 1) == Some(&b'{') => return Some((i + 2, true)),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The lexer gives every `>` alone, because in TypeScript `>>` can close two
+/// type arguments, and the parser joins them where they are operators. Join
+/// them back so `>=` and `>>` match a parsed file: `>` and `=` written
+/// together always, two or three `>` when an operand follows them, as in
+/// `a >> 2`; before `(`, `,`, `;` or `{` they stay type argument closers.
+fn join_right_angles(raw: Vec<(usize, usize, Kind)>) -> Vec<(usize, usize, Kind)> {
+    let touching = |i: usize| raw[i].0 == raw[i - 1].1;
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let (start, _, kind) = raw[i];
+        if kind != Kind::RAngle {
+            out.push(raw[i]);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while n < 3 && i + n < raw.len() && raw[i + n].2 == Kind::RAngle && touching(i + n) {
+            n += 1;
+        }
+        let next = raw.get(i + n).map(|t| t.2);
+        let joined = if next == Some(Kind::Eq) && touching(i + n) {
+            [Kind::GtEq, Kind::ShiftRightEq, Kind::ShiftRight3Eq]
+                .get(n - 1)
+                .map(|k| (*k, n + 1))
+        } else if n > 1
+            && next.is_some_and(|k| {
+                matches!(
+                    k,
+                    Kind::Ident
+                        | Kind::This
+                        | Kind::Str
+                        | Kind::NoSubstitutionTemplate
+                        | Kind::TemplateHead
+                ) || k.is_number()
+            })
+        {
+            Some((
+                if n == 2 {
+                    Kind::ShiftRight
+                } else {
+                    Kind::ShiftRight3
+                },
+                n,
+            ))
+        } else {
+            None
+        };
+        match joined {
+            Some((kind, len)) => {
+                out.push((start, raw[i + len - 1].1, kind));
+                i += len;
+            }
+            None => {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 // ── ignore markers in JSX ─────────────────────────────────────────────────────
@@ -472,6 +673,132 @@ mod tests {
     }
 
     #[test]
+    fn fragment_across_a_function_boundary_tokenizes_like_its_source() {
+        // The tail of one function and the head of the next: a stray `}` and
+        // an unclosed body make the parser give up. Its tokens must still be
+        // the ones the whole file gets, or the copy never matches its source.
+        let source = "export function a(x: string) {\n  const y = x.map(i => i !== 1);\n  return y;\n}\n\nexport function b(z: string) {\n  if (z !== 'a') throw new Error(z + ' bad');\n  return z;\n}\n";
+        let fragment = "  return y;\n}\n\nexport function b(z: string) {\n  if (z !== 'a') throw new Error(z + ' bad');\n  return z;\n";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "typescript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(!part.is_empty());
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
+    fn fragment_ending_in_a_line_comment_tokenizes_like_its_source() {
+        let source = "function b(z) {\n  if (z) throw new Error(z);\n  return z; // tail\n}\n";
+        let fragment = "function b(z) {\n  if (z) throw new Error(z);\n  return z; // tail";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "javascript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(
+            part.iter().any(|v| v == "throw"),
+            "fragment fell back: {part:?}"
+        );
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
+    fn fragment_with_template_substitutions_tokenizes_like_its_source() {
+        // A `}` that closes a `${` must not end the template: the text after
+        // it, nested templates included, is one token as the parser gives it.
+        let source = "function f(a, b) {\n  return `x ${a} y ${b ? `(${b})` : ''} z`;\n}\n\nfunction g(c) {\n  const s = `n ${c}`;\n  return s + 'ok';\n}\n";
+        let fragment = "  return `x ${a} y ${b ? `(${b})` : ''} z`;\n}\n\nfunction g(c) {\n  const s = `n ${c}`;\n";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "javascript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(part.iter().any(|v| v == "} z`"), "{part:?}");
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    /// Kind and value of each token: the two parts a clone hash is made of.
+    fn kinds_and_values(src: &str, format: &str) -> Vec<(TokenKind, String)> {
+        tokenize_js(src, format)
+            .into_iter()
+            .map(|t| (t.kind, t.value))
+            .collect()
+    }
+
+    fn assert_run_of(part: &[(TokenKind, String)], whole: &[(TokenKind, String)]) {
+        assert!(
+            whole.windows(part.len()).any(|w| w == part),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
+    fn fragment_with_right_angle_operators_tokenizes_like_its_source() {
+        // The lexer gives every `>` alone; operators must come out joined as
+        // the parser gives them, type argument closers apart.
+        let source = "function f(a: number, b: number): Map<string, Array<number>> {\n  let c = a >= b ? a >> 2 : b >>> 1;\n  c >>>= 3;\n  c >>= 1;\n  const s = useState<Array<Array<number>>>();\n  return new Map<string, Array<number>>();\n}\n\nfunction g(x: number) {\n  return x > 1;\n}\n";
+        let fragment = "  let c = a >= b ? a >> 2 : b >>> 1;\n  c >>>= 3;\n  c >>= 1;\n  const s = useState<Array<Array<number>>>();\n  return new Map<string, Array<number>>();\n}\n\nfunction g(x: number) {\n";
+        let part = kinds_and_values(fragment, "typescript");
+        for op in [">=", ">>", ">>>", ">>>=", ">>="] {
+            assert!(part.iter().any(|(_, v)| v == op), "{op} in {part:?}");
+        }
+        assert_run_of(&part, &kinds_and_values(source, "typescript"));
+    }
+
+    #[test]
+    fn fragment_with_many_template_substitutions_keeps_lexer_tokens() {
+        // A stray `}` makes the parser give up; a template with more
+        // substitutions than any fixed limit must still be read to its end.
+        let template = (0..1100).map(|i| format!("${{a{i}}}")).collect::<String>();
+        let fragment = format!("}}\nconst s = `{template}`;\nconst t = s + 1;\n");
+        let tokens = kinds_and_values(&fragment, "javascript");
+        assert!(
+            tokens.iter().any(|(_, v)| v == "}`"),
+            "template tail missing"
+        );
+        assert!(
+            tokens.iter().any(|(_, v)| v == "t"),
+            "code after the template"
+        );
+    }
+
+    #[test]
+    fn fragment_with_tokens_longer_than_a_lexer_window_tokenizes_like_its_source() {
+        // A string and a multi-line template longer than the first window
+        // must not be cut where the window ends.
+        let long = "x".repeat(700);
+        let source = format!(
+            "function f(a) {{\n  const s = '{long}';\n  const t = `{long}\n${{a}}\n{long}`;\n  return s + t + 'ü';\n}}\n\nfunction g(b) {{\n  return b;\n}}\n"
+        );
+        let fragment = format!(
+            "  const s = '{long}';\n  const t = `{long}\n${{a}}\n{long}`;\n  return s + t + 'ü';\n}}\n\nfunction g(b) {{\n"
+        );
+        let part = kinds_and_values(&fragment, "javascript");
+        assert!(part.iter().any(|(_, v)| v.len() > 700), "{part:?}");
+        assert_run_of(&part, &kinds_and_values(&source, "javascript"));
+    }
+
+    #[test]
     fn malformed_js_does_not_panic() {
         let result = std::panic::catch_unwind(|| tokenize_js("let x = {{{", "javascript"));
         assert!(result.is_ok(), "malformed JS must not panic");
@@ -499,7 +826,7 @@ const c = 3;
         assert!(has_ignore, "tokens in ignore region must be marked Ignore");
     }
 
-    /// A source oxc gives up on goes to the word-split fallback, which finds
+    /// A source oxc gives up on is tokenized by the lexer alone, which finds
     /// the markers the same way: a `/*` in a string does not end the region
     /// there either.
     #[test]
@@ -507,7 +834,6 @@ const c = 3;
         // The type annotation in a .js file makes the parser give up.
         let source = "/* jscpd:ignore-start */\nconst p: string = 'a /* b';\nhidden(1);\n/* jscpd:ignore-end */\nafter(2);\n";
         let tokens = tokenize_js(source, "javascript");
-        assert_eq!(tokens[0].kind, TokenKind::Other, "word-split fallback");
         let kept: Vec<&str> = tokens
             .iter()
             .filter(|t| t.kind != TokenKind::Ignore)

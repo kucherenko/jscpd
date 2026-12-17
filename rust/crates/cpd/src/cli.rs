@@ -443,6 +443,12 @@ pub struct Cli {
     #[arg(long)]
     pub fail_on_empty: bool,
 
+    /// List only the new clones in the reports of a run with --baseline,
+    /// --baseline-from-ref or --changed; the totals, --threshold and the
+    /// exit code still count every clone
+    #[arg(long)]
+    pub new_only: bool,
+
     /// Compare against an ephemeral baseline built from a git ref's tree
     /// (e.g. origin/main): the base ref is scanned with the same
     /// configuration and clones absent from it are reported as new
@@ -479,7 +485,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -768,6 +774,8 @@ pub struct ConfigFile {
     pub fail_on_new_clones: Option<u64>,
     #[serde(alias = "fail-on-empty")]
     pub fail_on_empty: Option<bool>,
+    #[serde(alias = "new-only")]
+    pub new_only: Option<bool>,
     #[serde(alias = "baseline-from-ref")]
     pub baseline_from_ref: Option<String>,
     pub blame: Option<bool>,
@@ -1199,6 +1207,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "baseline",
     "failOnNewClones",
     "failOnEmpty",
+    "newOnly",
     "baselineFromRef",
     "blame",
     "noGitignore",
@@ -1245,6 +1254,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
+    "new-only",
     "baseline-from-ref",
     "history",
     "historySince",
@@ -4231,5 +4241,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
+    #[test]
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }

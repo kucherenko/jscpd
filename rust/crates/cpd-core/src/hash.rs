@@ -43,6 +43,26 @@ pub fn snippet_pair_hash(a: &str, b: &str) -> u64 {
     xxh3_64(&buf)
 }
 
+/// Hash a pair of token-hash sequences independent of fragment order.
+///
+/// Used for baseline and reporter clone fingerprints: building the identity
+/// from the clone's own non-whitespace, non-comment tokens keeps fingerprints
+/// stable under re-indentation, comments inside the clone, line-ending changes,
+/// and edits on the first or last line outside the clone's own span.
+pub fn token_pair_hash(a: &[u64], b: &[u64]) -> u64 {
+    let (first, second) = if a <= b { (a, b) } else { (b, a) };
+    let mut buf = Vec::with_capacity((first.len() + second.len() + 2) * 8);
+    buf.extend_from_slice(&(first.len() as u64).to_le_bytes());
+    for &h in first {
+        buf.extend_from_slice(&h.to_le_bytes());
+    }
+    buf.extend_from_slice(&(second.len() as u64).to_le_bytes());
+    for &h in second {
+        buf.extend_from_slice(&h.to_le_bytes());
+    }
+    xxh3_64(&buf)
+}
+
 fn strip_cr(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains('\r') {
         std::borrow::Cow::Owned(s.replace('\r', ""))
@@ -128,6 +148,24 @@ mod tests {
         let h1 = snippet_pair_hash("ab", "c");
         let h2 = snippet_pair_hash("a", "bc");
         assert_ne!(h1, h2, "concatenation boundary must be unambiguous");
+    }
+
+    #[test]
+    fn token_pair_hash_is_order_insensitive() {
+        let a = [10u64, 20, 30];
+        let b = [10u64, 25, 30];
+        assert_eq!(
+            token_pair_hash(&a, &b),
+            token_pair_hash(&b, &a),
+            "swapping fragments must not change the token pair hash"
+        );
+    }
+
+    #[test]
+    fn token_pair_hash_length_prefix_prevents_boundary_collisions() {
+        let h1 = token_pair_hash(&[1, 2], &[3]);
+        let h2 = token_pair_hash(&[1], &[2, 3]);
+        assert_ne!(h1, h2, "token sequence boundary must be unambiguous");
     }
 
     #[test]
