@@ -25,7 +25,7 @@ jobs:
 
 This scans the entire repository with default settings and uploads SARIF results to GitHub Code Scanning.
 
-`@v5` is a moving tag that follows the latest 5.x release of the action. Pin to an exact release tag (e.g. `kucherenko/jscpd@v5.4.3`) or its commit SHA if you need reproducible runs, and see [Pin a specific version](#pin-a-specific-version) for the jscpd release it installs.
+`@v5` is a moving tag that follows the latest 5.x release of the action. Pin to an exact release tag (e.g. `kucherenko/jscpd@v5.4.4`) or its commit SHA if you need reproducible runs, and see [Pin a specific version](#pin-a-specific-version) for the jscpd release it installs.
 
 ### Fail on Threshold
 
@@ -141,7 +141,7 @@ Set `version` to install another release, or `latest` for the newest one:
 ```yaml
 - uses: kucherenko/jscpd@v5
   with:
-    version: "5.4.3"
+    version: "5.4.4"
 ```
 
 #### Skip install (binary already in image)
@@ -256,7 +256,7 @@ docker run --rm -v "$PWD:/src" ghcr.io/kucherenko/jscpd:5 --threshold 5 --report
 docker run --rm -v "$PWD:/src" ghcr.io/kucherenko/jscpd --reporters json,html --output report .
 ```
 
-The working directory inside the container is `/src`. Tags: `latest`, `5`, `5.4`, `5.4.3` (major, minor, and exact version). The image contains only the static binary — `--blame` and `--baseline-from-ref` need `git`, which is not included. On Linux hosts, add `--user "$(id -u):$(id -g)"` so report files are owned by you rather than root.
+The working directory inside the container is `/src`. Tags: `latest`, `5`, `5.4`, `5.4.4` (major, minor, and exact version). The image contains only the static binary — `--blame` and `--baseline-from-ref` need `git`, which is not included. On Linux hosts, add `--user "$(id -u):$(id -g)"` so report files are owned by you rather than root.
 
 GitLab CI example, using the Code Quality and metrics reporters:
 
@@ -322,7 +322,7 @@ repos:
         name: jscpd - copy/paste detector
         entry: jscpd
         language: python
-        additional_dependencies: ['jscpd==5.4.3']
+        additional_dependencies: ['jscpd==5.4.4']
         args: [--threshold, "5", --reporters, console,silent]
         pass_filenames: false
         always_run: true

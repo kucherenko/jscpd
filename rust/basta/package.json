@@ -1,6 +1,6 @@
 {
   "name": "basta",
-  "version": "0.3.3",
+  "version": "0.3.4",
   "description": "Dead code detector — finds unused files, exports, imports and private declarations across JavaScript, TypeScript and Python, and Rust through cargo's diagnostics. Rust engine, self-contained binary.",
   "homepage": "https://jscpd.dev",
   "funding": "https://opencollective.com/jscpd",
@@ -13,14 +13,14 @@
     "README.md"
   ],
   "optionalDependencies": {
-    "basta-linux-x64-gnu": "0.3.3",
-    "basta-linux-arm64-gnu": "0.3.3",
-    "basta-linux-x64-musl": "0.3.3",
-    "basta-linux-arm64-musl": "0.3.3",
-    "basta-darwin-arm64": "0.3.3",
-    "basta-darwin-x64": "0.3.3",
-    "basta-windows-x64-msvc": "0.3.3",
-    "basta-windows-arm64-msvc": "0.3.3"
+    "basta-linux-x64-gnu": "0.3.4",
+    "basta-linux-arm64-gnu": "0.3.4",
+    "basta-linux-x64-musl": "0.3.4",
+    "basta-linux-arm64-musl": "0.3.4",
+    "basta-darwin-arm64": "0.3.4",
+    "basta-darwin-x64": "0.3.4",
+    "basta-windows-x64-msvc": "0.3.4",
+    "basta-windows-arm64-msvc": "0.3.4"
   },
   "repository": {
     "type": "git",
