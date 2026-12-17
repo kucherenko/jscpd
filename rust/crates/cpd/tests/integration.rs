@@ -3381,7 +3381,7 @@ fn update_baseline_creates_file_and_prints_counts() {
     );
     let content = std::fs::read_to_string(&baseline).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
-    assert_eq!(parsed["version"], 1);
+    assert_eq!(parsed["version"], 2);
     assert_eq!(parsed["fingerprints"].as_object().unwrap().len(), 1);
 }
 
@@ -3543,6 +3543,224 @@ fn console_marks_new_clones() {
     assert!(
         stdout.contains("Found 2 clones (1 new)."),
         "found-count must include new count, got: {stdout}"
+    );
+}
+
+#[test]
+fn baseline_ignores_edit_before_clone_on_start_line() {
+    let root = baseline_tmp_dir("edge-start");
+    let scan = root.join("src");
+    std::fs::create_dir_all(&scan).unwrap();
+    let baseline = root.join("baseline.json");
+
+    let shared_body = concat!(
+        "} function shared(alpha: number, beta: number) {\n",
+        "  const first = alpha * beta + 1;\n",
+        "  const second = first - alpha / beta;\n",
+        "  const third = second + beta * beta;\n",
+        "  const fourth = third - first + alpha;\n",
+        "  return fourth + third + second + first;\n",
+        "}\n",
+    );
+    std::fs::write(
+        scan.join("a.ts"),
+        format!("function leadA(x: number) {{ return x + 1; {shared_body}"),
+    )
+    .unwrap();
+    std::fs::write(
+        scan.join("b.ts"),
+        format!("function leadB(z: number) {{ return z * 9; {shared_body}"),
+    )
+    .unwrap();
+
+    let init = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    assert!(init.status.success());
+
+    // Edit only the code on line 1 that sits *before* the clone starts.
+    std::fs::write(
+        scan.join("a.ts"),
+        format!("function leadA(x: number) {{ return x + 2; {shared_body}"),
+    )
+    .unwrap();
+
+    let output = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--fail-on-new-clones", "--reporters", "silent"],
+    );
+    assert!(
+        output.status.success(),
+        "edit before clone on its start line must not mark it new, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn baseline_ignores_edit_after_clone_on_end_line() {
+    let root = baseline_tmp_dir("edge-end");
+    let scan = root.join("src");
+    std::fs::create_dir_all(&scan).unwrap();
+    let baseline = root.join("baseline.json");
+
+    let shared_body = concat!(
+        "function shared(alpha: number, beta: number) {\n",
+        "  const first = alpha * beta + 1;\n",
+        "  const second = first - alpha / beta;\n",
+        "  const third = second + beta * beta;\n",
+        "  const fourth = third - first + alpha;\n",
+        "  return fourth + third + second + first;\n",
+        "}",
+    );
+    std::fs::write(
+        scan.join("a.ts"),
+        format!("{shared_body} const tailA = y.trim();\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        scan.join("b.ts"),
+        format!("{shared_body} const tailB = other.toLowerCase();\n"),
+    )
+    .unwrap();
+
+    let init = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    assert!(init.status.success());
+
+    // Edit only the code on the last line that sits *after* the clone ends.
+    std::fs::write(
+        scan.join("a.ts"),
+        format!("{shared_body} const tailA = y.trimEnd();\n"),
+    )
+    .unwrap();
+
+    let output = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--fail-on-new-clones", "--reporters", "silent"],
+    );
+    assert!(
+        output.status.success(),
+        "edit after clone on its end line must not mark it new, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn baseline_ignores_reindentation_of_both_copies() {
+    let (scan, baseline) = setup_baseline_scan("reindent");
+    let init = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    assert!(init.status.success());
+
+    let indented: String = dup_function("known")
+        .lines()
+        .map(|l| format!("    {l}\n"))
+        .collect();
+    std::fs::write(scan.join("a.js"), &indented).unwrap();
+    std::fs::write(scan.join("b.js"), &indented).unwrap();
+
+    let output = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--fail-on-new-clones", "--reporters", "silent"],
+    );
+    assert!(
+        output.status.success(),
+        "re-indenting both copies must not mark the clone new, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn baseline_ignores_comments_inside_clone() {
+    let root = baseline_tmp_dir("comments");
+    let scan = root.join("src");
+    std::fs::create_dir_all(&scan).unwrap();
+    let baseline = root.join("baseline.json");
+
+    let base_py = concat!(
+        "def compute(alpha, beta, gamma):\n",
+        "    first = alpha * beta + gamma\n",
+        "    second = first - alpha / beta\n",
+        "    third = second + gamma * gamma\n",
+        "    fourth = third - first + alpha\n",
+        "    fifth = fourth * second - beta\n",
+        "    return fifth + fourth + third + second + first\n",
+    );
+    std::fs::write(scan.join("a.py"), base_py).unwrap();
+    std::fs::write(scan.join("b.py"), base_py).unwrap();
+
+    let init = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &[
+            "--mode",
+            "weak",
+            "--update-baseline",
+            "--reporters",
+            "silent",
+        ],
+    );
+    assert!(init.status.success());
+
+    let commented_py = base_py.replace(
+        "    second = first - alpha / beta\n",
+        "    second = first - alpha / beta  # explain why\n",
+    );
+    std::fs::write(scan.join("a.py"), &commented_py).unwrap();
+    std::fs::write(scan.join("b.py"), &commented_py).unwrap();
+
+    let output = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &[
+            "--mode",
+            "weak",
+            "--fail-on-new-clones",
+            "--reporters",
+            "silent",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "adding comments inside a clone must not mark it new, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn baseline_still_marks_real_code_edit_inside_clone_as_new() {
+    let (scan, baseline) = setup_baseline_scan("real-edit");
+    let init = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    assert!(init.status.success());
+
+    let edited = dup_function("known").replace("alpha * beta + gamma", "alpha * beta - gamma");
+    std::fs::write(scan.join("a.js"), &edited).unwrap();
+    std::fs::write(scan.join("b.js"), &edited).unwrap();
+
+    let output = run_baseline_cpd(
+        &scan,
+        &baseline,
+        &["--fail-on-new-clones", "--reporters", "silent"],
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "changing a real code token inside the clone must mark it new"
     );
 }
 

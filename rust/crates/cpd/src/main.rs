@@ -1023,6 +1023,12 @@ fn apply_baseline(
         if let Some(update) = outcome.update {
             print_baseline_update(baseline_path, &update);
         }
+        if outcome.old_format && !opts.silent {
+            eprintln!(
+                "Baseline {} has the fingerprints of jscpd 5.4.3 and older, rewrite it with --update-baseline once, then edits of whitespace, comments and code next to a clone keep it known",
+                baseline_path.display()
+            );
+        }
     } else if let Some(base_ref) = &opts.baseline_from_ref {
         // Stateless variant: scan the base ref's tree with the same
         // configuration and compare against that ephemeral baseline.
@@ -1061,7 +1067,8 @@ fn apply_changed_baseline(
         changed.baseline(run_config, &key, own).map_err(fatal)?
     };
     let first = changed.touching(clones);
-    baseline::mark_new_first(clones, &fingerprints, &base, &first);
+    let matching = baseline::matching_fingerprints(clones, &base, &fingerprints);
+    baseline::mark_new_first(clones, &matching, &base, &first);
     baseline::apply_to_stats(clones, statistics);
     if opts.update_baseline {
         // The user's baseline: no commit in it, so it is kept as it is.
@@ -1069,7 +1076,7 @@ fn apply_changed_baseline(
         baseline::save(path, &rebuilt).map_err(fatal)?;
         print_baseline_update(
             changed::from_working_dir(path),
-            &baseline::diff(&base, &rebuilt),
+            &baseline::diff(&base, &baseline::build(&matching)),
         );
     }
     Ok(())

@@ -292,6 +292,67 @@ pub fn fragment_text(cache: &mut HashMap<String, String>, fragment: &Fragment) -
     extract_lines(&content, fragment.start.line, fragment.end.line)
 }
 
+/// Byte offset where 1-indexed `line` begins in `content`, matching
+/// `cpd_tokenizer::line_index::LineIndex`.
+fn line_start_byte(content: &str, line: u32) -> Option<usize> {
+    if line == 0 {
+        return None;
+    }
+    if line == 1 {
+        return Some(0);
+    }
+    let target = (line - 1) as usize;
+    let mut seen = 0usize;
+    for (idx, &b) in content.as_bytes().iter().enumerate() {
+        if b == b'\n' {
+            seen += 1;
+            if seen == target {
+                return Some(idx + 1);
+            }
+        }
+    }
+    None
+}
+
+/// Byte span `(start_byte, end_byte)` of `fragment` inside `content`.
+///
+/// Uses `start`/`end` byte offsets (verified against `(line, column)`) when
+/// available so tokens on the first or last line outside the clone are
+/// excluded. Falls back to `(line, column)` offsets when columns are present,
+/// and to whole lines for synthetic line-only fragments.
+pub fn fragment_byte_span(content: &str, fragment: &Fragment) -> Option<(usize, usize)> {
+    if content.is_empty() {
+        return None;
+    }
+    if let (Some(s_line), Some(e_line)) = (
+        line_start_byte(content, fragment.start.line),
+        line_start_byte(content, fragment.end.line),
+    ) {
+        let s_expected = s_line.saturating_add(fragment.start.column as usize);
+        let e_expected = e_line.saturating_add(fragment.end.column as usize);
+        let s_off = fragment.start.offset as usize;
+        let e_off = fragment.end.offset as usize;
+        let offsets_match = s_off == s_expected && e_off == e_expected;
+        let has_columns = fragment.start.column > 0 || fragment.end.column > 0;
+        if (offsets_match || has_columns)
+            && s_expected < e_expected
+            && e_expected <= content.len()
+            && content.is_char_boundary(s_expected)
+            && content.is_char_boundary(e_expected)
+        {
+            return Some((s_expected, e_expected));
+        }
+
+        // Line-only fallback: cover [start.line ..= end.line] inclusive.
+        let end_line_end =
+            line_start_byte(content, fragment.end.line.saturating_add(1)).unwrap_or(content.len());
+        if s_line < end_line_end {
+            return Some((s_line, end_line_end));
+        }
+    }
+    None
+}
+
 /// The texts a clone is known by, in SARIF and in a baseline: its two
 /// snippets. None when neither snippet can be read from disk.
 pub fn identity_texts(
@@ -304,6 +365,147 @@ pub fn identity_texts(
         return None;
     }
     Some((snippet_a, snippet_b))
+}
+
+fn is_embedded_fragment(fragment: &Fragment, format: &str) -> bool {
+    fragment
+        .source_id
+        .strip_suffix(format)
+        .and_then(|rest| rest.strip_suffix(':'))
+        .is_some_and(|path| !path.is_empty())
+}
+
+fn host_format_for_path(path: &str) -> Option<&'static str> {
+    let p = std::path::Path::new(path);
+    if let Some(name) = p.file_name().and_then(|n| n.to_str())
+        && let Some(fmt) = cpd_tokenizer::formats::get_format_by_file_name(name)
+    {
+        return Some(fmt);
+    }
+    let ext = p.extension().and_then(|e| e.to_str())?;
+    cpd_tokenizer::formats::get_format_by_extension(ext)
+}
+
+fn tokenize_file_for_identity(
+    resolved_path: &str,
+    content: &str,
+    format: &str,
+    embedded: bool,
+) -> Vec<cpd_core::models::DetectionToken> {
+    let options =
+        cpd_tokenizer::tokenizer::TokenizeOptions::new(cpd_tokenizer::tokenizer::Mode::Weak);
+    let mut tokens = if embedded && let Some(host_fmt) = host_format_for_path(resolved_path) {
+        cpd_tokenizer::tokenizer::tokenize_to_detection_maps(host_fmt, content, &options)
+            .into_iter()
+            .find(|m| m.format == format)
+            .map(|m| m.tokens)
+            .unwrap_or_default()
+    } else {
+        cpd_tokenizer::tokenizer::tokenize_to_detection(format, content, &options)
+    };
+    if tokens.windows(2).any(|w| w[0].range[0] > w[1].range[0]) {
+        tokens.sort_by_key(|t| (t.range[0], t.range[1]));
+    }
+    tokens
+}
+
+fn slice_token_hashes(
+    tokens: &[cpd_core::models::DetectionToken],
+    start_byte: usize,
+    end_byte: usize,
+) -> Vec<u64> {
+    let lo = tokens.partition_point(|t| t.range[0] < start_byte);
+    tokens[lo..]
+        .iter()
+        .take_while(|t| t.range[0] < end_byte)
+        .filter(|t| t.range[1] <= end_byte)
+        .map(|t| t.raw_hash)
+        .collect()
+}
+
+type TokenKey = (String, String, bool);
+
+/// The files of a set of clones and their tokens without whitespace and
+/// comments, for the fingerprints of a baseline. Each file is read and
+/// tokenized once, in parallel on the pool detection runs on: its 64 MiB
+/// stack holds the deeply nested files detection holds.
+pub(crate) struct FingerprintCache {
+    files: HashMap<String, String>,
+    tokens: HashMap<TokenKey, Vec<cpd_core::models::DetectionToken>>,
+}
+
+impl FingerprintCache {
+    pub(crate) fn new(clones: &[CpdClone]) -> Self {
+        use rayon::prelude::*;
+        let mut keys: Vec<TokenKey> = clones
+            .iter()
+            .flat_map(|clone| {
+                [&clone.fragment_a, &clone.fragment_b].map(|fragment| {
+                    (
+                        resolve_fragment_path(fragment),
+                        clone.format.clone(),
+                        is_embedded_fragment(fragment, &clone.format),
+                    )
+                })
+            })
+            .collect();
+        keys.sort();
+        keys.dedup();
+        let pool = cpd_finder::orchestrate::build_thread_pool(None);
+        let loaded: Vec<_> = pool.install(|| {
+            keys.into_par_iter()
+                .map(|key| {
+                    let content = std::fs::read_to_string(&key.0).unwrap_or_default();
+                    let tokens = tokenize_file_for_identity(&key.0, &content, &key.1, key.2);
+                    (key, content, tokens)
+                })
+                .collect()
+        });
+        let mut cache = Self {
+            files: HashMap::new(),
+            tokens: HashMap::new(),
+        };
+        for (key, content, tokens) in loaded {
+            cache.files.insert(key.0.clone(), content);
+            cache.tokens.insert(key, tokens);
+        }
+        cache
+    }
+
+    pub(crate) fn clone_pair_hash(&self, clone: &CpdClone) -> Option<String> {
+        let (hashes_a, text_a) = self.fragment_identity(&clone.fragment_a, &clone.format);
+        let (hashes_b, text_b) = self.fragment_identity(&clone.fragment_b, &clone.format);
+        if text_a.is_empty() && text_b.is_empty() {
+            return None;
+        }
+        let digest = if !hashes_a.is_empty() || !hashes_b.is_empty() {
+            cpd_core::hash::token_pair_hash(&hashes_a, &hashes_b)
+        } else {
+            cpd_core::hash::snippet_pair_hash(text_a, text_b)
+        };
+        Some(format!("{:016x}", digest))
+    }
+
+    fn fragment_identity(&self, fragment: &Fragment, format: &str) -> (Vec<u64>, &str) {
+        let resolved = resolve_fragment_path(fragment);
+        let Some(content) = self.files.get(&resolved) else {
+            return (Vec::new(), "");
+        };
+        let Some((start, end)) = fragment_byte_span(content, fragment) else {
+            return (Vec::new(), "");
+        };
+        let key = (
+            resolved,
+            format.to_string(),
+            is_embedded_fragment(fragment, format),
+        );
+        let hashes = self
+            .tokens
+            .get(&key)
+            .map(|tokens| slice_token_hashes(tokens, start, end))
+            .unwrap_or_default();
+        (hashes, &content[start..end])
+    }
 }
 
 /// Content hash identifying a clone pair: the 16-hex-char `snippet_pair_hash`
