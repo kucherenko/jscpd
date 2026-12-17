@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-      id-token: write # npm publish --provenance
+      id-token: write # npm trusted publishing (OIDC) and provenance
       checks: write # dorny/test-reporter posts check runs
     strategy:
       fail-fast: false
@@ -287,6 +287,12 @@ jobs:
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
 
+      # Trusted publishing (OIDC) needs npm 11.5.1 or later, and Node 22
+      # ships npm 10. npm tries OIDC first and falls back to NODE_AUTH_TOKEN.
+      - name: Update npm for trusted publishing
+        if: steps.platform-package.outputs.published != 'true'
+        run: npm install -g npm@11.21.3
+
       - name: Publish platform package
         if: steps.platform-package.outputs.published != 'true'
         env:
@@ -312,7 +318,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      id-token: write # npm publish --provenance
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,6 +329,11 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
+
+      # Trusted publishing (OIDC) needs npm 11.5.1 or later, and Node 22
+      # ships npm 10. npm tries OIDC first and falls back to NODE_AUTH_TOKEN.
+      - name: Update npm for trusted publishing
+        run: npm install -g npm@11.21.3
 
       - name: Verify all platform packages are published
         working-directory: rust
@@ -391,7 +402,7 @@ jobs:
     timeout-minutes: 45
     permissions:
       contents: read
-      id-token: write # npm publish --provenance
+      id-token: write # npm trusted publishing (OIDC) and provenance
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -427,6 +438,11 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
           package-manager-cache: false
+
+      # Trusted publishing (OIDC) needs npm 11.5.1 or later, and Node 22
+      # ships npm 10. npm tries OIDC first and falls back to NODE_AUTH_TOKEN.
+      - name: Update npm for trusted publishing
+        run: npm install -g npm@11.21.3
 
       - name: Publish jscpd package
         working-directory: rust/jscpd
