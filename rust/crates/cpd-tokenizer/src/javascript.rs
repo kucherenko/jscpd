@@ -275,9 +275,9 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
 ///
 /// The lexer alone cannot tell where a template substitution ends, because
 /// that `}` looks like any other. So braces are counted, and at the `}` that
-/// closes a `${`, lexing starts again from there with the `}` read as a
-/// backtick: the rest of the template comes out as one token, as the parser
-/// would give it. A regex still lexes as division and identifiers.
+/// closes a `${` the rest of the template is read here as one token, as the
+/// parser would give it, and the lexer goes on after it. A regex still lexes
+/// as division and identifiers.
 ///
 /// `None` when an unterminated template swallows the lines after it (a
 /// chunk cut inside a multi-line template, a stray backtick): the
@@ -285,30 +285,18 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
 /// `\\` of a regex read outside one, only cost that token.
 fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
     use oxc_parser::{Source, config::TokensLexerConfig, lexer::Lexer};
-    // shortcut: every restart copies the rest of the source; past this many
-    // the rest is lexed without template tracking.
-    const MAX_RESTARTS: usize = 1024;
 
     let source_type = source_type_for_format(format);
+    let mut allocator = Allocator::new();
     let mut raw: Vec<(usize, usize, Kind)> = Vec::new();
     let mut from = 0;
-    let mut restarts = 0;
     // Brace depth, and the depths at which an open `${` waits for its `}`.
-    // Both carry over a restart, so nested templates keep their place.
     let (mut depth, mut open) = (0usize, Vec::new());
     loop {
-        let continues_template = from > 0;
-        let text = if continues_template {
-            format!("`{}", &source[from + 1..])
-        } else {
-            source.to_string()
-        };
-        let allocator = Allocator::new();
-        let src = Source::from_str(&text, source_type, &allocator);
-        let track = restarts < MAX_RESTARTS;
+        let text = &source[from..];
+        let src = Source::from_str(text, source_type, &allocator);
         let stop = Lexer::scope(src, TokensLexerConfig, |mut lexer| {
             let mut token = lexer.first_token();
-            let mut first = true;
             loop {
                 let kind = token.kind();
                 if kind == Kind::Eof {
@@ -319,18 +307,10 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
                     return Err(());
                 }
                 let (start, end) = (from + start, from + end);
-                let kind = match (first && continues_template, kind) {
-                    (true, Kind::NoSubstitutionTemplate) => Kind::TemplateTail,
-                    (true, Kind::TemplateHead) => Kind::TemplateMiddle,
-                    _ => kind,
-                };
-                first = false;
                 match kind {
-                    Kind::TemplateHead | Kind::TemplateMiddle => open.push(depth),
+                    Kind::TemplateHead => open.push(depth),
                     Kind::LCurly => depth += 1,
-                    Kind::RCurly if track && open.last() == Some(&depth) => {
-                        return Ok(Some(start));
-                    }
+                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some(start)),
                     Kind::RCurly => depth = depth.saturating_sub(1),
                     _ => {}
                 }
@@ -338,15 +318,24 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
                 token = lexer.next_token();
             }
         });
-        match stop.ok()? {
-            Some(at) => {
-                open.pop();
-                from = at;
-                restarts += 1;
+        let Some(at) = stop.ok()? else { break };
+        open.pop();
+        match template_continuation(source, at + 1) {
+            Some((end, true)) => {
+                raw.push((at, end, Kind::TemplateMiddle));
+                open.push(depth);
+                from = end;
             }
+            Some((end, false)) => {
+                raw.push((at, end, Kind::TemplateTail));
+                from = end;
+            }
+            None if source[at..].contains('\n') => return None,
             None => break,
         }
+        allocator.reset();
     }
+    let raw = join_right_angles(raw);
 
     let ignore_ranges = find_ignore_ranges(source);
     let line_index = LineIndex::new(source.as_bytes());
@@ -371,6 +360,84 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
         })
         .collect();
     Some(tokens)
+}
+
+/// Where the template text after a substitution's `}` at `i - 1` ends: the
+/// offset after its closing backtick or its next `${`, and whether a `${`
+/// ended it. `None` when the source ends first.
+fn template_continuation(source: &str, mut i: usize) -> Option<(usize, bool)> {
+    let bytes = source.as_bytes();
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'`' => return Some((i + 1, false)),
+            b'$' if bytes.get(i + 1) == Some(&b'{') => return Some((i + 2, true)),
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// The lexer gives every `>` alone, because in TypeScript `>>` can close two
+/// type arguments, and the parser joins them where they are operators. Join
+/// them back so `>=` and `>>` match a parsed file: `>` and `=` written
+/// together always, two or three `>` when an operand follows them, as in
+/// `a >> 2`; before `(`, `,`, `;` or `{` they stay type argument closers.
+fn join_right_angles(raw: Vec<(usize, usize, Kind)>) -> Vec<(usize, usize, Kind)> {
+    let touching = |i: usize| raw[i].0 == raw[i - 1].1;
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let (start, _, kind) = raw[i];
+        if kind != Kind::RAngle {
+            out.push(raw[i]);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while n < 3 && i + n < raw.len() && raw[i + n].2 == Kind::RAngle && touching(i + n) {
+            n += 1;
+        }
+        let next = raw.get(i + n).map(|t| t.2);
+        let joined = if next == Some(Kind::Eq) && touching(i + n) {
+            [Kind::GtEq, Kind::ShiftRightEq, Kind::ShiftRight3Eq]
+                .get(n - 1)
+                .map(|k| (*k, n + 1))
+        } else if n > 1
+            && next.is_some_and(|k| {
+                matches!(
+                    k,
+                    Kind::Ident
+                        | Kind::This
+                        | Kind::Str
+                        | Kind::NoSubstitutionTemplate
+                        | Kind::TemplateHead
+                ) || k.is_number()
+            })
+        {
+            Some((
+                if n == 2 {
+                    Kind::ShiftRight
+                } else {
+                    Kind::ShiftRight3
+                },
+                n,
+            ))
+        } else {
+            None
+        };
+        match joined {
+            Some((kind, len)) => {
+                out.push((start, raw[i + len - 1].1, kind));
+                i += len;
+            }
+            None => {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+    }
+    out
 }
 
 // ── ignore markers in JSX ─────────────────────────────────────────────────────
@@ -641,6 +708,51 @@ mod tests {
         assert!(
             whole.windows(part.len()).any(|w| w == part.as_slice()),
             "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    /// Kind and value of each token: the two parts a clone hash is made of.
+    fn kinds_and_values(src: &str, format: &str) -> Vec<(TokenKind, String)> {
+        tokenize_js(src, format)
+            .into_iter()
+            .map(|t| (t.kind, t.value))
+            .collect()
+    }
+
+    fn assert_run_of(part: &[(TokenKind, String)], whole: &[(TokenKind, String)]) {
+        assert!(
+            whole.windows(part.len()).any(|w| w == part),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
+    fn fragment_with_right_angle_operators_tokenizes_like_its_source() {
+        // The lexer gives every `>` alone; operators must come out joined as
+        // the parser gives them, type argument closers apart.
+        let source = "function f(a: number, b: number): Map<string, Array<number>> {\n  let c = a >= b ? a >> 2 : b >>> 1;\n  c >>>= 3;\n  c >>= 1;\n  const s = useState<Array<Array<number>>>();\n  return new Map<string, Array<number>>();\n}\n\nfunction g(x: number) {\n  return x > 1;\n}\n";
+        let fragment = "  let c = a >= b ? a >> 2 : b >>> 1;\n  c >>>= 3;\n  c >>= 1;\n  const s = useState<Array<Array<number>>>();\n  return new Map<string, Array<number>>();\n}\n\nfunction g(x: number) {\n";
+        let part = kinds_and_values(fragment, "typescript");
+        for op in [">=", ">>", ">>>", ">>>=", ">>="] {
+            assert!(part.iter().any(|(_, v)| v == op), "{op} in {part:?}");
+        }
+        assert_run_of(&part, &kinds_and_values(source, "typescript"));
+    }
+
+    #[test]
+    fn fragment_with_many_template_substitutions_keeps_lexer_tokens() {
+        // A stray `}` makes the parser give up; a template with more
+        // substitutions than any fixed limit must still be read to its end.
+        let template = (0..1100).map(|i| format!("${{a{i}}}")).collect::<String>();
+        let fragment = format!("}}\nconst s = `{template}`;\nconst t = s + 1;\n");
+        let tokens = kinds_and_values(&fragment, "javascript");
+        assert!(
+            tokens.iter().any(|(_, v)| v == "}`"),
+            "template tail missing"
+        );
+        assert!(
+            tokens.iter().any(|(_, v)| v == "t"),
+            "code after the template"
         );
     }
 
