@@ -269,6 +269,7 @@ impl Reporter for SarifReporter {
                     });
                 }
 
+            let counterpart = if clone.fragment_b.expected { "expected counterpart at" } else { "duplicated at" };
             let mut result = json!({
                 "ruleId": rule_id(clone),
                 "level": self.level(clone, over_threshold),
@@ -276,8 +277,9 @@ impl Reporter for SarifReporter {
                 // GitHub code scanning only surfaces related locations that the
                 // primary message links to this way.
                 "message": { "text": format!(
-                    "Duplicated code block ({} tokens), duplicated at [{}](0)",
+                    "Duplicated code block ({} tokens), {} [{}](0)",
                     clone.token_count,
+                    counterpart,
                     make_file_and_line_string(&loc_b, &clone.fragment_b)
                 ) },
                 "locations": [{
@@ -288,7 +290,7 @@ impl Reporter for SarifReporter {
                 }],
                 "relatedLocations": [{
                     "id": 0,
-                    "message": { "text": format!("Duplicated at {}", make_file_and_line_string(&loc_b, &clone.fragment_b)) },
+                    "message": { "text": format!("{} {}", if clone.fragment_b.expected { "Expected counterpart at" } else { "Duplicated at" }, make_file_and_line_string(&loc_b, &clone.fragment_b)) },
                     "physicalLocation": {
                         "artifactLocation": loc_b,
                         "region": make_region(&clone.fragment_b),

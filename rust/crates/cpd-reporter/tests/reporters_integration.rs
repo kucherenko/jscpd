@@ -47,6 +47,7 @@ fn make_test_clone() -> CpdClone {
         start: Location::new(start, 0, 100),
         end: Location::new(start + 10, 4, 200),
         range: [100, 200],
+        expected: false,
         blame: None,
     };
     CpdClone::exact(

@@ -272,6 +272,30 @@ const QUALIFIED: &[&str] = &[
     "template_method",
 ];
 
+/// Byte spans of comments in a supported source format.
+pub fn comment_ranges(source: &str, format: &str) -> Vec<[usize; 2]> {
+    let Some(grammar) = Grammar::for_format(format) else {
+        return Vec::new();
+    };
+    let mut parser = Parser::new();
+    if parser.set_language(&grammar.language().into()).is_err() {
+        return Vec::new();
+    }
+    let Some(tree) = parser.parse(source, None) else {
+        return Vec::new();
+    };
+    let mut comments = Vec::new();
+    walk(tree.root_node(), |node, _| {
+        if matches!(node.kind(), "comment" | "line_comment" | "block_comment") {
+            comments.push([node.start_byte(), node.end_byte()]);
+            false
+        } else {
+            true
+        }
+    });
+    comments
+}
+
 /// The name a C or C++ declarator wraps: `f` in `*f(void)`, `(&f)(int)` or
 /// `shop::Cart::f()`. None for a declarator that names nothing, such as a
 /// lambda's parameter list.

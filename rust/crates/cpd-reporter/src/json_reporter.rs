@@ -70,6 +70,10 @@ pub fn clone_to_dup(
         "endLoc": location_to_json(&clone.fragment_b.end),
     });
 
+    if clone.fragment_b.expected {
+        second_file["expected"] = json!(true);
+    }
+
     // A `--similarity` pair: the size of each normalized tree.
     if let Some(structure) = &clone.structure {
         first_file["nodes"] = json!(structure.nodes[0]);

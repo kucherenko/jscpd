@@ -294,6 +294,10 @@ pub(crate) fn worktree_config(
                 std::fs::canonicalize(&moved).unwrap_or(moved)
             })
             .collect(),
+        expect: cpd_finder::expectations::ExpectOptions {
+            root: run_config.expect.root.as_ref().map(moved),
+            ..run_config.expect.clone()
+        },
         blame: false,
         ..run_config.clone()
     }))
@@ -412,6 +416,10 @@ mod tests {
             paths: vec![root.join("src"), root.join("lib")],
             skip_isolated: vec![vec![root.join("src/a"), root.join("src/b")]],
             skip_files: vec![root.join("src/a.js")],
+            expect: cpd_finder::expectations::ExpectOptions {
+                root: Some(root.join("src")),
+                ..Default::default()
+            },
             blame: true,
             ..RunConfig::default()
         };
@@ -428,6 +436,7 @@ mod tests {
             mapped.skip_files,
             [std::fs::canonicalize(wt.join("src/a.js")).unwrap()]
         );
+        assert_eq!(mapped.expect.root, Some(wt.join("src")));
         assert!(!mapped.blame);
         let none = RunConfig {
             paths: vec![root.join("lib")],
