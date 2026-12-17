@@ -50,6 +50,7 @@ impl ScanIndex {
     /// functions on.
     pub fn build(pool: &rayon::ThreadPool, run: RunConfig, exclude_dirs: Vec<PathBuf>) -> Self {
         let files = prepare_files_in(pool, &run, &exclude_dirs)
+            .0
             .into_iter()
             .map(|file| {
                 (

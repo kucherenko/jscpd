@@ -942,6 +942,7 @@ fn detect_and_report(
     if !plan.silent {
         print_time_and_tips(opts, elapsed);
     }
+    warn_skipped(opts, &run_result.skipped, &canonical_roots);
     exit_status(
         opts,
         &statistics,
@@ -1371,6 +1372,65 @@ fn print_time_and_tips(opts: &Options, elapsed: std::time::Duration) {
         "{}\u{1f496} Support jscpd project \u{2192} https://opencollective.com/jscpd{}",
         prefix, suffix
     );
+}
+
+/// Names the files the scan left out for `--max-size` and `--max-lines`,
+/// on stderr: nothing in the reports says they were not scanned (#1351).
+fn warn_skipped(
+    opts: &Options,
+    skipped: &cpd_finder::orchestrate::Skipped,
+    canonical_roots: &[PathBuf],
+) {
+    let limit = |bytes: u64| match bytes {
+        b if b >= 1 << 20 && b % (1 << 20) == 0 => format!("{}mb", b >> 20),
+        b if b >= 1 << 10 && b % (1 << 10) == 0 => format!("{}kb", b >> 10),
+        b => format!("{b} bytes"),
+    };
+    let warnings = [
+        (
+            &skipped.too_big,
+            format!(
+                "larger than --max-size {}",
+                limit(opts.max_size.unwrap_or_default())
+            ),
+        ),
+        (
+            &skipped.too_long,
+            format!(
+                "with more than --max-lines {} lines",
+                opts.max_lines.unwrap_or_default()
+            ),
+        ),
+    ];
+    for (ids, why) in warnings {
+        if !ids.is_empty() {
+            let names: Vec<String> = ids
+                .iter()
+                .map(|id| display_source_path(id, opts.absolute, canonical_roots))
+                .collect();
+            eprintln!("{}", skipped_warning(&names, &why));
+        }
+    }
+}
+
+/// One warning line for the files `names` skipped for `why`: the first few
+/// names, and how many more.
+fn skipped_warning(names: &[String], why: &str) -> String {
+    const SHOWN: usize = 5;
+    let count = match names.len() {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
+    let mut listed = names
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        listed.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    format!("Warning: jscpd skipped {count} {why}: {listed}")
 }
 
 /// How a completed run exits, after its reports were written.

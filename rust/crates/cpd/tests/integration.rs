@@ -5618,6 +5618,71 @@ fn min_duplicated_lines_is_hidden_from_help() {
 }
 
 #[test]
+fn max_lines_help_says_it_skips_files() {
+    let output = run_cpd(["--help"]).expect("cpd binary must exist");
+    let help = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        help.contains("Skip files with more than MAX_LINES lines"),
+        "--max-lines drops whole files, --help should say so, got: {help}"
+    );
+}
+
+#[test]
+fn files_over_max_size_and_max_lines_are_named_in_a_warning() {
+    let long = format!("{GREET_DUP}{}", "let x = 1;\n".repeat(30));
+    let mut files = vec![
+        ("a.js", GREET_DUP),
+        ("b.js", GREET_DUP),
+        ("long.js", long.as_str()),
+    ];
+    let big: Vec<(String, String)> = (0..7)
+        .map(|i| (format!("big{i}.js"), "let y = 2;\n".repeat(200)))
+        .collect();
+    files.extend(
+        big.iter()
+            .map(|(name, text)| (name.as_str(), text.as_str())),
+    );
+    let dir = config_dir("skipped-warning", &files);
+    let output = run_cpd([
+        dir.to_str().unwrap(),
+        "--max-size",
+        "1kb",
+        "--max-lines",
+        "20",
+        "--reporters",
+        "silent",
+    ])
+    .expect("cpd binary must exist");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(
+        stderr.contains(
+            "Warning: jscpd skipped 7 files larger than --max-size 1kb: big0.js, big1.js, big2.js, big3.js, big4.js and 2 more"
+        ),
+        "{stderr}"
+    );
+    assert!(
+        stderr
+            .contains("Warning: jscpd skipped 1 file with more than --max-lines 20 lines: long.js"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn a_scan_within_the_limits_has_no_skipped_warning() {
+    let dir = config_dir(
+        "no-skipped-warning",
+        &[("a.js", GREET_DUP), ("b.js", GREET_DUP)],
+    );
+    let output =
+        run_cpd([dir.to_str().unwrap(), "--reporters", "silent"]).expect("cpd binary must exist");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("skipped"), "{stderr}");
+}
+
+#[test]
 fn an_invalid_mode_warns_and_the_scan_runs_in_mild_mode() {
     let dir = config_dir("mode-invalid", &[("a.js", GREET_DUP), ("b.js", GREET_DUP)]);
     let (code, stderr) = run_scratch(

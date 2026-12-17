@@ -256,7 +256,7 @@ pub struct Cli {
     #[arg(long, short = 'l')]
     pub min_lines: Option<usize>,
 
-    /// Maximum number of lines per block to consider
+    /// Skip files with more than MAX_LINES lines
     #[arg(long, short = 'x')]
     pub max_lines: Option<usize>,
 

@@ -47,7 +47,7 @@ The workflow fails if more than 5% of the code is duplicated.
 | `config` | Path to `.jscpd.json` config file | — |
 | `min-tokens` | Minimum tokens for a clone | `50` |
 | `min-lines` | Minimum lines for a clone | `5` |
-| `max-lines` | Maximum lines per block | — |
+| `max-lines` | Skip files with more than N lines | — |
 | `mode` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `format` | Comma-separated formats to check | — |
 | `ignore` | Comma-separated glob patterns to ignore | — |
