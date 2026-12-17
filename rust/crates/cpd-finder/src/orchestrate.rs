@@ -2,7 +2,7 @@
 
 use crate::pass::{ClonePass, PassContext, PassSource};
 use crate::statistics;
-use crate::walker::{WalkConfig, take_files, walk_excluding};
+use crate::walker::{WalkConfig, take_all_files, walk_all};
 use cpd_core::detect::{
     PathFilters, PathLabel, PreparedSource, detect_prepared, merge_gapped_clones,
 };
@@ -170,10 +170,21 @@ pub struct RunResult {
     pub clones: Vec<CpdClone>,
     pub statistics: Statistics,
     pub sources: Vec<SourceFile>,
+    /// The files the scan left out for its limits.
+    pub skipped: Skipped,
     /// Every pair `--similarity` found, most similar first, the ones that
     /// clones in `clones` cover included, when
     /// [`RunConfig::all_similar`] asks for them: the `edn` report lists them.
     pub similar: Vec<CpdClone>,
+}
+
+/// Files a scan leaves out for `--max-size` or `--max-lines`, by source id,
+/// sorted: nothing else says they were not scanned (issue #1351). A file
+/// under `--min-lines` is not here, it is too short to hold a clone.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Skipped {
+    pub too_big: Vec<String>,
+    pub too_long: Vec<String>,
 }
 
 /// Sources produced by the walk + tokenize phase, before clone detection.
@@ -221,7 +232,8 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
     // prepared sources, which the pools consume; none without it.
     let (mut source_files, mut prepared_sources, mut function_sources) =
         (Vec::new(), Vec::new(), Vec::new());
-    for file in prepare_files_in(&pool, config, exclude_dirs) {
+    let (files, skipped) = prepare_files_in(&pool, config, exclude_dirs);
+    for file in files {
         source_files.extend(file.sources);
         prepared_sources.extend(file.prepared);
         function_sources.extend(file.functions);
@@ -321,8 +333,19 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
         clones,
         statistics,
         sources: source_files,
+        skipped,
         similar,
     })
+}
+
+/// The lines of a file: its newlines, and one more for a last line without
+/// one.
+fn line_count(bytes: &[u8]) -> usize {
+    let newlines = memchr::Memchr::new(b'\n', bytes).count();
+    match bytes.last() {
+        Some(&last) if last != b'\n' => newlines + 1,
+        _ => newlines,
+    }
 }
 
 /// Canonicalize every path, falling back to the original on failure (e.g. a
@@ -339,7 +362,7 @@ pub fn canonicalize_all(paths: &[std::path::PathBuf]) -> Vec<std::path::PathBuf>
 /// [`run`]; callers that need to keep prepared sources around (e.g. the MCP
 /// server's snippet checks) use it directly and run detection themselves.
 pub fn prepare_scan_in(pool: &rayon::ThreadPool, config: &RunConfig) -> PreparedScan {
-    let (sources, prepared) = prepare_files_in(pool, config, &[]).into_iter().fold(
+    let (sources, prepared) = prepare_files_in(pool, config, &[]).0.into_iter().fold(
         (Vec::new(), Vec::new()),
         |(mut ss, mut ps): (Vec<SourceFile>, Vec<PreparedSource>), file| {
             ss.extend(file.sources);
@@ -393,23 +416,33 @@ pub fn walk_config(config: &RunConfig) -> WalkConfig {
 }
 
 /// [`prepare_scan_in`], file by file, leaving out the folders `exclude_dirs`
-/// (see [`crate::walker::walk_excluding`]).
+/// (see [`crate::walker::walk_excluding`]), with the files left out for the
+/// limits.
 pub fn prepare_files_in(
     pool: &rayon::ThreadPool,
     config: &RunConfig,
     exclude_dirs: &[PathBuf],
-) -> Vec<PreparedFile> {
+) -> (Vec<PreparedFile>, Skipped) {
     // 1. Walk files
-    let mut discovered = match &config.only_files {
-        Some(files) => take_files(files.iter(), &walk_config(config)),
-        None => walk_excluding(&walk_config(config), exclude_dirs),
+    let walk = match &config.only_files {
+        Some(files) => take_all_files(files.iter(), &walk_config(config)),
+        None => walk_all(&walk_config(config), exclude_dirs),
     };
+    let mut discovered = walk.files;
     discovered.retain(|file| !config.skip_files.contains(&file.real_path));
+    let mut skipped = Skipped {
+        too_big: walk
+            .too_big
+            .iter()
+            .map(|path| path.to_string_lossy().into_owned())
+            .collect(),
+        too_long: Vec::new(),
+    };
 
     // 2. Read + tokenize files in parallel.
     use rayon::prelude::*;
     let preparer = FilePreparer::new(config);
-    pool.install(|| {
+    let prepared: Vec<Result<PreparedFile, String>> = pool.install(|| {
         discovered
             .into_par_iter()
             .filter_map(|file| {
@@ -424,7 +457,9 @@ pub fn prepare_files_in(
                 let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
                 // Line-count filter — fast O(n) pass before UTF-8 decode.
                 if !preparer.fits_lines(&map) {
-                    return None;
+                    return preparer
+                        .too_long(&map)
+                        .then(|| Err(file.path.to_string_lossy().into_owned()));
                 }
                 let content = str::from_utf8(&map).ok()?;
                 // The id is the walked path anchored at the scan root: the
@@ -440,17 +475,26 @@ pub fn prepare_files_in(
                 };
                 let text =
                     preparer.prepare(id.clone(), real_path.clone(), &file.format, content)?;
-                Some(PreparedFile {
+                Some(Ok(PreparedFile {
                     id,
                     real_path,
                     format: file.format,
                     sources: text.sources,
                     prepared: text.prepared,
                     functions: text.functions,
-                })
+                }))
             })
             .collect()
-    })
+    });
+    let mut files = Vec::with_capacity(prepared.len());
+    for file in prepared {
+        match file {
+            Ok(file) => files.push(file),
+            Err(id) => skipped.too_long.push(id),
+        }
+    }
+    skipped.too_long.sort();
+    (files, skipped)
 }
 
 /// Tokenizes one file the way a scan does, with the options of a
@@ -527,13 +571,13 @@ impl<'a> FilePreparer<'a> {
         if self.min_lines == 0 && self.max_lines.is_none() {
             return true;
         }
-        let newlines = memchr::Memchr::new(b'\n', bytes).count();
-        let lines = if !bytes.is_empty() && *bytes.last().unwrap() != b'\n' {
-            newlines + 1
-        } else {
-            newlines
-        };
+        let lines = line_count(bytes);
         lines >= self.min_lines && self.max_lines.is_none_or(|max| lines <= max)
+    }
+
+    /// Whether a file of these bytes is over `--max-lines`.
+    pub fn too_long(&self, bytes: &[u8]) -> bool {
+        self.max_lines.is_some_and(|max| line_count(bytes) > max)
     }
 
     /// The display sources and detection-ready sources of one file: `id` is
