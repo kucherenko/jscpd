@@ -48,6 +48,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Other
 
+- A new guide on jscpd.dev, [Baseline step by step](https://jscpd.dev/guides/baseline-workflow), shows how to run a baseline in a large project: the options to fix in `.jscpd.json`, recording the file, gating pull requests with `--fail-on-new-clones --new-only`, checking a change before a commit with `--changed`, accepting a clone and moving the file to version 2. [The baseline page](https://jscpd.dev/guides/baseline) covers the 5.4.4 changes.
 - [`docs/monorepos.md`](../docs/monorepos.md) has a Turborepo recipe: a run from the root or from each package, what `--skip-isolated` hides, and the `outputs` and `inputs` that keep the Turborepo cache right. By [@oth54477](https://github.com/oth54477). ([#1368](https://github.com/kucherenko/jscpd/pull/1368))
 - The v4 to v5 migration notes in [`docs/rust.md`](../docs/rust.md#migrating-from-jscpd-v4) say that v5 counts fewer tokens (no whitespace or newlines, about 60% of the v4 count on TypeScript and Python) while clone detection and the `--min-tokens` cut stay the same, list the 10 v4 flag spellings v5 no longer takes, and note that `sources` in the JSON statistics is a number now. By [@stan270](https://github.com/stan270). ([#1360](https://github.com/kucherenko/jscpd/issues/1360), [#1364](https://github.com/kucherenko/jscpd/pull/1364))
 
