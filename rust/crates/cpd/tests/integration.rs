@@ -3347,7 +3347,9 @@ fn setup_baseline_scan(suffix: &str) -> (PathBuf, PathBuf) {
 
 /// Add a second, distinct duplicated pair to the scan dir.
 fn add_new_duplicate(scan: &std::path::Path) {
-    let body = dup_function("fresh").replace("alpha", "omega");
+    let body = dup_function("fresh")
+        .replace("alpha", "omega")
+        .replace("fifth", "sixth");
     std::fs::write(scan.join("c.js"), &body).unwrap();
     std::fs::write(scan.join("d.js"), &body).unwrap();
 }
@@ -3362,6 +3364,52 @@ fn run_baseline_cpd(scan: &std::path::Path, baseline: &std::path::Path, extra: &
     args.extend_from_slice(extra);
     args.push(scan.to_str().unwrap());
     run_cpd(args).expect("cpd binary must exist")
+}
+
+/// #1339: a comment that cuts one copy of a clone to exactly `--min-lines`
+/// lines, and a third copy in the same change. The cut clone was dropped,
+/// the third copy took the old clone's place and the gate passed.
+#[test]
+fn a_third_copy_does_not_take_the_place_of_a_cut_clone() {
+    let root = baseline_tmp_dir("third-copy");
+    let scan = root.join("src");
+    std::fs::create_dir_all(&scan).unwrap();
+    let baseline = root.join("baseline.json");
+    let block = |comment_on: Option<usize>| -> String {
+        (0..8)
+            .map(|i| {
+                let comment = if comment_on == Some(i) {
+                    "  # note"
+                } else {
+                    ""
+                };
+                format!(
+                    "print(\"row-{i}\", sum(range({})), hex({})){comment}\n",
+                    i + 1,
+                    i + 100
+                )
+            })
+            .collect()
+    };
+    let args = ["--format", "python", "--mode", "mild"];
+    std::fs::write(scan.join("a.py"), block(None)).unwrap();
+    std::fs::write(scan.join("b.py"), block(None)).unwrap();
+    let update = [&args[..], &["--update-baseline", "--reporters", "silent"]].concat();
+    assert!(run_baseline_cpd(&scan, &baseline, &update).status.success());
+
+    std::fs::write(scan.join("b.py"), block(Some(4))).unwrap();
+    std::fs::write(scan.join("c.py"), block(None)).unwrap();
+    let gate = [
+        &args[..],
+        &["--fail-on-new-clones", "--reporters", "silent"],
+    ]
+    .concat();
+    let output = run_baseline_cpd(&scan, &baseline, &gate);
+    assert!(
+        !output.status.success(),
+        "a third copy must fail the gate, stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[test]
