@@ -373,6 +373,18 @@ pub struct Cli {
     #[arg(long, value_delimiter = ',')]
     pub ignore_pattern: Vec<String>,
 
+    /// Require a non-blank reason after each jscpd:ignore-start marker
+    #[arg(long)]
+    pub require_ignore_reason: bool,
+
+    /// Check whether inline ignores still cover exact clones
+    #[arg(long)]
+    pub audit_ignores: bool,
+
+    /// Exit nonzero when the inline ignore audit finds an unused region
+    #[arg(long)]
+    pub fail_on_unused_ignores: bool,
+
     /// Output reporters (comma-separated): console,json,xml,csv,html,markdown,badge,sarif,codeclimate,openmetrics,edn,ai,xcode,threshold,silent,console-full
     /// Aliases: "full" and "consoleFull" are accepted for "console-full"; "gitlab" for "codeclimate"
     #[arg(long, short = 'r', value_delimiter = ',')]
@@ -753,6 +765,9 @@ pub struct ConfigFile {
     pub format: Option<Vec<String>>,
     #[serde(alias = "ignore-pattern")]
     pub ignore_pattern: Option<Vec<String>>,
+    pub require_ignore_reason: Option<bool>,
+    pub audit_ignores: Option<bool>,
+    pub fail_on_unused_ignores: Option<bool>,
     #[serde(alias = "ignore")]
     pub ignore: Option<Vec<String>>,
     pub pattern: Option<String>,
@@ -1189,6 +1204,9 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "format",
     "formats",
     "ignorePattern",
+    "requireIgnoreReason",
+    "auditIgnores",
+    "failOnUnusedIgnores",
     "ignore",
     "pattern",
     "reporters",

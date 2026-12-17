@@ -52,6 +52,7 @@ pub struct Options {
     pub formats: Vec<String>,
     pub ignore: Vec<String>,
     pub ignore_patterns: Vec<String>,
+    pub ignore_audit: cpd_finder::ignore_audit::IgnoreAudit,
     pub reporters: Vec<String>,
     pub output_dir: PathBuf,
     /// Base name for report files, without the extension (#1015).
@@ -282,6 +283,16 @@ impl Options {
                 config.ignore.clone().unwrap_or_default()
             } else {
                 cli.ignore.clone()
+            },
+            ignore_audit: cpd_finder::ignore_audit::IgnoreAudit {
+                require_reason: cli.require_ignore_reason
+                    || config.require_ignore_reason.unwrap_or_default(),
+                unused: cli.audit_ignores
+                    || config.audit_ignores.unwrap_or_default()
+                    || cli.fail_on_unused_ignores
+                    || config.fail_on_unused_ignores.unwrap_or_default(),
+                fail_on_unused: cli.fail_on_unused_ignores
+                    || config.fail_on_unused_ignores.unwrap_or_default(),
             },
             ignore_patterns: if cli.ignore_pattern.is_empty() {
                 config.ignore_pattern.clone().unwrap_or_default()

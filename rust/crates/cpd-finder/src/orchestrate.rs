@@ -1,5 +1,6 @@
 // orchestrate.rs
 
+use crate::ignore_audit::{self, IgnoreAudit, IgnoreDiagnostic, IgnoreProbe};
 use crate::pass::{ClonePass, PassContext, PassSource};
 use crate::statistics;
 use crate::walker::{WalkConfig, take_files, walk_excluding};
@@ -43,6 +44,7 @@ pub struct RunConfig {
     pub formats: Vec<String>,
     pub ignore: Vec<String>,
     pub code_ignore_patterns: Vec<String>,
+    pub ignore_audit: IgnoreAudit,
     pub max_size: Option<u64>,
     pub no_gitignore: bool,
     pub follow_symlinks: bool,
@@ -111,6 +113,7 @@ impl Default for RunConfig {
             formats: vec![],
             ignore: vec![],
             code_ignore_patterns: vec![],
+            ignore_audit: IgnoreAudit::default(),
             max_size: None,
             no_gitignore: false,
             follow_symlinks: false,
@@ -167,6 +170,7 @@ impl std::error::Error for RunError {}
 
 /// Result of a full run.
 pub struct RunResult {
+    pub ignore_diagnostics: Vec<IgnoreDiagnostic>,
     pub clones: Vec<CpdClone>,
     pub statistics: Statistics,
     pub sources: Vec<SourceFile>,
@@ -221,13 +225,19 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
     // prepared sources, which the pools consume; none without it.
     let (mut source_files, mut prepared_sources, mut function_sources) =
         (Vec::new(), Vec::new(), Vec::new());
-    for file in prepare_files_in(&pool, config, exclude_dirs) {
+    let mut ignore_diagnostics = Vec::new();
+    let mut probes = Vec::new();
+    for inspected in prepare_files(&pool, config, exclude_dirs) {
+        ignore_diagnostics.extend(inspected.diagnostics);
+        probes.extend(inspected.probe);
+        let Some(file) = inspected.file else { continue };
         source_files.extend(file.sources);
         prepared_sources.extend(file.prepared);
         function_sources.extend(file.functions);
     }
 
     // 3. Group prepared sources into detection pools (deterministic order).
+    let audit_sources = (!probes.is_empty()).then(|| prepared_sources.clone());
     let format_groups = build_pools(prepared_sources, &config.cross_formats);
 
     // 4. Detect clones — skip_local uses scan roots to determine same-directory
@@ -256,6 +266,21 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
             &path_filters,
         )
     });
+
+    if let Some(sources) = audit_sources {
+        pool.install(|| {
+            ignore_audit::check_unused(
+                config,
+                &path_filters,
+                &sources,
+                &clones,
+                probes,
+                &mut ignore_diagnostics,
+            );
+        });
+    }
+    ignore_diagnostics
+        .sort_by(|a, b| (&a.path, a.line, a.message).cmp(&(&b.path, b.line, b.message)));
 
     // 4b. Near-miss merging — a no-op unless --max-gap-lines is set.
     let mut clones = merge_gapped_clones(clones, config.max_gap_lines);
@@ -318,6 +343,7 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
     let statistics = statistics::compute(&source_files, &clones);
 
     Ok(RunResult {
+        ignore_diagnostics,
         clones,
         statistics,
         sources: source_files,
@@ -399,6 +425,23 @@ pub fn prepare_files_in(
     config: &RunConfig,
     exclude_dirs: &[PathBuf],
 ) -> Vec<PreparedFile> {
+    prepare_files(pool, config, exclude_dirs)
+        .into_iter()
+        .filter_map(|inspected| inspected.file)
+        .collect()
+}
+
+struct InspectedFile {
+    file: Option<PreparedFile>,
+    diagnostics: Vec<IgnoreDiagnostic>,
+    probe: Option<IgnoreProbe>,
+}
+
+fn prepare_files(
+    pool: &rayon::ThreadPool,
+    config: &RunConfig,
+    exclude_dirs: &[PathBuf],
+) -> Vec<InspectedFile> {
     // 1. Walk files
     let mut discovered = match &config.only_files {
         Some(files) => take_files(files.iter(), &walk_config(config)),
@@ -409,6 +452,13 @@ pub fn prepare_files_in(
     // 2. Read + tokenize files in parallel.
     use rayon::prelude::*;
     let preparer = FilePreparer::new(config);
+    let audit_config = config.ignore_audit.unused.then(|| {
+        let mut config = config.clone();
+        config.passes.clear();
+        config.similarity = None;
+        config
+    });
+    let audit_preparer = audit_config.as_ref().map(FilePreparer::new);
     pool.install(|| {
         discovered
             .into_par_iter()
@@ -438,15 +488,33 @@ pub fn prepare_files_in(
                 } else {
                     file.real_path.to_string_lossy().into_owned()
                 };
-                let text =
-                    preparer.prepare(id.clone(), real_path.clone(), &file.format, content)?;
-                Some(PreparedFile {
-                    id,
-                    real_path,
-                    format: file.format,
-                    sources: text.sources,
-                    prepared: text.prepared,
-                    functions: text.functions,
+                let audit = config.ignore_audit;
+                let (diagnostics, probe) = if audit.require_reason || audit.unused {
+                    ignore_audit::inspect(
+                        audit,
+                        audit_preparer.as_ref().unwrap_or(&preparer),
+                        &id,
+                        &real_path,
+                        &file.format,
+                        content,
+                    )
+                } else {
+                    (Vec::new(), None)
+                };
+                let prepared = preparer
+                    .prepare(id.clone(), real_path.clone(), &file.format, content)
+                    .map(|text| PreparedFile {
+                        id,
+                        real_path,
+                        format: file.format,
+                        sources: text.sources,
+                        prepared: text.prepared,
+                        functions: text.functions,
+                    });
+                Some(InspectedFile {
+                    file: prepared,
+                    diagnostics,
+                    probe,
                 })
             })
             .collect()
@@ -492,6 +560,14 @@ pub fn splits_blocks(format: &str) -> bool {
 }
 
 impl<'a> FilePreparer<'a> {
+    pub(crate) fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub(crate) fn code_ignore_regexes(&self) -> &[regex::Regex] {
+        &self.code_ignore_regexes
+    }
+
     pub fn new(config: &'a RunConfig) -> Self {
         Self {
             mode: config.mode,
@@ -849,7 +925,7 @@ fn show_passes(
 /// other format keeps its own isolated pool. With no groups configured this
 /// reproduces the historical per-format pools exactly (same membership, same
 /// deterministic order).
-fn build_pools(
+pub(crate) fn build_pools(
     mut prepared_sources: Vec<PreparedSource>,
     cross_formats: &[Vec<String>],
 ) -> Vec<Vec<PreparedSource>> {
