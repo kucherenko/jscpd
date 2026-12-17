@@ -170,11 +170,11 @@ pub fn tokenize_js(source: &str, format: &str) -> Vec<Token> {
 /// the token stream (cross-format detection). Token locations still reference
 /// the original source. Never panics.
 ///
-/// A chunk that gives up only because its braces are unbalanced (a copied
-/// run across a function boundary) is parsed again with the missing braces
-/// added, and keeps the oxc token stream of the file it came from. Other
-/// sources the parser gives up on fall back to the word-split tokenizer
-/// WITHOUT stripping — they simply won't cross-match JavaScript files.
+/// A source the parser gives up on (a copied chunk that cuts across
+/// functions, a file with a syntax error) is tokenized by the oxc lexer
+/// alone, so it still matches parsed files, but WITHOUT stripping: it won't
+/// cross-match JavaScript files. Only if that fails too, the word-split
+/// tokenizer takes it.
 /// Recoverable errors keep the oxc token stream (and best-effort stripping
 /// from the partial AST).
 pub fn tokenize_js_stripped(source: &str, format: &str) -> Vec<Token> {
@@ -190,10 +190,13 @@ fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token>
         parse_with_oxc(source, format, strip_types)
     })) {
         Ok(Some(tokens)) => tokens,
-        Ok(None) => {
-            log::debug!("cpd-tokenizer: OXC parse errors in {format} source, using fallback");
-            fallback::tokenize(source, format)
-        }
+        Ok(None) => match catch_unwind(AssertUnwindSafe(|| lex_with_oxc(source, format))) {
+            Ok(Some(tokens)) if !tokens.is_empty() => tokens,
+            _ => {
+                log::debug!("cpd-tokenizer: OXC parse errors in {format} source, using fallback");
+                fallback::tokenize(source, format)
+            }
+        },
         Err(_) => {
             log::debug!("cpd-tokenizer: OXC panicked on {format} source, using fallback");
             fallback::tokenize(source, format)
@@ -201,118 +204,173 @@ fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token>
     }
 }
 
-/// How many synthetic braces [`parse_with_oxc`] may add to a fragment that
-/// does not parse on its own, before it gives the fragment to the fallback.
-const MAX_BRACE_REPAIRS: usize = 16;
-
 fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<Token>> {
+    let allocator = Allocator::new();
     let source_type = source_type_for_format(format);
-    // Braces added before and after `source` so that a copied chunk (the tail
-    // of one function, the head of the next) parses like the file it came
-    // from. Only their effect on the parse matters: their own tokens are
-    // dropped below.
-    let (mut opened, mut closed) = (0, 0);
 
+    let parser_return = Parser::new(&allocator, source, source_type)
+        .with_config(TokensParserConfig)
+        .parse();
+
+    // Parse diagnostics (redeclarations, recoverable syntax errors) do not
+    // touch the token stream: tokens come from the lexer. Only a parser that
+    // gave up, or one that produced no tokens, sends the file to the
+    // word-split fallback. Anything else would tokenize a file with one
+    // error differently from every other file, so it could never match
+    // them (issue #1023).
+    if parser_return.fatal_error || parser_return.tokens.is_empty() {
+        return None;
+    }
+
+    let erasable = if strip_types {
+        crate::ts_strip::collect_erasable_spans(&parser_return.program, source)
+    } else {
+        crate::ts_strip::ErasableSpans::default()
+    };
+
+    let ignore_ranges = find_ignore_ranges(source);
+    let bytes = source.as_bytes();
+    // Build LineIndex once — O(n) — then all location calls are O(log n).
+    let line_index = LineIndex::new(bytes);
+
+    let tokens = parser_return
+        .tokens
+        .into_iter()
+        .filter_map(|token| {
+            let start = (token.start() as usize).min(source.len());
+            let end = (token.end() as usize).min(source.len());
+            if start >= end {
+                return None;
+            }
+            let kind = token.kind();
+            if matches!(kind, Kind::Eof | Kind::Undetermined | Kind::Skip) {
+                return None;
+            }
+            let value = &source[start..end];
+            if !erasable.is_empty()
+                && (erasable.intersects_range(start as u32, end as u32)
+                    || erasable.is_modifier_token(start as u32, end as u32, value))
+            {
+                return None;
+            }
+            let token_kind = if in_ignore(start, end, &ignore_ranges) {
+                TokenKind::Ignore
+            } else {
+                map_kind(kind)
+            };
+
+            Some(Token {
+                kind: token_kind,
+                value: value.to_string(),
+                start: line_index.location(start),
+                end: line_index.location(end),
+            })
+        })
+        .collect::<Vec<Token>>();
+
+    Some(tokens)
+}
+
+/// Tokens of a source the parser gave up on, straight from the oxc lexer.
+///
+/// The lexer alone cannot tell where a template substitution ends, because
+/// that `}` looks like any other. So braces are counted, and at the `}` that
+/// closes a `${`, lexing starts again from there with the `}` read as a
+/// backtick: the rest of the template comes out as one token, as the parser
+/// would give it. A regex still lexes as division and identifiers.
+///
+/// `None` when an unterminated template swallows the lines after it (a
+/// chunk cut inside a multi-line template, a stray backtick): the
+/// word-split fallback does better there. Smaller lexer errors, such as the
+/// `\\` of a regex read outside one, only cost that token.
+fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
+    use oxc_parser::{Source, config::TokensLexerConfig, lexer::Lexer};
+    // shortcut: every restart copies the rest of the source; past this many
+    // the rest is lexed without template tracking.
+    const MAX_RESTARTS: usize = 1024;
+
+    let source_type = source_type_for_format(format);
+    let mut raw: Vec<(usize, usize, Kind)> = Vec::new();
+    let mut from = 0;
+    let mut restarts = 0;
+    // Brace depth, and the depths at which an open `${` waits for its `}`.
+    // Both carry over a restart, so nested templates keep their place.
+    let (mut depth, mut open) = (0usize, Vec::new());
     loop {
-        let text = if opened + closed == 0 {
-            std::borrow::Cow::Borrowed(source)
+        let continues_template = from > 0;
+        let text = if continues_template {
+            format!("`{}", &source[from + 1..])
         } else {
-            // The closing braces go on a line of their own, so a chunk that
-            // ends inside a line comment does not swallow them.
-            std::borrow::Cow::Owned(format!(
-                "{}{source}{}{}",
-                "{".repeat(opened),
-                if closed > 0 { "\n" } else { "" },
-                "}".repeat(closed)
-            ))
+            source.to_string()
         };
         let allocator = Allocator::new();
-        let parser_return = Parser::new(&allocator, &text, source_type)
-            .with_config(TokensParserConfig)
-            .parse();
-
-        // A parser that gave up has no tokens: oxc drops them. Looking at
-        // where it gave up tells whether the chunk is just unbalanced, and
-        // one more brace on that side gets the real token stream. Anything
-        // else goes to the word-split fallback.
-        if parser_return.fatal_error {
-            let end = opened + source.len();
-            let gave_up_at = parser_return
-                .diagnostics
-                .last()
-                .and_then(|diagnostic| diagnostic.labels.first())
-                .map(|label| label.offset() as usize)?;
-            if gave_up_at >= end {
-                closed += 1;
-            } else if gave_up_at >= opened && text.as_bytes()[gave_up_at] == b'}' {
-                opened += 1;
-            } else {
-                return None;
-            }
-            if opened + closed > MAX_BRACE_REPAIRS {
-                return None;
-            }
-            continue;
-        }
-
-        // Parse diagnostics (redeclarations, recoverable syntax errors) do
-        // not touch the token stream: tokens come from the lexer. Only a
-        // parser that gave up for good, or one that produced no tokens,
-        // sends the file to the word-split fallback. Anything else would
-        // tokenize a file with one error differently from every other file,
-        // so it could never match them (issue #1023).
-        if parser_return.tokens.is_empty() {
-            return None;
-        }
-
-        let erasable = if strip_types {
-            crate::ts_strip::collect_erasable_spans(&parser_return.program, &text)
-        } else {
-            crate::ts_strip::ErasableSpans::default()
-        };
-
-        let ignore_ranges = find_ignore_ranges(source);
-        // Build LineIndex once — O(n) — then all location calls are O(log n).
-        let line_index = LineIndex::new(source.as_bytes());
-
-        let tokens = parser_return
-            .tokens
-            .into_iter()
-            .filter_map(|token| {
-                let start = (token.start() as usize).min(text.len());
-                let end = (token.end() as usize).min(text.len());
-                if start >= end || start < opened || end > opened + source.len() {
-                    return None;
-                }
+        let src = Source::from_str(&text, source_type, &allocator);
+        let track = restarts < MAX_RESTARTS;
+        let stop = Lexer::scope(src, TokensLexerConfig, |mut lexer| {
+            let mut token = lexer.first_token();
+            let mut first = true;
+            loop {
                 let kind = token.kind();
-                if matches!(kind, Kind::Eof | Kind::Undetermined | Kind::Skip) {
-                    return None;
+                if kind == Kind::Eof {
+                    return Ok(None);
                 }
-                let value = &text[start..end];
-                if !erasable.is_empty()
-                    && (erasable.intersects_range(start as u32, end as u32)
-                        || erasable.is_modifier_token(start as u32, end as u32, value))
-                {
-                    return None;
+                let (start, end) = (token.start() as usize, token.end() as usize);
+                if kind == Kind::Undetermined && text[start..end].contains('\n') {
+                    return Err(());
                 }
-                let (start, end) = (start - opened, end - opened);
-                let token_kind = if in_ignore(start, end, &ignore_ranges) {
-                    TokenKind::Ignore
-                } else {
-                    map_kind(kind)
+                let (start, end) = (from + start, from + end);
+                let kind = match (first && continues_template, kind) {
+                    (true, Kind::NoSubstitutionTemplate) => Kind::TemplateTail,
+                    (true, Kind::TemplateHead) => Kind::TemplateMiddle,
+                    _ => kind,
                 };
-
-                Some(Token {
-                    kind: token_kind,
-                    value: value.to_string(),
-                    start: line_index.location(start),
-                    end: line_index.location(end),
-                })
-            })
-            .collect::<Vec<Token>>();
-
-        return Some(tokens);
+                first = false;
+                match kind {
+                    Kind::TemplateHead | Kind::TemplateMiddle => open.push(depth),
+                    Kind::LCurly => depth += 1,
+                    Kind::RCurly if track && open.last() == Some(&depth) => {
+                        return Ok(Some(start));
+                    }
+                    Kind::RCurly => depth = depth.saturating_sub(1),
+                    _ => {}
+                }
+                raw.push((start, end, kind));
+                token = lexer.next_token();
+            }
+        });
+        match stop.ok()? {
+            Some(at) => {
+                open.pop();
+                from = at;
+                restarts += 1;
+            }
+            None => break,
+        }
     }
+
+    let ignore_ranges = find_ignore_ranges(source);
+    let line_index = LineIndex::new(source.as_bytes());
+    let tokens = raw
+        .into_iter()
+        .filter_map(|(start, end, kind)| {
+            let end = end.min(source.len());
+            if start >= end || matches!(kind, Kind::Undetermined | Kind::Skip) {
+                return None;
+            }
+            let token_kind = if in_ignore(start, end, &ignore_ranges) {
+                TokenKind::Ignore
+            } else {
+                map_kind(kind)
+            };
+            Some(Token {
+                kind: token_kind,
+                value: source[start..end].to_string(),
+                start: line_index.location(start),
+                end: line_index.location(end),
+            })
+        })
+        .collect();
+    Some(tokens)
 }
 
 // ── ignore markers in JSX ─────────────────────────────────────────────────────
@@ -566,6 +624,27 @@ mod tests {
     }
 
     #[test]
+    fn fragment_with_template_substitutions_tokenizes_like_its_source() {
+        // A `}` that closes a `${` must not end the template: the text after
+        // it, nested templates included, is one token as the parser gives it.
+        let source = "function f(a, b) {\n  return `x ${a} y ${b ? `(${b})` : ''} z`;\n}\n\nfunction g(c) {\n  const s = `n ${c}`;\n  return s + 'ok';\n}\n";
+        let fragment = "  return `x ${a} y ${b ? `(${b})` : ''} z`;\n}\n\nfunction g(c) {\n  const s = `n ${c}`;\n";
+        let values = |src: &str| -> Vec<String> {
+            tokenize_js(src, "javascript")
+                .into_iter()
+                .map(|t| t.value)
+                .collect()
+        };
+        let whole = values(source);
+        let part = values(fragment);
+        assert!(part.iter().any(|v| v == "} z`"), "{part:?}");
+        assert!(
+            whole.windows(part.len()).any(|w| w == part.as_slice()),
+            "fragment tokens {part:?} are not a run of the source tokens {whole:?}"
+        );
+    }
+
+    #[test]
     fn malformed_js_does_not_panic() {
         let result = std::panic::catch_unwind(|| tokenize_js("let x = {{{", "javascript"));
         assert!(result.is_ok(), "malformed JS must not panic");
@@ -593,7 +672,7 @@ const c = 3;
         assert!(has_ignore, "tokens in ignore region must be marked Ignore");
     }
 
-    /// A source oxc gives up on goes to the word-split fallback, which finds
+    /// A source oxc gives up on is tokenized by the lexer alone, which finds
     /// the markers the same way: a `/*` in a string does not end the region
     /// there either.
     #[test]
@@ -601,7 +680,6 @@ const c = 3;
         // The type annotation in a .js file makes the parser give up.
         let source = "/* jscpd:ignore-start */\nconst p: string = 'a /* b';\nhidden(1);\n/* jscpd:ignore-end */\nafter(2);\n";
         let tokens = tokenize_js(source, "javascript");
-        assert_eq!(tokens[0].kind, TokenKind::Other, "word-split fallback");
         let kept: Vec<&str> = tokens
             .iter()
             .filter(|t| t.kind != TokenKind::Ignore)
