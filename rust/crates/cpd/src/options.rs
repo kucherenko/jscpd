@@ -63,6 +63,8 @@ pub struct Options {
     pub update_baseline: bool,
     pub fail_on_new_clones: Option<u64>,
     pub fail_on_empty: bool,
+    /// `--new-only`: the reports list the new clones only.
+    pub new_only: bool,
     pub baseline_from_ref: Option<String>,
     /// `--changed`, also on when `--changed-only` is.
     pub changed: bool,
@@ -319,6 +321,7 @@ impl Options {
             update_baseline: cli.update_baseline,
             fail_on_new_clones: cli.fail_on_new_clones.or(config.fail_on_new_clones),
             fail_on_empty: cli.fail_on_empty || config.fail_on_empty.unwrap_or(false),
+            new_only: cli.new_only || config.new_only.unwrap_or(false),
             baseline_from_ref: cli
                 .baseline_from_ref
                 .clone()

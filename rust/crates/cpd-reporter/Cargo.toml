@@ -24,3 +24,4 @@ csv = "1"
 # feature pulls in basic-toml, which is unmaintained (RUSTSEC-2026-0374).
 askama = { version = "0.16", default-features = false, features = ["derive", "std"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
+rayon = "1"

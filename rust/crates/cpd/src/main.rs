@@ -86,6 +86,7 @@ struct MergedConfig {
     update_baseline: bool,
     fail_on_new_clones: Option<u64>,
     fail_on_empty: bool,
+    new_only: bool,
     baseline_from_ref: Option<String>,
     changed: bool,
     changed_only: bool,
@@ -152,6 +153,7 @@ impl MergedConfig {
             update_baseline: opts.update_baseline,
             fail_on_new_clones: opts.fail_on_new_clones,
             fail_on_empty: opts.fail_on_empty,
+            new_only: opts.new_only,
             baseline_from_ref: opts.baseline_from_ref.clone(),
             changed: opts.changed,
             changed_only: opts.changed_only,
@@ -539,6 +541,8 @@ fn validate_baseline_flags(opts: &Options) -> Result<(), Exit> {
         Some(
             "--fail-on-new-clones requires --baseline <file>, --baseline-from-ref <ref> or --changed",
         )
+    } else if opts.new_only && !has_file && !has_ref {
+        Some("--new-only requires --baseline <file>, --baseline-from-ref <ref> or --changed")
     } else {
         None
     };
@@ -925,7 +929,16 @@ fn detect_and_report(
         .with_history(history.as_ref())
         .with_similar(&similar)
         .with_boundaries(boundary_report.as_ref());
-    let outcome = run_reporters(&plan, &reporter_opts, &clones, &ctx, &opts.output_dir);
+    // The totals, the threshold and the exit code stay those of every clone.
+    let new_clones: Vec<CpdClone>;
+    let listed = match opts.new_only {
+        true => {
+            new_clones = clones.iter().filter(|c| c.is_new).cloned().collect();
+            &new_clones
+        }
+        false => &clones,
+    };
+    let outcome = run_reporters(&plan, &reporter_opts, listed, &ctx, &opts.output_dir);
     if !plan.silent {
         print_time_and_tips(opts, elapsed);
     }
@@ -1023,6 +1036,12 @@ fn apply_baseline(
         if let Some(update) = outcome.update {
             print_baseline_update(baseline_path, &update);
         }
+        if outcome.old_format && !opts.silent {
+            eprintln!(
+                "Baseline {} has the fingerprints of jscpd 5.4.3 and older, rewrite it with --update-baseline once, then edits of whitespace, comments and code next to a clone keep it known",
+                baseline_path.display()
+            );
+        }
     } else if let Some(base_ref) = &opts.baseline_from_ref {
         // Stateless variant: scan the base ref's tree with the same
         // configuration and compare against that ephemeral baseline.
@@ -1061,7 +1080,8 @@ fn apply_changed_baseline(
         changed.baseline(run_config, &key, own).map_err(fatal)?
     };
     let first = changed.touching(clones);
-    baseline::mark_new_first(clones, &fingerprints, &base, &first);
+    let matching = baseline::matching_fingerprints(clones, &base, &fingerprints);
+    baseline::mark_new_first(clones, &matching, &base, &first);
     baseline::apply_to_stats(clones, statistics);
     if opts.update_baseline {
         // The user's baseline: no commit in it, so it is kept as it is.
@@ -1069,7 +1089,7 @@ fn apply_changed_baseline(
         baseline::save(path, &rebuilt).map_err(fatal)?;
         print_baseline_update(
             changed::from_working_dir(path),
-            &baseline::diff(&base, &rebuilt),
+            &baseline::diff(&base, &baseline::build(&matching)),
         );
     }
     Ok(())
@@ -1099,6 +1119,7 @@ fn scan_options(opts: &Options) -> serde_json::Value {
         "update_baseline",
         "fail_on_new_clones",
         "fail_on_empty",
+        "new_only",
         "baseline_from_ref",
         "changed",
         "changed_only",
