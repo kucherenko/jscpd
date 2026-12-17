@@ -286,14 +286,28 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
 fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
     use oxc_parser::{Source, config::TokensLexerConfig, lexer::Lexer};
 
+    // The lexer copies the text it is given, so it gets a window from
+    // `from`, doubled until a substitution's `}` or the end of the source
+    // falls inside it. A run of templates then costs a copy of each window,
+    // not of the whole rest of the source per substitution.
+    const FIRST_WINDOW: usize = 256;
+
     let source_type = source_type_for_format(format);
     let mut allocator = Allocator::new();
     let mut raw: Vec<(usize, usize, Kind)> = Vec::new();
-    let mut from = 0;
+    let mut from = 0usize;
+    let mut window = FIRST_WINDOW;
     // Brace depth, and the depths at which an open `${` waits for its `}`.
     let (mut depth, mut open) = (0usize, Vec::new());
     loop {
-        let text = &source[from..];
+        allocator.reset();
+        let mut until = from.saturating_add(window).min(source.len());
+        while !source.is_char_boundary(until) {
+            until += 1;
+        }
+        let whole = until == source.len();
+        let saved = (raw.len(), depth, open.len());
+        let text = &source[from..until];
         let src = Source::from_str(text, source_type, &allocator);
         let stop = Lexer::scope(src, TokensLexerConfig, |mut lexer| {
             let mut token = lexer.first_token();
@@ -318,7 +332,20 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
                 token = lexer.next_token();
             }
         });
-        let Some(at) = stop.ok()? else { break };
+        let at = match stop {
+            Ok(Some(at)) => at,
+            // The window may have cut a token: lex the same text in a wider one.
+            _ if !whole => {
+                raw.truncate(saved.0);
+                depth = saved.1;
+                open.truncate(saved.2);
+                window = window.saturating_mul(2);
+                continue;
+            }
+            Ok(None) => break,
+            Err(()) => return None,
+        };
+        window = FIRST_WINDOW;
         open.pop();
         match template_continuation(source, at + 1) {
             Some((end, true)) => {
@@ -333,7 +360,6 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
             None if source[at..].contains('\n') => return None,
             None => break,
         }
-        allocator.reset();
     }
     let raw = join_right_angles(raw);
 
@@ -754,6 +780,22 @@ mod tests {
             tokens.iter().any(|(_, v)| v == "t"),
             "code after the template"
         );
+    }
+
+    #[test]
+    fn fragment_with_tokens_longer_than_a_lexer_window_tokenizes_like_its_source() {
+        // A string and a multi-line template longer than the first window
+        // must not be cut where the window ends.
+        let long = "x".repeat(700);
+        let source = format!(
+            "function f(a) {{\n  const s = '{long}';\n  const t = `{long}\n${{a}}\n{long}`;\n  return s + t + 'ü';\n}}\n\nfunction g(b) {{\n  return b;\n}}\n"
+        );
+        let fragment = format!(
+            "  const s = '{long}';\n  const t = `{long}\n${{a}}\n{long}`;\n  return s + t + 'ü';\n}}\n\nfunction g(b) {{\n"
+        );
+        let part = kinds_and_values(&fragment, "javascript");
+        assert!(part.iter().any(|(_, v)| v.len() > 700), "{part:?}");
+        assert_run_of(&part, &kinds_and_values(&source, "javascript"));
     }
 
     #[test]
