@@ -364,7 +364,10 @@ impl Registry {
                     let text = std::fs::read_to_string(directory.join(name)).ok()?;
                     Some((name.as_str(), text))
                 });
-                Some(definition.root(directory, text.as_ref().map(|(n, t)| (*n, t.as_str()))))
+                let mut rooted =
+                    definition.root(directory, text.as_ref().map(|(n, t)| (*n, t.as_str())));
+                rooted.config = text.map(|(name, source)| (directory.join(name), source));
+                Some(rooted)
             })
             .collect()
     }
@@ -474,6 +477,7 @@ impl Framework {
         Rooted {
             name: self.name.clone(),
             directory: directory.to_path_buf(),
+            config: None,
             bases,
             entry: entry.build().unwrap_or_else(|_| GlobSet::empty()),
             directories,
@@ -551,6 +555,7 @@ pub(crate) struct Rooted {
     pub name: String,
     /// Where the framework was detected.
     pub directory: PathBuf,
+    pub config: Option<(PathBuf, String)>,
     bases: Vec<PathBuf>,
     entry: GlobSet,
     directories: Vec<PathBuf>,

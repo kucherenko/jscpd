@@ -29,7 +29,8 @@ pub struct RunResult {
     pub report: Report,
     pub graph: Graph,
     /// Frameworks found at work, which explain entry points no file names.
-    /// Each directory is relative to its scan root, empty for the root itself.
+    /// Each directory is relative to its scan root, empty for the root itself,
+    /// or absolute when the framework is outside the scan.
     pub frameworks: Vec<DetectedFramework>,
 }
 
@@ -105,7 +106,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
         })
         .collect();
 
-    let entries = entry::detect(&modules, &roots, &config.entry, &config.frameworks);
+    let mut entries = entry::detect(&modules, &roots, &config.entry, &config.frameworks);
     let mut index = ModuleIndex::new(roots.clone());
     for module in &modules {
         index.insert(module.real_path.clone(), module.id);
@@ -122,6 +123,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
             .flat_map(|analyzer| analyzer.import_roots(&scanned))
             .collect(),
     );
+    entries.add_external_config_entries(&roots, &index);
 
     // Parsing dominates the run, so it happens in parallel; everything after
     // this point needs the whole project at once.
