@@ -113,6 +113,12 @@ impl SarifReporter {
     /// as a whole exceeded the duplication threshold (`over_threshold` — same
     /// strictly-greater comparison the ThresholdReporter fails the build
     /// with); "warning" otherwise.
+    /// `path:line` for a message, with the whole path the URI is made from:
+    /// basenames like mod.rs or index.ts are ambiguous.
+    fn file_and_line(&self, frag: &cpd_core::models::Fragment) -> String {
+        format!("{}:{}", self.artifact_uri(frag).1, frag.start.line)
+    }
+
     fn level(&self, clone: &CpdClone, over_threshold: bool) -> &'static str {
         if over_threshold || clone.is_new {
             return "error";
@@ -138,6 +144,7 @@ fn folder_file_uri(root: &str) -> String {
     } else {
         path
     };
+    let path = uri_path(&path);
     let mut uri = if let Some(share) = path.strip_prefix("//") {
         format!("file://{share}")
     } else if path.starts_with('/') {
@@ -160,14 +167,23 @@ fn make_region(frag: &cpd_core::models::Fragment) -> Value {
     })
 }
 
-// Use the full path of the adjacent artifactLocation.uri, not just the file
-// name: basenames like mod.rs or index.ts are ambiguous.
-fn make_file_and_line_string(loc: &Value, frag: &cpd_core::models::Fragment) -> String {
-    format!(
-        "{}:{}",
-        loc["uri"].as_str().unwrap_or_default(),
-        frag.start.line
-    )
+/// A path as SARIF's `artifactLocation.uri`: the bytes a URI cannot carry as
+/// they are (RFC 3986), `#`, `?` and `%` among them, are percent-encoded.
+fn uri_path(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let mut uri = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
 }
 
 impl Reporter for SarifReporter {
@@ -220,7 +236,7 @@ impl Reporter for SarifReporter {
                     seen.len() - 1
                 }
             };
-            let mut loc = json!({ "uri": uri, "index": idx });
+            let mut loc = json!({ "uri": uri_path(&uri), "index": idx });
             if let Some(root) = root {
                 let is_base = match &base_root {
                     Some(base) => *base == root,
@@ -278,7 +294,7 @@ impl Reporter for SarifReporter {
                 "message": { "text": format!(
                     "Duplicated code block ({} tokens), duplicated at [{}](0)",
                     clone.token_count,
-                    make_file_and_line_string(&loc_b, &clone.fragment_b)
+                    self.file_and_line(&clone.fragment_b)
                 ) },
                 "locations": [{
                     "physicalLocation": {
@@ -288,7 +304,7 @@ impl Reporter for SarifReporter {
                 }],
                 "relatedLocations": [{
                     "id": 0,
-                    "message": { "text": format!("Duplicated at {}", make_file_and_line_string(&loc_b, &clone.fragment_b)) },
+                    "message": { "text": format!("Duplicated at {}", self.file_and_line(&clone.fragment_b)) },
                     "physicalLocation": {
                         "artifactLocation": loc_b,
                         "region": make_region(&clone.fragment_b),
@@ -307,7 +323,7 @@ impl Reporter for SarifReporter {
         let artifacts: Vec<Value> = seen_artifacts
             .iter()
             .map(|(root, uri)| {
-                let mut loc = json!({ "uri": uri });
+                let mut loc = json!({ "uri": uri_path(uri) });
                 if let Some(root) = root
                     && let Some(base_id) = root_to_base_id.get(root)
                 {
@@ -624,6 +640,35 @@ mod tests {
         ] {
             assert_eq!(folder_file_uri(root), uri, "{root}");
         }
+    }
+
+    #[test]
+    fn sarif_uris_are_percent_encoded_and_messages_keep_the_path() {
+        let mut clone = make_clone();
+        clone.fragment_a.source_id = "my dir/a#1 100%?[x].rs".to_string();
+        clone.fragment_b.source_id = "my dir/b c;é.rs".to_string();
+        for frag in [&mut clone.fragment_a, &mut clone.fragment_b] {
+            frag.source_root = Some("/work tree".to_string());
+        }
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&run_sarif_report(&[clone], false)).unwrap();
+        let run = &parsed["runs"][0];
+        let primary = &run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"];
+        assert_eq!(primary["uri"], "my%20dir/a%231%20100%25%3F%5Bx%5D.rs");
+        assert_eq!(run["artifacts"][0]["location"]["uri"], primary["uri"]);
+        assert_eq!(
+            run["artifacts"][1]["location"]["uri"],
+            "my%20dir/b%20c;%C3%A9.rs"
+        );
+        assert_eq!(
+            run["originalUriBaseIds"]["%SRCROOT%"]["uri"],
+            "file:///work%20tree/"
+        );
+        assert_eq!(
+            run["results"][0]["relatedLocations"][0]["message"]["text"],
+            "Duplicated at my dir/b c;é.rs:10"
+        );
     }
 
     #[test]
