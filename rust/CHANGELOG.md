@@ -4,6 +4,12 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ---
 
+## Unreleased
+
+### Bug Fixes
+
+- **Markdown prose no longer matches merely because its words can be renamed.** Both `--ignore-identifiers` modes preserve words outside fenced code, while exact prose copies and renamed code in fenced blocks remain detectable. ([#1403](https://github.com/kucherenko/jscpd/issues/1403))
+
 ## 5.4.4
 
 ### New Features
