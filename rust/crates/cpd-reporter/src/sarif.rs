@@ -4,7 +4,7 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clean_source_id, clone_pair_hash, print_saved_report};
+use crate::shared::{Style, clean_source_id, clone_pair_hash, print_saved_report, uri_path};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
@@ -108,17 +108,17 @@ impl SarifReporter {
         }
     }
 
-    /// Severity for one clone: "error" when the clone is new relative to the
-    /// baseline, when it reaches the configured token cutoff, or when the run
-    /// as a whole exceeded the duplication threshold (`over_threshold` — same
-    /// strictly-greater comparison the ThresholdReporter fails the build
-    /// with); "warning" otherwise.
     /// `path:line` for a message, with the whole path the URI is made from:
     /// basenames like mod.rs or index.ts are ambiguous.
     fn file_and_line(&self, frag: &cpd_core::models::Fragment) -> String {
         format!("{}:{}", self.artifact_uri(frag).1, frag.start.line)
     }
 
+    /// Severity for one clone: "error" when the clone is new relative to the
+    /// baseline, when it reaches the configured token cutoff, or when the run
+    /// as a whole exceeded the duplication threshold (`over_threshold` — same
+    /// strictly-greater comparison the ThresholdReporter fails the build
+    /// with); "warning" otherwise.
     fn level(&self, clone: &CpdClone, over_threshold: bool) -> &'static str {
         if over_threshold || clone.is_new {
             return "error";
@@ -165,25 +165,6 @@ fn make_region(frag: &cpd_core::models::Fragment) -> Value {
         "endLine": frag.end.line,
         "endColumn": frag.end.column + 1,
     })
-}
-
-/// A path as SARIF's `artifactLocation.uri`: the bytes a URI cannot carry as
-/// they are (RFC 3986), `#`, `?` and `%` among them, are percent-encoded.
-fn uri_path(path: &str) -> String {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.to_string()
-    };
-    let mut uri = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
-            uri.push(char::from(byte));
-        } else {
-            uri.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    uri
 }
 
 impl Reporter for SarifReporter {

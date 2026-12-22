@@ -4,7 +4,7 @@
 use super::structured::escape_xml;
 use super::{DeadCodeContext, DeadCodeReporter, reasons_clause, severity};
 use crate::reporter::{ReporterError, ReporterOptions};
-use crate::shared::{Style, write_report_file};
+use crate::shared::{Style, uri_path, write_report_file};
 use cpd_core::deadcode::{Category, Finding};
 use serde_json::{Value, json};
 use std::path::Path;
@@ -61,7 +61,7 @@ impl DeadCodeReporter for SarifReporter {
                     "message": { "text": finding.message },
                     "locations": [{
                         "physicalLocation": {
-                            "artifactLocation": { "uri": finding.path },
+                            "artifactLocation": { "uri": uri_path(&finding.path) },
                             "region": {
                                 "startLine": finding.start.line.max(1),
                                 "startColumn": finding.start.column + 1,
@@ -461,6 +461,23 @@ mod tests {
         assert_eq!(results.len(), 3);
         assert_eq!(results[0]["ruleId"], "unused-file");
         assert!(results[0]["partialFingerprints"]["bastaFingerprint/v1"].is_string());
+    }
+
+    #[test]
+    fn sarif_artifact_uris_are_percent_encoded() {
+        let finding = fixtures::finding(Category::UnusedFile, "my dir/a#1.ts", "", 95);
+        let dir = fixtures::unique_dir("sarif-uri");
+        let stats = fixtures::stats();
+        let ctx = DeadCodeContext::new(&stats, Duration::ZERO);
+        SarifReporter::new(&options())
+            .report(&[finding], &ctx, &dir)
+            .unwrap();
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("basta-report.sarif")).unwrap())
+                .unwrap();
+        let location = &value["runs"][0]["results"][0]["locations"][0]["physicalLocation"];
+        assert_eq!(location["artifactLocation"]["uri"], "my%20dir/a%231.ts");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
