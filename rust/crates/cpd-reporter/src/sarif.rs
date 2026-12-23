@@ -4,7 +4,7 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clean_source_id, clone_pair_hash, print_saved_report};
+use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
@@ -87,25 +87,7 @@ impl SarifReporter {
     /// path's folder under `base` followed by the file's path, when the scan
     /// path lies inside `base`; the scan path and the file's path otherwise.
     fn artifact_uri(&self, frag: &cpd_core::models::Fragment) -> (Option<String>, String) {
-        let uri = clean_source_id(&frag.source_id).to_string();
-        let Some(root) = &frag.source_root else {
-            return (None, uri);
-        };
-        let inside = self
-            .base
-            .as_ref()
-            .and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
-        match inside {
-            Some((base, folder)) => {
-                let mut parts: Vec<String> = folder
-                    .components()
-                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
-                    .collect();
-                parts.push(uri);
-                (Some(base.to_string_lossy().into_owned()), parts.join("/"))
-            }
-            None => (Some(root.clone()), uri),
-        }
+        path_from_base(self.base.as_deref(), frag)
     }
 
     /// Severity for one clone: "error" when the clone is new relative to the

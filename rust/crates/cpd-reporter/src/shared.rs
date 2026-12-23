@@ -3,6 +3,7 @@
 use cpd_core::models::{CloneKind, CpdClone, Fragment, SimilarityMethod, StatRow, Statistics};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::path::Path;
 
 /// ANSI terminal styling that respects `--no-colors`.
 pub struct Style {
@@ -263,6 +264,29 @@ fn print_row(cells: &[String; 7], widths: &[usize], header: bool, style: &Style,
 // Canonical implementations live in cpd-core so cpd-finder (blame) resolves
 // paths identically; re-exported here to keep the reporter-facing API stable.
 pub use cpd_core::paths::{clean_source_id, resolve_fragment_path};
+
+/// The folder a fragment's file path starts from and the path itself, for the
+/// reports a code host reads: the scan path's folder under `base` followed by
+/// the file's path, when the scan path lies inside `base`; the scan path and
+/// the file's path otherwise.
+pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, String) {
+    let file = clean_source_id(&frag.source_id).to_string();
+    let Some(root) = &frag.source_root else {
+        return (None, file);
+    };
+    let inside = base.and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
+    match inside {
+        Some((base, folder)) => {
+            let mut parts: Vec<String> = folder
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            parts.push(file);
+            (Some(base.to_string_lossy().into_owned()), parts.join("/"))
+        }
+        None => (Some(root.clone()), file),
+    }
+}
 
 /// Read the text lines from `content` between `[start_line, end_line]` (1-indexed, inclusive).
 pub fn extract_lines(content: &str, start_line: u32, end_line: u32) -> String {

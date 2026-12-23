@@ -4,6 +4,12 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ---
 
+## Unreleased
+
+### Bug Fixes
+
+- **GitLab could not find the files of a CodeClimate report over a subfolder.** `jscpd ./src -r codeclimate` wrote each file's path from the scanned folder (`a.ts`), and GitLab looks for it from the root of the repository. The paths now start where those of the SARIF report do: at the working directory when the scanned folder is inside it (`src/a.ts`), or at the repository root with `--git-root`. The fingerprints of the issues stay the same.
+
 ## 5.4.4
 
 ### New Features

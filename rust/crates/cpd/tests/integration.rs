@@ -2676,6 +2676,42 @@ fn sarif_paths_start_at_the_repository_root_with_git_root() {
 }
 
 #[test]
+fn codeclimate_paths_start_where_gitlab_looks_for_them() {
+    // `jscpd ./src` wrote `a.js`, and GitLab looks for a path at the root of
+    // the repository, so the merge request widget had no file to annotate.
+    if maybe_bin().is_none() {
+        return;
+    }
+    let (root, package) = greet_root("codeclimate-paths", "packages/app/src");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let package = package.parent().unwrap();
+    let paths = |extra: &[&str]| {
+        let out = root.join(format!("report{}", extra.len()));
+        let mut args = vec!["src", "--min-tokens", "10", "--reporters", "codeclimate"];
+        args.extend_from_slice(extra);
+        args.extend(["--output", out.to_str().unwrap()]);
+        run_ok_in(package, &args);
+        let issues = read_json(&out.join("gl-code-quality-report.json"));
+        let mut paths: Vec<String> = issues
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["location"]["path"].as_str().unwrap().to_string())
+            .collect();
+        paths.sort();
+        paths
+    };
+    let from_package = paths(&[]);
+    let from_root = paths(&["--git-root"]);
+    std::fs::remove_dir_all(&root).ok();
+    assert_eq!(from_package, ["src/a.js", "src/b.js"]);
+    assert_eq!(
+        from_root,
+        ["packages/app/src/a.js", "packages/app/src/b.js"]
+    );
+}
+
+#[test]
 fn sarif_includes_original_uri_base_ids() {
     if maybe_bin().is_none() {
         return;
@@ -2766,8 +2802,8 @@ fn codeclimate_reporter_writes_code_quality_report() {
         assert_eq!(issue["severity"], "minor");
         let path = issue["location"]["path"].as_str().unwrap_or("");
         assert!(
-            path == "a.js" || path == "b.js",
-            "path must be scan-root-relative, got: {}",
+            path == "src/a.js" || path == "src/b.js",
+            "path must be relative to the working directory, got: {}",
             path
         );
         assert!(issue["location"]["lines"]["begin"].is_u64());
