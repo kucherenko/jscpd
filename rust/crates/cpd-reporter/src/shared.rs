@@ -277,11 +277,13 @@ pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, 
     let inside = base.and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
     match inside {
         Some((base, folder)) => {
-            let mut parts: Vec<String> = folder
+            // Windows file paths come with backslashes, elsewhere a backslash
+            // is part of the name: components() splits only at separators.
+            let parts: Vec<_> = folder
                 .components()
-                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .chain(Path::new(&file).components())
+                .map(|c| c.as_os_str().to_string_lossy())
                 .collect();
-            parts.push(file);
             (Some(base.to_string_lossy().into_owned()), parts.join("/"))
         }
         None => (Some(root.clone()), file),
@@ -1005,6 +1007,32 @@ pub mod fixtures {
             blame: None,
         };
         CpdClone::exact("javascript".to_string(), frag_a, frag_b, token_count)
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use cpd_core::models::Location;
+
+    fn path_in_src(source_id: &str) -> String {
+        let at = Location::new(1, 0, 0);
+        let mut frag = Fragment::new(source_id, at.clone(), at, [0, 0]);
+        frag.source_root = Some("/repo/src".to_string());
+        path_from_base(Some(Path::new("/repo")), &frag).1
+    }
+
+    #[test]
+    fn path_from_base_joins_with_slashes_only() {
+        // join() puts a backslash here on Windows.
+        let file = Path::new("sub").join("a.ts");
+        assert_eq!(path_in_src(&file.to_string_lossy()), "src/sub/a.ts");
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_from_base_keeps_a_backslash_in_a_file_name() {
+        assert_eq!(path_in_src(r"sub/a\b.ts"), r"src/sub/a\b.ts");
     }
 }
 
