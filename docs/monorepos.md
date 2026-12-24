@@ -101,7 +101,7 @@ Without `$TURBO_ROOT$/.jscpd.json` in `inputs`, a change to the root config is a
 
 ### SARIF from a package run
 
-GitHub code scanning reads the file paths of a SARIF report from the repository root. A per-package run starts them at the package folder, `src/a.ts`, and the alerts point at files that are not there. Add `--git-root`, or `"gitRoot": true` to the shared config, so the paths start at the repository root.
+GitHub code scanning reads the file paths of a SARIF report from the repository root, and GitLab those of a `codeclimate` report. A per-package run starts them at the package folder, `src/a.ts`, and the alerts point at files that are not there. Add `--git-root`, or `"gitRoot": true` to the shared config, so the paths start at the repository root.
 
 `package.json` of each package:
 

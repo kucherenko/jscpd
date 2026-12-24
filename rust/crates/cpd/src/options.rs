@@ -76,7 +76,7 @@ pub struct Options {
     pub workers: Option<usize>,
     pub no_colors: bool,
     pub absolute: bool,
-    /// SARIF paths start at the repository root, not the working directory.
+    /// SARIF and CodeClimate paths start at the repository root, not the working directory.
     pub git_root: bool,
     pub ignore_case: bool,
     pub ignore_identifiers: bool,

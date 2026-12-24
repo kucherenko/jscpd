@@ -1566,10 +1566,10 @@ fn relativize_to_scan_root(
     fragment.source_id = strip_dot_prefix(&fragment.source_id);
 }
 
-/// The folder SARIF file paths start from when a scan path lies inside it
-/// (#1353): the working directory, or with --git-root the root of the
+/// The folder SARIF and CodeClimate file paths start from when a scan path
+/// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
-/// `packages/app/src/a.ts` where GitHub code scanning looks for it.
+/// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
@@ -1580,9 +1580,13 @@ fn sarif_root(opts: &Options) -> Option<PathBuf> {
     match find_vcs_root(&cwd) {
         Some((root, _)) => Some(root),
         None => {
-            if opts.reporters.iter().any(|r| r == "sarif") {
+            if opts
+                .reporters
+                .iter()
+                .any(|r| matches!(r.as_str(), "sarif" | "codeclimate" | "gitlab"))
+            {
                 eprintln!(
-                    "Warning: --git-root: {} is not in a git repository, SARIF paths start there",
+                    "Warning: --git-root: {} is not in a git repository, report paths start there",
                     cwd.display()
                 );
             }
