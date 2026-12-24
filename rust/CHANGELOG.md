@@ -8,7 +8,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### New Features
 
-- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL's extension when it says nothing. Reporters, `--threshold` and `--baseline` work as on files. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280))
+- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters, `--threshold` and `--baseline` work as on files. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280))
 
 ### Bug Fixes
 

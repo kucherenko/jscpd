@@ -148,6 +148,120 @@ fn threshold_ignore_and_baseline_work_as_on_files() {
 }
 
 #[test]
+fn filters_apply_to_the_repeated_responses_too() {
+    let mut page = page();
+    let entries = page["log"]["entries"].as_array_mut().unwrap();
+    entries.push(entry(
+        "https://a.example/a.css",
+        "text/css",
+        "p{margin:0}",
+        50,
+    ));
+    entries.push(entry(
+        "https://b.example/b.css",
+        "text/css",
+        "p{margin:0}",
+        60,
+    ));
+    entries.push(entry(
+        "https://a.example/a.css",
+        "text/css",
+        "p{margin:0}",
+        70,
+    ));
+    let dir = folder("repeat-filters", &page);
+    let repeats = |args: &[&str]| {
+        let output = cpd(
+            &dir,
+            &[&["--reporters", "json", "--output", "out"], args].concat(),
+        );
+        assert!(output.status.success(), "{}", text(&output.stderr));
+        let mut report = report(&dir);
+        report["repeatedResponses"].take()
+    };
+    let script = json!({"count": 2, "files": ["cdn.example/home.js"], "size": page["log"]["entries"][1]["response"]["content"]["size"], "transferred": 300});
+    let styles = |count: usize, files: &[&str], transferred: u64| json!({"count": count, "files": files, "size": 11, "transferred": transferred});
+    let both = ["a.example/a.css", "b.example/b.css"];
+    assert_eq!(repeats(&[]), json!([script, styles(3, &both, 180)]));
+    // What is left of a body counts alone, and once is no repeat.
+    assert_eq!(
+        repeats(&["--ignore", "**/b.example/**"]),
+        json!([script, styles(2, &both[..1], 120)])
+    );
+    assert_eq!(
+        repeats(&["--ignore", "**/a.example/**,**/home.js"]),
+        json!([])
+    );
+    assert_eq!(
+        repeats(&["--pattern", "**/*.css"]),
+        json!([styles(3, &both, 180)])
+    );
+    assert_eq!(repeats(&["--format", "javascript"]), json!([script]));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// How many files of each format a scan of `entries` compared.
+fn scanned(test: &str, entries: &[Value], args: &[&str]) -> Value {
+    let dir = folder(test, &json!({"log": {"entries": entries}}));
+    let output = cpd(
+        &dir,
+        &[&["--reporters", "json", "--output", "out"], args].concat(),
+    );
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    let report = report(&dir);
+    let formats = report["statistics"]["formats"].as_object().unwrap();
+    let counts = formats
+        .iter()
+        .map(|(format, rows)| (format.clone(), rows["sources"].clone()));
+    let _ = std::fs::remove_dir_all(&dir);
+    Value::Object(counts.collect())
+}
+
+#[test]
+fn formats_mapped_by_the_user_and_known_file_names_are_scanned() {
+    let twice = SHARED.repeat(2);
+    let rules = "app.o: app.c app.h\n\t$(CC) $(CFLAGS) -c app.c -o app.o\n".repeat(20);
+    let entries = [
+        entry("https://a.example/one.widget", "text/plain", SHARED, 1),
+        entry("https://a.example/loader?v=1", "text/plain", SHARED, 1),
+        entry("https://a.example/loader?v=2", "text/plain", &twice, 1),
+        entry("https://a.example/Makefile", "text/plain", &rules, 1),
+        entry("https://a.example/notes", "text/plain", "nothing", 1),
+    ];
+    let mappings = [
+        "--formats-exts",
+        "javascript:widget",
+        "--formats-names",
+        "javascript:loader",
+    ];
+    assert_eq!(
+        scanned("mapped", &entries, &mappings),
+        json!({"javascript": 3, "makefile": 1})
+    );
+}
+
+#[test]
+fn an_extension_in_capitals_is_scanned_by_its_mime_type() {
+    let entries = [entry(
+        "https://a.example/APP.JS",
+        "text/javascript",
+        SHARED,
+        1,
+    )];
+    assert_eq!(scanned("capitals", &entries, &[]), json!({"javascript": 1}));
+}
+
+#[test]
+fn a_long_path_below_a_file_is_scanned() {
+    let long = format!("https://a.example/app.js/{}chunk.js", "folder/".repeat(50));
+    let entries = [
+        entry("https://a.example/app.js", "text/javascript", SHARED, 1),
+        entry(&long, "text/javascript", SHARED, 1),
+    ];
+    assert_eq!(scanned("long", &entries, &[]), json!({"javascript": 2}));
+}
+
+#[test]
 fn a_config_of_the_project_does_not_break_the_scan() {
     let dir = folder("config", &page());
     std::fs::write(

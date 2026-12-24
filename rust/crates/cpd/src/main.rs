@@ -19,7 +19,7 @@ use cli::{Cli, load_config, print_diagnostics};
 use cpd_core::models::{CpdClone, KindFilter, Statistics};
 use cpd_core::repeats::RepeatedResponse;
 use cpd_finder::blame::BlameMap;
-use cpd_finder::orchestrate::{RunConfig, run};
+use cpd_finder::orchestrate::{RunConfig, run, walk_config};
 use cpd_reporter::context::ReportContext;
 use cpd_reporter::reporter::{ReporterError, ReporterOptions, create_reporter};
 use cpd_semantic::embed::catalog;
@@ -261,7 +261,11 @@ fn run_cli(cli: &Cli) -> Result<(), Exit> {
     validate_baseline_flags(&opts)?;
     // Held to the end of the run: the reporters read the files again.
     let recording = match &opts.har {
-        Some(har) => Some(har::Recording::open(har).map_err(|e| fatal(format!("--har: {e}")))?),
+        Some(har) => {
+            let walk = walk_config(&run_config(&opts, &[]));
+            let recording = har::Recording::open(har, &walk);
+            Some(recording.map_err(|e| fatal(format!("--har: {e}")))?)
+        }
         None => None,
     };
     if let Some(recording) = &recording {

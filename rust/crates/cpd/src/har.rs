@@ -14,7 +14,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cpd_core::repeats::RepeatedResponse;
-use cpd_tokenizer::formats::get_format_by_extension;
+use cpd_finder::walker::{Rules, WalkConfig};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -67,14 +67,15 @@ impl Response {
     fn transferred(&self) -> Option<u64> {
         let known = |size: Option<f64>| size.filter(|s| *s >= 0.0).map(|s| s as u64);
         known(self.transfer_size)
-            .or_else(|| Some(known(self.body_size)? + known(self.headers_size).unwrap_or(0)))
+            .or_else(|| Some(known(self.body_size)? + known(self.headers_size)?))
     }
 }
 
 /// What a recording holds, ready to be written to a folder.
 #[derive(Default)]
 struct Responses {
-    /// Name and text of every file to scan.
+    /// Name and text of every file to scan, without those the filters leave
+    /// out.
     files: Vec<(String, String)>,
     /// Bodies received more than once, the most repeated bytes first.
     repeats: Vec<RepeatedResponse>,
@@ -91,13 +92,14 @@ pub struct Recording {
 }
 
 impl Recording {
-    /// Read `har` and write its text responses out. A recording without one
-    /// response body is an error: a gate in CI would otherwise pass on an
-    /// export that left the contents out.
-    pub fn open(har: &Path) -> Result<Self, String> {
+    /// Read `har` and write out the text responses that a scan with `config`
+    /// takes. A recording without one response body is an error: a gate in
+    /// CI would otherwise pass on an export that left the contents out.
+    pub fn open(har: &Path, config: &WalkConfig) -> Result<Self, String> {
         let name = har.display();
         let bytes = std::fs::read(har).map_err(|e| format!("cannot read {name}: {e}"))?;
-        let responses = read(&bytes).map_err(|e| format!("{name} is not a HAR file: {e}"))?;
+        let responses =
+            read(&bytes, har, config).map_err(|e| format!("{name} is not a HAR file: {e}"))?;
         if responses.bodies == 0 {
             return Err(format!(
                 "{name} holds no response bodies. In DevTools use \"Export HAR (with content)\"; \
@@ -140,16 +142,21 @@ fn unknown_warning(unknown: &BTreeMap<String, usize>) -> String {
     )
 }
 
-fn read(bytes: &[u8]) -> Result<Responses, String> {
+fn read(bytes: &[u8], file: &Path, config: &WalkConfig) -> Result<Responses, String> {
     // Some tools start the file with a byte order mark.
     let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(bytes);
     let har: Har = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
 
+    let rules = Rules::new(config);
+    let format = |name: &str, text: &str| rules.format_of_text(Path::new(name), text);
+    // The patterns see a response under the HAR file, as the walk does.
+    let root = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf());
+
     let mut found = Responses::default();
     let mut names = Names::default();
-    // The name each body has under each path, and each body's entry in
-    // `seen`, in the order of the recording.
-    let mut named: HashMap<(String, usize), String> = HashMap::new();
+    // Whether the filters take each body under each path, and each body's
+    // entry in `seen`, in the order of the recording.
+    let mut taken: HashMap<(String, usize), bool> = HashMap::new();
     let mut bodies: HashMap<String, usize> = HashMap::new();
     let mut seen: Vec<RepeatedResponse> = Vec::new();
 
@@ -177,17 +184,11 @@ fn read(bytes: &[u8]) -> Result<Responses, String> {
             continue;
         };
 
-        let plain = file_name(&url);
-        let (name, has_format) = match kind {
-            Kind::Text(extension) => (with_format(plain, extension), true),
-            _ => {
-                let known = format_of(&plain).is_some();
-                (plain, known)
-            }
-        };
-        if !has_format && mime.starts_with("text/") {
-            *found.unknown.entry(mime).or_default() += 1;
+        let mut name = file_name(&url);
+        if let Kind::Text(extension) = kind {
+            name = with_extension(name, extension, |name| format(name, &text));
         }
+        let known = format(&name, &text);
 
         let size = text.len() as u64;
         let body = *bodies.entry(text.clone()).or_insert_with(|| {
@@ -200,18 +201,27 @@ fn read(bytes: &[u8]) -> Result<Responses, String> {
             seen.len() - 1
         });
         let response = &mut seen[body];
-        response.count += 1;
-        response.transferred = response.transferred.zip(transferred).map(|(a, b)| a + b);
         // The same body under the same path is one file, however often it
         // came; another path makes another file, and a clone.
-        named.entry((name.clone(), body)).or_insert_with(|| {
-            let unique = names.take(&name);
-            response.files.push(unique.clone());
-            if has_format {
-                found.files.push((unique.clone(), text));
+        let taken = *taken.entry((name, body)).or_insert_with_key(|(name, _)| {
+            let unique = names.take(name, |other| format(other, &text) == known);
+            let taken = rules.selects_text(&file.join(&unique), &root, &text);
+            if taken {
+                response.files.push(unique.clone());
+                if known.is_some() {
+                    found.files.push((unique, text));
+                }
             }
-            unique
+            taken
         });
+        if !taken {
+            continue;
+        }
+        response.count += 1;
+        response.transferred = response.transferred.zip(transferred).map(|(a, b)| a + b);
+        if known.is_none() && mime.starts_with("text/") {
+            *found.unknown.entry(mime).or_default() += 1;
+        }
     }
 
     seen.retain(|response| response.count > 1);
@@ -266,21 +276,19 @@ impl Kind {
     }
 }
 
-/// The format of a file name, by its extension.
-fn format_of(name: &str) -> Option<&'static str> {
-    let file = name.rsplit('/').next().unwrap_or(name);
-    let (_, extension) = file.rsplit_once('.')?;
-    get_format_by_extension(&extension.to_ascii_lowercase())
-}
-
-/// `name`, with `extension` added when its own stands for another format or
-/// for none: a dev server sends `App.tsx` compiled to JavaScript, and
-/// `/users` may be JSON.
-fn with_format(name: String, extension: &str) -> String {
-    if format_of(&name) == get_format_by_extension(extension) {
-        return name;
+/// `name`, with `extension` added when a walk would give it another format
+/// or none without it: a dev server sends `App.tsx` compiled to JavaScript,
+/// `/users` may be JSON, and the walk does not know `APP.JS`.
+fn with_extension(
+    name: String,
+    extension: &str,
+    format: impl Fn(&str) -> Option<String>,
+) -> String {
+    let extended = format!("{name}.{extension}");
+    match format(&name) == format(&extended) {
+        true => name,
+        false => extended,
     }
-    format!("{name}.{extension}")
 }
 
 /// The longest name of a folder or file, and of the whole path. Every
@@ -373,39 +381,46 @@ struct Names {
 }
 
 impl Names {
-    /// `wanted`, or the first of `app-2.js`, `app-3.js` ... that is free.
-    fn take(&mut self, wanted: &str) -> String {
+    /// `wanted`, or the first of `app-2.js`, `app-3.js` ... that is free. A
+    /// name has to be `alike`, that is keep the format of `wanted`:
+    /// `Makefile-2` is no makefile, so the second one is `2/Makefile`.
+    fn take(&mut self, wanted: &str, alike: impl Fn(&str) -> bool) -> String {
+        let (host, path) = wanted.split_once('/').unwrap_or(("unknown", wanted));
         // `/app.js` and `/app.js/chunk` cannot be a file and a folder of the
         // same name: the later one gives way.
-        let wanted = match folders(wanted).any(|f| self.files.contains(&f.to_lowercase())) {
-            true => match wanted.split_once('/') {
-                Some((host, path)) => format!("{host}/{}", path.replace('/', "_")),
-                None => wanted.to_string(),
-            },
+        let flat = match self.below_a_file(wanted) {
+            true => format!("{host}/{}", file_part(path)),
             false => wanted.to_string(),
         };
-        let (stem, extension) = match wanted.rfind('.').filter(|dot| {
-            // The dot of the file's name, not of a folder's.
-            wanted.rfind('/').is_none_or(|slash| *dot > slash + 1)
-        }) {
-            Some(dot) => wanted.split_at(dot),
-            None => (wanted.as_str(), ""),
-        };
-        let mut name = wanted.clone();
-        let mut next = 2;
-        while self.taken(&name) {
-            name = format!("{stem}-{next}{extension}");
-            next += 1;
-        }
+        let file = path.rsplit('/').next().unwrap_or(path);
+        // The dot of the file's name, not of a folder's.
+        let start = flat.rfind('/').map_or(0, |slash| slash + 1);
+        let end = flat.rfind('.').filter(|dot| *dot > start);
+        let (stem, extension) = flat.split_at(end.unwrap_or(flat.len()));
+
+        let numbers_fit = alike(&format!("{stem}-2{extension}"));
+        let numbered = (2..).map(|n| match numbers_fit {
+            true => format!("{stem}-{n}{extension}"),
+            false => format!("{host}/{n}/{file}"),
+        });
+        let name = std::iter::once(flat.clone())
+            .filter(|flat| alike(flat))
+            .chain(numbered)
+            .find(|name| self.free(name))
+            .expect("the numbers do not end before a name is free");
         self.files.insert(name.to_lowercase());
         self.folders
             .extend(folders(&name).map(|folder| folder.to_lowercase()));
         name
     }
 
-    fn taken(&self, name: &str) -> bool {
-        let name = name.to_lowercase();
-        self.files.contains(&name) || self.folders.contains(&name)
+    fn free(&self, name: &str) -> bool {
+        let lower = name.to_lowercase();
+        !self.files.contains(&lower) && !self.folders.contains(&lower) && !self.below_a_file(name)
+    }
+
+    fn below_a_file(&self, name: &str) -> bool {
+        folders(name).any(|folder| self.files.contains(&folder.to_lowercase()))
     }
 }
 
@@ -461,9 +476,17 @@ mod tests {
         })
     }
 
+    fn parse(bytes: &[u8]) -> Result<Responses, String> {
+        read(bytes, Path::new("page.har"), &WalkConfig::default())
+    }
+
+    fn open(har: &Path) -> Result<Recording, String> {
+        Recording::open(har, &WalkConfig::default())
+    }
+
     fn responses(entries: &[Value]) -> Responses {
         let har = json!({"log": {"version": "1.2", "entries": entries}});
-        read(har.to_string().as_bytes()).unwrap()
+        parse(har.to_string().as_bytes()).unwrap()
     }
 
     fn names(entries: &[Value]) -> Vec<String> {
@@ -520,6 +543,7 @@ mod tests {
                 "application/json",
                 "a.com/app.js.map",
             ),
+            ("https://a.com/APP.JS", "text/javascript", "a.com/APP.JS.js"),
             (
                 "https://a.com/feed",
                 "application/rss+xml",
@@ -581,6 +605,9 @@ mod tests {
             entry("https://a.com/LOAD.js", js, "three"),
             entry("https://a.com/load.js/chunk.js", js, "four"),
             entry("https://a.com/load.js?m=3", js, "one"),
+            entry("https://a.com/Makefile?m=1", "text/plain", "five"),
+            entry("https://a.com/Makefile?m=2", "text/plain", "six"),
+            entry("https://a.com/load.js/Makefile", "text/plain", "seven"),
         ];
         assert_eq!(
             names(&entries),
@@ -589,6 +616,9 @@ mod tests {
                 "a.com/load-2.js",
                 "a.com/LOAD-3.js",
                 "a.com/load.js_chunk.js",
+                "a.com/Makefile",
+                "a.com/2/Makefile",
+                "a.com/3/Makefile",
             ]
         );
     }
@@ -646,19 +676,25 @@ mod tests {
 
     #[test]
     fn without_a_transfer_size_body_and_headers_count() {
-        let mut e = entry("https://a.com/a.js", "text/javascript", "x");
-        e["response"]["bodySize"] = json!(40);
-        e["response"]["headersSize"] = json!(-1);
-        let mut f = e.clone();
-        f["response"]["headersSize"] = json!(2);
-        assert_eq!(responses(&[e, f]).repeats[0].transferred, Some(82));
+        let sized = |body: i64, headers: i64| {
+            let mut e = entry("https://a.com/a.js", "text/javascript", "x");
+            e["response"]["bodySize"] = json!(body);
+            e["response"]["headersSize"] = json!(headers);
+            e
+        };
+        let transferred =
+            |first: Value, second: Value| responses(&[first, second]).repeats[0].transferred;
+        assert_eq!(transferred(sized(40, 2), sized(30, 1)), Some(73));
+        // A total without the headers of one of them would be too low.
+        assert_eq!(transferred(sized(40, 2), sized(40, -1)), None);
+        assert_eq!(transferred(sized(40, 2), sized(-1, 2)), None);
     }
 
     #[test]
     fn a_byte_order_mark_is_skipped_and_other_json_is_an_error() {
-        assert!(read(b"\xEF\xBB\xBF{\"log\":{\"entries\":[]}}").is_ok());
-        assert!(read(b"{\"entries\":[]}").is_err());
-        assert!(read(b"PK\x03\x04").is_err());
+        assert!(parse(b"\xEF\xBB\xBF{\"log\":{\"entries\":[]}}").is_ok());
+        assert!(parse(b"{\"entries\":[]}").is_err());
+        assert!(parse(b"PK\x03\x04").is_err());
     }
 
     #[test]
@@ -667,7 +703,7 @@ mod tests {
             entry("https://a.com/js/a.js", "text/javascript", "let a;"),
         ]}});
         let project = crate::testing::project(&[("page.har", &har.to_string())]);
-        let recording = Recording::open(&project.join("page.har")).ok().unwrap();
+        let recording = open(&project.join("page.har")).ok().unwrap();
         let dir = recording.path().to_path_buf();
         assert_eq!(
             std::fs::read_to_string(dir.join("a.com/js/a.js")).unwrap(),
@@ -690,7 +726,7 @@ mod tests {
             "response": {"content": {"mimeType": "text/javascript", "size": 10}},
         }]}});
         let project = crate::testing::project(&[("page.har", &har.to_string())]);
-        let error = Recording::open(&project.join("page.har")).err().unwrap();
+        let error = open(&project.join("page.har")).err().unwrap();
         assert!(error.contains("no response bodies"), "{error}");
         assert!(error.contains("with content"), "{error}");
     }

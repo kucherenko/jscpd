@@ -209,7 +209,7 @@ fn anchor_at_root(path: &Path, root: &Path, root_canon: &Path) -> PathBuf {
 /// What a walk with one config takes, its globs compiled once for all the
 /// roots and files it looks at: the format filters, `--pattern`, `--ignore`
 /// and the size limit.
-struct Rules<'a> {
+pub struct Rules<'a> {
     config: &'a WalkConfig,
     ignore_set: GlobSet,
     /// The positive `--pattern` filter, if set. In v4, `pattern` (e.g.
@@ -242,7 +242,7 @@ impl Root {
 }
 
 impl<'a> Rules<'a> {
-    fn new(config: &'a WalkConfig) -> Self {
+    pub fn new(config: &'a WalkConfig) -> Self {
         Self {
             config,
             ignore_set: build_ignore_glob_set(&config.ignore_patterns),
@@ -282,7 +282,35 @@ impl<'a> Rules<'a> {
             &self.config.extensions,
             &self.config.formats_exts,
             &self.config.formats_names,
-            read,
+            || match read {
+                true => first_line(path),
+                false => None,
+            },
+        )
+    }
+
+    /// The format a walk gives a file named `path` that holds `text`, or
+    /// None when no rule names one. `--format` has no say in it.
+    pub fn format_of_text(&self, path: &Path, text: &str) -> Option<String> {
+        self.detect_in_text(path, &[], text)
+    }
+
+    /// Whether `--pattern`, `--ignore` and `--format` let through a file at
+    /// `path`, below `root`, that holds `text` and may not be on disk.
+    pub fn selects_text(&self, path: &Path, root: &Path, text: &str) -> bool {
+        let formats = &self.config.extensions;
+        self.pattern_allows(path, root)
+            && !self.ignored(path)
+            && (formats.is_empty() || self.detect_in_text(path, formats, text).is_some())
+    }
+
+    fn detect_in_text(&self, path: &Path, filter: &[String], text: &str) -> Option<String> {
+        detect_format(
+            path,
+            filter,
+            &self.config.formats_exts,
+            &self.config.formats_names,
+            || text.lines().next().map(str::to_string),
         )
     }
 
@@ -556,7 +584,7 @@ fn detect_format(
     filter: &[String],
     formats_exts: &HashMap<String, Vec<String>>,
     formats_names: &HashMap<String, Vec<String>>,
-    read: bool,
+    first_line: impl FnOnce() -> Option<String>,
 ) -> Option<String> {
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -582,13 +610,7 @@ fn detect_format(
     let fmt = cpd_tokenizer::formats::get_format_by_file_name(file_name)
         .or_else(|| cpd_tokenizer::formats::get_format_by_extension(ext))
         .or_else(|| {
-            if !read {
-                return None;
-            }
-            let file = std::fs::File::open(path).ok()?;
-            let reader = std::io::BufReader::new(file);
-            let line = reader.lines().next()?.ok()?;
-
+            let line = first_line()?;
             if line.starts_with("#!") {
                 cpd_tokenizer::formats::get_format_by_shebang(&line)
             } else {
@@ -597,6 +619,11 @@ fn detect_format(
         })?;
 
     allowed(fmt).then(|| fmt.to_string())
+}
+
+fn first_line(path: &Path) -> Option<String> {
+    let file = std::fs::File::open(path).ok()?;
+    std::io::BufReader::new(file).lines().next()?.ok()
 }
 
 /// The formats a user mapping (`--formats-names` or `--formats-exts`) gives
