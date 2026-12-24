@@ -328,7 +328,10 @@ pub fn resolve(cli: &Cli) -> (BastaConfig, OutputOptions, Vec<Diagnostic>) {
         silent: cli.silent,
         threshold,
         exit_code: cli.exit_code,
-        sarif_root: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
+        sarif_root: std::env::current_dir()
+            .and_then(std::fs::canonicalize)
+            .ok()
+            .and_then(|cwd| cpd_core::paths::report_base(cwd, &config.paths)),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     (config, output, diagnostics)

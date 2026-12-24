@@ -554,6 +554,13 @@ fn findings_of_several_paths_are_told_apart() {
     let (climate, _, sarif) = ci_reports(&package, &[".", "../b"]);
     assert_eq!(climate, ["src/util.ts", "b/src/util.ts"]);
     assert_eq!(sarif, climate);
+    // A folder above it: every path starts at that folder.
+    let above = ["a/src/util.ts", "b/src/util.ts"];
+    for args in [vec![".."], vec!["..", "."]] {
+        let (climate, _, sarif) = ci_reports(&package, &args);
+        assert_eq!(climate, above, "{args:?}");
+        assert_eq!(sarif, above, "{args:?}");
+    }
     let (climate, _, sarif) = ci_reports(&package, &[".", "../b", "--git-root"]);
     assert_eq!(climate, expected);
     assert_eq!(sarif, expected);
@@ -567,4 +574,28 @@ fn an_entry_glob_still_matches_from_each_path() {
         &["packages/a/src", "packages/b/src", "--entry", "util.ts"],
     );
     assert!(climate.is_empty(), "{climate:?}");
+}
+
+#[test]
+fn clone_reports_of_a_folder_above_the_working_directory_start_there() {
+    let tree = TempDir::new("above");
+    let body: String = (0..40)
+        .map(|i| format!("export const value{i} = compute({i}, 'name{i}');\n"))
+        .collect();
+    for folder in ["src", "tools/src"] {
+        std::fs::create_dir_all(tree.path().join(folder)).unwrap();
+        std::fs::write(tree.path().join(folder).join("a.ts"), &body).unwrap();
+    }
+    let out_dir = TempDir::new("above-report");
+    let out = Command::new(cpd_bin())
+        .current_dir(tree.path().join("tools"))
+        .args(["..", "--no-tips", "-r", "codeclimate", "-o"])
+        .arg(out_dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report =
+        std::fs::read_to_string(out_dir.path().join("gl-code-quality-report.json")).unwrap();
+    assert!(report.contains("\"tools/src/a.ts\""), "{report}");
+    assert!(report.contains("\"src/a.ts\""), "{report}");
 }

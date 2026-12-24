@@ -1556,15 +1556,14 @@ fn relativize_to_scan_root(
 /// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
 /// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
+/// None when a scan path is above that folder or all are outside it.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .ok()?;
-    if !opts.git_root {
-        return Some(cwd);
-    }
-    match find_vcs_root(&cwd) {
-        Some((root, _)) => Some(root),
+    let base = match find_vcs_root(&cwd).filter(|_| opts.git_root) {
+        Some((root, _)) => root,
+        None if !opts.git_root => cwd,
         None => {
             if opts
                 .reporters
@@ -1576,9 +1575,10 @@ fn sarif_root(opts: &Options) -> Option<PathBuf> {
                     cwd.display()
                 );
             }
-            Some(cwd)
+            cwd
         }
-    }
+    };
+    cpd_core::paths::report_base(base, &opts.paths)
 }
 
 /// What the nearest version control folder above a path belongs to.
