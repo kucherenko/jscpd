@@ -812,12 +812,16 @@ pub fn write_report_file_with(
     Ok(path)
 }
 
-/// Print the opt-in blocks that follow a console-style report: the
-/// `--summary` tables and the `--history` chart. Shared by every reporter that
-/// writes to stdout so the two features render the same everywhere.
+/// Print the opt-in blocks that follow a console-style report: the repeated
+/// responses of `--har`, the `--summary` tables and the `--history` chart.
+/// Shared by every reporter that writes to stdout so these features render the
+/// same everywhere.
 pub fn print_appendices(ctx: &crate::context::ReportContext, style: &Style) {
     if let Some(boundaries) = ctx.boundaries {
         crate::boundaries_render::print_boundaries(boundaries, style);
+    }
+    if let Some(repeats) = ctx.repeats {
+        crate::repeats_render::print_repeats(repeats, style);
     }
     if let Some(summary) = ctx.summary {
         crate::summary_render::print_summary(summary, style);

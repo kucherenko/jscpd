@@ -204,7 +204,9 @@ impl Reporter for SarifReporter {
                 }
             };
             let mut loc = json!({ "uri": uri_path(&uri), "index": idx });
-            if let Some(root) = root {
+            // A recording is scanned in a temporary folder, gone when the
+            // report is read: its URIs stand alone.
+            if let Some(root) = root.filter(|_| ctx.repeats.is_none()) {
                 let is_base = match &base_root {
                     Some(base) => *base == root,
                     None => roots.is_empty(),

@@ -17,6 +17,7 @@ pub mod json_reporter;
 pub mod markdown_reporter;
 pub mod openmetrics;
 pub mod prism;
+pub mod repeats_render;
 pub mod reporter;
 pub mod rules;
 pub mod sarif;

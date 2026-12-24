@@ -130,6 +130,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--baseline-from-ref` | | Compare against an ephemeral baseline built from a git ref's tree (e.g. `origin/main`). Conflicts with `--baseline` | — |
 | `--changed` | | Report only the clones of the files git lists as changed, compared with every file of the scan. The first run saves the clones of HEAD as the baseline. See [Changed files](#changed-files) | off |
 | `--changed-only` | | Like `--changed`, with only the changed files scanned: they are compared with one another. See [Changed files](#changed-files) | off |
+| `--har` | | Scan the responses of a recorded page load, a HAR file, instead of files on disk. See [Recorded pages](#recorded-pages) | — |
 | `--sarif-error-tokens` | | Report SARIF results as `error` for clones with at least this many tokens (smaller clones stay `warning`). When overall duplication exceeds `--threshold`, all SARIF results become `error` regardless of size. | — (all `warning`) |
 | `--mcp` | | Serve the [Model Context Protocol over stdio](ai-ready.md#stdio-transport-rust-v5): scan PATHs, then answer an assistant's tool calls (`check_duplication`, `get_file_clones`, `get_statistics`, `check_current_directory`, `compare_folders`). By default the tools report what `jscpd` reports with the same options, and a call can ask for any of the four types of clone (see [Clone types](ai-ready.md#clone-types)) | off |
 | `--lsp` | | Serve the Language Server Protocol over stdio: an editor starts jscpd for its workspace and gets clones, similar functions, semantic clones, dead code and complexity as diagnostics in the files it edits. See [Editors](#editors-with---lsp) | off |
@@ -406,6 +407,33 @@ When a fingerprint occurs more often than the baseline allows, the clones of the
 `--changed-only` scans the changed files alone, and they match only one another: a new file that copies an unchanged one is not reported. The `--format`, `--ignore`, `--pattern`, `.gitignore` and size filters apply as usual. The baseline of HEAD still takes every file, so the file is the same for both flags. That has one blind spot: when HEAD already has the same code in an unchanged file, a new copy of it between two changed files is not marked new. With nothing changed `--changed-only` scans no file, builds no baseline and doesn't fail `--fail-on-empty`. It does not go with `--update-baseline` or `--history`, which need every file.
 
 With `--changed`, the statistics count the files of the whole scan and the clones of the changed files. With `--changed-only`, they count the changed files only. `--threshold`, `--exit-code` and `--fail-on-new-clones` look at the clones reported. The paths must be inside a git repository (a jj workspace counts when it is colocated with git, jscpd runs git there), and git runs without taking its index lock, so a commit at the same time doesn't fail. Both flags are command line only, like `--update-baseline`: a `.jscpd.json` shared with CI can't narrow a CI run to the changed files of a clean checkout. See [`fixtures/changed-demo`](../fixtures/changed-demo/README.md) for a runnable example.
+
+### Recorded pages
+
+`--har` finds duplicated code in what a page sends to the browser: the same helper compiled into two bundles, or one library loaded from two places. It reads a HAR file, which DevTools exports from the Network panel ("Export HAR (with content)") and Playwright writes with `recordHar`:
+
+```bash
+jscpd --har page.har
+
+# The page's own bundles, as a gate in CI
+jscpd --har page.har --ignore "**/cdn.example.com/**" --threshold 10 --reporters console,json
+```
+
+Every response with a text body is a file named by its URL, such as `example.com/js/app.js`. The query string is left out, since it often carries tokens; when two responses of one path differ, the second is `app-2.js`. The MIME type gives the format, and the URL's extension when the MIME type names none (`text/plain`, `application/octet-stream`). Images, fonts and media are skipped, and a warning names the text types jscpd has no format for. Filters, reporters, `--threshold` and `--baseline` work as they do on files. The options that need a project (scan paths, `--changed`, `--blame`, `--history`, `--baseline-from-ref`, `--absolute` and the other modes) cannot be combined with `--har`, and their config keys and `boundaries` are ignored.
+
+A minified bundle is one long line, so `--min-lines` is 0 and `--max-size` has no limit here, unless the command line or the config file sets them. For the same reason the percentage of duplicated lines says little about minified code; the percentage of tokens says more.
+
+A body received more than once is listed after the clones, with the number of responses, its size and the bytes all of them took over the network, when the recording says. A response from the browser's cache takes none:
+
+```
+Repeated responses:
+  4x example.com/js/lib.js, 120.5K each, 241.0K over the network
+  2x example.com/app.css and 1 more URL, 8.0K each
+```
+
+The JSON report has all of them under `repeatedResponses`, each with `count`, `files`, `size` and `transferred` (`null` when unknown).
+
+The recording needs its response bodies: jscpd exits 1 when it has none. Playwright embeds them with `content: 'embed'`; bodies it stores beside the HAR file (`content: 'attach'`) or in a `.zip` are not read.
 
 ### Blame Output
 
