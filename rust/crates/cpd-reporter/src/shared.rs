@@ -796,6 +796,26 @@ pub fn print_appendices(ctx: &crate::context::ReportContext, style: &Style) {
     }
 }
 
+/// A path as SARIF's `artifactLocation.uri`: the bytes a URI cannot carry as
+/// they are (RFC 3986), `#`, `?` and `%` among them, are percent-encoded. So
+/// is `:`, since what comes before it in `c:d.ts` reads as a scheme.
+pub(crate) fn uri_path(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_string()
+    };
+    let mut uri = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=@/".contains(&byte) {
+            uri.push(char::from(byte));
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri
+}
+
 #[cfg(test)]
 pub mod fixtures {
     use crate::context::ReportContext;

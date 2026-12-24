@@ -4,7 +4,7 @@
 use super::structured::escape_xml;
 use super::{DeadCodeContext, DeadCodeReporter, path_from_base, reasons_clause, severity};
 use crate::reporter::{ReporterError, ReporterOptions};
-use crate::shared::{Style, write_report_file};
+use crate::shared::{Style, uri_path, write_report_file};
 use cpd_core::deadcode::{Category, Finding};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ impl DeadCodeReporter for SarifReporter {
                     "message": { "text": finding.message },
                     "locations": [{
                         "physicalLocation": {
-                            "artifactLocation": { "uri": path_from_base(&finding.path, ctx, self.base.as_deref()) },
+                            "artifactLocation": { "uri": uri_path(&path_from_base(&finding.path, ctx, self.base.as_deref())) },
                             "region": {
                                 "startLine": finding.start.line.max(1),
                                 "startColumn": finding.start.column + 1,
@@ -465,6 +465,28 @@ mod tests {
         assert_eq!(results.len(), 3);
         assert_eq!(results[0]["ruleId"], "unused-file");
         assert!(results[0]["partialFingerprints"]["bastaFingerprint/v1"].is_string());
+    }
+
+    #[test]
+    fn sarif_artifact_uris_are_percent_encoded() {
+        let findings = ["my dir/a#1.ts", "c:d/b.ts"]
+            .map(|path| fixtures::finding(Category::UnusedFile, path, "", 95));
+        let dir = fixtures::unique_dir("sarif-uri");
+        let stats = fixtures::stats();
+        let ctx = DeadCodeContext::new(&stats, Duration::ZERO);
+        SarifReporter::new(&options())
+            .report(&findings, &ctx, &dir)
+            .unwrap();
+        let value: Value =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("basta-report.sarif")).unwrap())
+                .unwrap();
+        let uri = |result: usize| {
+            &value["runs"][0]["results"][result]["locations"][0]["physicalLocation"]["artifactLocation"]
+                ["uri"]
+        };
+        assert_eq!(uri(0), "my%20dir/a%231.ts");
+        assert_eq!(uri(1), "c%3Ad/b.ts");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report};
+use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report, uri_path};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
@@ -90,6 +90,12 @@ impl SarifReporter {
         path_from_base(self.base.as_deref(), frag)
     }
 
+    /// `path:line` for a message, with the whole path the URI is made from:
+    /// basenames like mod.rs or index.ts are ambiguous.
+    fn file_and_line(&self, frag: &cpd_core::models::Fragment) -> String {
+        format!("{}:{}", self.artifact_uri(frag).1, frag.start.line)
+    }
+
     /// Severity for one clone: "error" when the clone is new relative to the
     /// baseline, when it reaches the configured token cutoff, or when the run
     /// as a whole exceeded the duplication threshold (`over_threshold` — same
@@ -120,6 +126,11 @@ fn folder_file_uri(root: &str) -> String {
     } else {
         path
     };
+    // The colon of a drive stays, `C%3A` is a folder name.
+    let path = match path.split_at_checked(2) {
+        Some((drive, rest)) if drive.ends_with(':') => format!("{drive}{}", uri_path(rest)),
+        _ => uri_path(&path),
+    };
     let mut uri = if let Some(share) = path.strip_prefix("//") {
         format!("file://{share}")
     } else if path.starts_with('/') {
@@ -140,16 +151,6 @@ fn make_region(frag: &cpd_core::models::Fragment) -> Value {
         "endLine": frag.end.line,
         "endColumn": frag.end.column + 1,
     })
-}
-
-// Use the full path of the adjacent artifactLocation.uri, not just the file
-// name: basenames like mod.rs or index.ts are ambiguous.
-fn make_file_and_line_string(loc: &Value, frag: &cpd_core::models::Fragment) -> String {
-    format!(
-        "{}:{}",
-        loc["uri"].as_str().unwrap_or_default(),
-        frag.start.line
-    )
 }
 
 impl Reporter for SarifReporter {
@@ -202,7 +203,7 @@ impl Reporter for SarifReporter {
                     seen.len() - 1
                 }
             };
-            let mut loc = json!({ "uri": uri, "index": idx });
+            let mut loc = json!({ "uri": uri_path(&uri), "index": idx });
             if let Some(root) = root {
                 let is_base = match &base_root {
                     Some(base) => *base == root,
@@ -260,7 +261,7 @@ impl Reporter for SarifReporter {
                 "message": { "text": format!(
                     "Duplicated code block ({} tokens), duplicated at [{}](0)",
                     clone.token_count,
-                    make_file_and_line_string(&loc_b, &clone.fragment_b)
+                    self.file_and_line(&clone.fragment_b)
                 ) },
                 "locations": [{
                     "physicalLocation": {
@@ -270,7 +271,7 @@ impl Reporter for SarifReporter {
                 }],
                 "relatedLocations": [{
                     "id": 0,
-                    "message": { "text": format!("Duplicated at {}", make_file_and_line_string(&loc_b, &clone.fragment_b)) },
+                    "message": { "text": format!("Duplicated at {}", self.file_and_line(&clone.fragment_b)) },
                     "physicalLocation": {
                         "artifactLocation": loc_b,
                         "region": make_region(&clone.fragment_b),
@@ -289,7 +290,7 @@ impl Reporter for SarifReporter {
         let artifacts: Vec<Value> = seen_artifacts
             .iter()
             .map(|(root, uri)| {
-                let mut loc = json!({ "uri": uri });
+                let mut loc = json!({ "uri": uri_path(uri) });
                 if let Some(root) = root
                     && let Some(base_id) = root_to_base_id.get(root)
                 {
@@ -601,11 +602,41 @@ mod tests {
             ("/repo/", "file:///repo/"),
             (r"C:\work\repo", "file:///C:/work/repo/"),
             (r"\\?\C:\work\repo", "file:///C:/work/repo/"),
+            (r"C:\my work\a#1", "file:///C:/my%20work/a%231/"),
             (r"\\server\share\repo", "file://server/share/repo/"),
             (r"\\?\UNC\server\share\repo", "file://server/share/repo/"),
         ] {
             assert_eq!(folder_file_uri(root), uri, "{root}");
         }
+    }
+
+    #[test]
+    fn sarif_uris_are_percent_encoded_and_messages_keep_the_path() {
+        let mut clone = make_clone();
+        clone.fragment_a.source_id = "my dir/a#1 100%?[x].rs".to_string();
+        clone.fragment_b.source_id = "my dir/b c;é.rs".to_string();
+        for frag in [&mut clone.fragment_a, &mut clone.fragment_b] {
+            frag.source_root = Some("/work tree".to_string());
+        }
+
+        let parsed: serde_json::Value =
+            serde_json::from_str(&run_sarif_report(&[clone], false)).unwrap();
+        let run = &parsed["runs"][0];
+        let primary = &run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"];
+        assert_eq!(primary["uri"], "my%20dir/a%231%20100%25%3F%5Bx%5D.rs");
+        assert_eq!(run["artifacts"][0]["location"]["uri"], primary["uri"]);
+        assert_eq!(
+            run["artifacts"][1]["location"]["uri"],
+            "my%20dir/b%20c;%C3%A9.rs"
+        );
+        assert_eq!(
+            run["originalUriBaseIds"]["%SRCROOT%"]["uri"],
+            "file:///work%20tree/"
+        );
+        assert_eq!(
+            run["results"][0]["relatedLocations"][0]["message"]["text"],
+            "Duplicated at my dir/b c;é.rs:10"
+        );
     }
 
     #[test]

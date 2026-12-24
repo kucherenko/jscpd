@@ -131,7 +131,6 @@ fn is_uri_char(c: char) -> bool {
 }
 
 #[test]
-#[ignore = "known bug: sarif.rs writes artifactLocation.uri as the raw path, without percent-encoding, so names with spaces, <, \" or control characters make an invalid SARIF uri"]
 fn sarif_artifact_uris_are_valid_uri_references() {
     let scan = hostile_scan("sarif-uri");
     let sarif: Value = serde_json::from_str(&report(&scan, "sarif", "jscpd-report.sarif")).unwrap();
