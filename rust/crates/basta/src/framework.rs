@@ -312,6 +312,16 @@ impl Registry {
         self.frameworks.iter().map(|known| &known.definition)
     }
 
+    /// Config files kept in a folder of their own, `.storybook/main.ts`,
+    /// whether detection is on or not.
+    pub(crate) fn nested_configs(&self) -> impl Iterator<Item = &str> {
+        self.frameworks
+            .iter()
+            .flat_map(|known| &known.config_names)
+            .map(String::as_str)
+            .filter(|name| name.contains('/'))
+    }
+
     /// The frameworks at work in `directory`.
     ///
     /// `signals` is what the manifests in that directory said; `is_root`

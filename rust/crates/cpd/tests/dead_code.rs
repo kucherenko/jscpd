@@ -59,8 +59,8 @@ fn dead_code_reports_every_category_on_the_typescript_demo() {
 
 #[test]
 fn subfolder_scans_use_project_manifests_and_framework_configs() {
-    let root =
-        std::env::temp_dir().join(format!("jscpd-dead-code-subfolders-{}", std::process::id()));
+    let tree = TempDir::new("subfolders");
+    let root = tree.path();
     std::fs::create_dir_all(root.join("src/content")).unwrap();
     std::fs::create_dir_all(root.join("src/plugins")).unwrap();
     std::fs::create_dir_all(root.join("scripts")).unwrap();
@@ -103,11 +103,10 @@ fn subfolder_scans_use_project_manifests_and_framework_configs() {
         );
         stdout(&out)
     };
-    let whole = scan(&root, &["."]);
-    let from_project = scan(&root, &["src", "scripts"]);
+    let whole = scan(root, &["."]);
+    let from_project = scan(root, &["src", "scripts"]);
     std::fs::create_dir_all(root.join(".git")).unwrap();
     let from_subfolder = scan(&root.join("src"), &[".", "../scripts"]);
-    std::fs::remove_dir_all(&root).unwrap();
 
     for text in [whole, from_project, from_subfolder] {
         assert!(text.contains("orphan.ts"), "{text}");
@@ -701,7 +700,7 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
     const ASTRO: &str = "import plugin from './src/used.mjs';\nexport default { plugin };\n";
     // What the config is, the files around `src`, and the ones in it.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
-    let cases: [Case; 11] = [
+    let cases: [Case; 14] = [
         (
             "only the imported name is used",
             &[
@@ -812,6 +811,38 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
             &["src"],
         ),
         (
+            "a helper named by an alias and one named from the project",
+            &[
+                (
+                    "tsconfig.json",
+                    r#"{"compilerOptions":{"paths":{"@cfg/*":["./config/*"]}}}"#,
+                ),
+                ("vite.config.ts", "import '@cfg/a';\nimport 'config/b';\n"),
+                ("config/a.ts", "import '../src/used';\n"),
+                ("config/b.ts", "import '../src/also';\n"),
+                ("src/used.ts", "console.log(1);\n"),
+                ("src/also.ts", "console.log(1);\n"),
+            ],
+            &["src"],
+        ),
+        (
+            "a config that does not parse",
+            &[("vite.config.ts", "export default {{{ ;\n")],
+            &["src"],
+        ),
+        (
+            "a config folder without framework detection",
+            &[
+                (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
+                (
+                    ".storybook/main.ts",
+                    "import { used } from '../src/theme/used';\nused();\n",
+                ),
+                ("src/theme/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
             "no framework detection",
             &[
                 (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
@@ -837,6 +868,8 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
         let (part, counted) = findings_of(tree.path(), args);
         assert_eq!(part, whole, "{case}");
         assert!(part.iter().any(|f| f.contains("orphan.ts")), "{case}");
+        let has_dead = files.iter().any(|(_, text)| text.contains("function dead"));
+        assert_eq!(part.iter().any(|f| f.contains("dead")), has_dead, "{case}");
         let scanned = files.iter().filter(|(path, _)| {
             path.starts_with("src/") || (args.contains(path) && !path.contains("config"))
         });
@@ -845,5 +878,28 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
             scanned.count() as u64 + 2,
             "{case}: configs are not counted"
         );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_around_a_config_do_not_multiply_the_files_read() {
+    let tree = TempDir::new("links");
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    for folder in [".git", "src"] {
+        std::fs::create_dir(tree.path().join(folder)).unwrap();
+    }
+    for link in ["a", "b"] {
+        std::os::unix::fs::symlink(".", tree.path().join(link)).unwrap();
+    }
+    write(
+        "vite.config.ts",
+        "import './a/vite.config';\nimport './b/vite.config';\nimport './src/used';\n",
+    );
+    write("src/used.ts", "console.log(1);\n");
+    write("src/orphan.ts", "export const orphan = 1;\n");
+    for args in [&["src"][..], &["src", "--follow-symlinks"]] {
+        let (found, _) = findings_of(tree.path(), args);
+        assert_eq!(found, ["unused-file orphan.ts \"\""], "{args:?}");
     }
 }

@@ -628,7 +628,7 @@ impl Graph {
     }
 
     pub fn has_unparsed_modules(&self) -> bool {
-        self.modules.iter().any(|m| m.parse_failed)
+        self.modules.iter().any(|m| m.parse_failed && !m.external)
     }
 
     /// Symbols of one module.

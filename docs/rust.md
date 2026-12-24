@@ -971,9 +971,9 @@ reporter names, so `-r sarif -o report` means the same thing in both modes.
 When you scan a subfolder, basta also reads the manifests and configs
 (`package.json`, `vite.config.ts`, `.storybook/*`) in its parent directories
 up to the repository root, or up to the working directory outside a
-repository. What they import or name by path counts as used. The configs are
-not reported or counted. Other code outside the scan is not read, so a file
-used only from there is still reported.
+repository. What they import or name by path counts as used, also through a helper file
+outside the scan. These files are not reported or counted. Other code outside
+the scan is not read, so a file used only from there is still reported.
 
 ### What it reports
 

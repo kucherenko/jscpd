@@ -129,7 +129,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
             .flat_map(|analyzer| analyzer.import_roots(&scanned))
             .collect(),
     );
-    let external = entry::external_modules(&modules, &roots, &entries, &mut index);
+    let external = entry::external_modules(&modules, &roots, config, &entries, &mut index);
 
     // Parsing dominates the run, so it happens in parallel; everything after
     // this point needs the whole project at once.

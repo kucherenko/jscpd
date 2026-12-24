@@ -34,6 +34,7 @@
 //! unreachable produces a false one, and a tool that cries wolf gets turned
 //! off.
 
+use crate::config::BastaConfig;
 use crate::framework::{DetectedFramework, ManifestSignals, Registry, Rooted};
 use crate::lang::{ANALYZERS, AnalyzeInput, Analyzer, analyzer_for, is_source_path};
 use crate::model::{FileFacts, Module, ModuleId};
@@ -329,6 +330,7 @@ pub(crate) fn config_directories<'a>(
 pub(crate) fn external_modules(
     modules: &[Module],
     roots: &[PathBuf],
+    config: &BastaConfig,
     entries: &Entries,
     index: &mut ModuleIndex,
 ) -> Vec<(Module, FileFacts)> {
@@ -354,7 +356,7 @@ pub(crate) fn external_modules(
         .filter_map(|f| f.config.as_deref());
     folders.extend(framework_folders.filter_map(Path::parent));
 
-    let mut pending: Vec<(PathBuf, bool)> = Vec::new();
+    let mut configs_left: Vec<PathBuf> = Vec::new();
     for folder in &folders {
         for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
             let path = file.path();
@@ -366,18 +368,44 @@ pub(crate) fn external_modules(
                                 || framework.config.as_deref().and_then(Path::parent)
                                     == Some(folder)))
                 });
-            if is_config && path.is_file() {
-                pending.push((path, true));
+            if is_config {
+                configs_left.push(path);
             }
         }
+        // `.storybook/main.ts` is a config with detection turned off too.
+        let nested = config.frameworks.nested_configs();
+        configs_left.extend(nested.map(|name| folder.join(name)));
     }
     // Popped from the end, and numbered in that order whatever the listing's.
-    pending.sort_by(|a, b| b.cmp(a));
+    configs_left.sort_by(|a, b| b.cmp(a));
+    configs_left.dedup();
 
     let mut external = Vec::new();
-    while let Some((path, is_entry)) = pending.pop() {
-        if index.contains(&path) {
-            continue; // Scanned, or already taken.
+    // Helpers wait for the configs, whose folders their imports may start at.
+    let mut helpers_left: Vec<PathBuf> = Vec::new();
+    loop {
+        let (named, is_entry) = match configs_left.pop() {
+            Some(path) => (path, true),
+            None => match helpers_left.pop() {
+                Some(path) => (path, false),
+                None => break,
+            },
+        };
+        // The walk's own limits: links, size, and nothing outside the project.
+        let Ok(path) = std::fs::canonicalize(&named) else {
+            continue;
+        };
+        let allowed = (config.follow_symlinks || path == named)
+            && folders.iter().any(|folder| path.starts_with(folder))
+            && std::fs::metadata(&path).is_ok_and(|file| {
+                file.is_file() && config.max_size.is_none_or(|max| file.len() <= max)
+            });
+        if !allowed {
+            continue;
+        }
+        if let Some(known) = index.get(&path) {
+            index.insert(named, known); // Scanned, or already read.
+            continue;
         }
         let Some((format, analyzer)) = analyzer_of(&path) else {
             continue;
@@ -396,18 +424,8 @@ pub(crate) fn external_modules(
             path: &shown,
             source: &source,
         });
-        for import in &facts.imports {
-            let file = analyzer
-                .imported_files(&import.specifier, &path)
-                .into_iter()
-                .find(|file| index.contains(file) || file.is_file());
-            if let Some(file) = file
-                && !file.iter().any(|part| part == "node_modules")
-            {
-                pending.push((file, false));
-            }
-        }
         index.insert(path.clone(), id);
+        index.insert(named, id);
         if is_entry {
             index.add_roots(path.parent().map(Path::to_path_buf));
             // `.storybook/main.ts` writes paths from the project.
@@ -416,6 +434,18 @@ pub(crate) fn external_modules(
                 .covering(&path)
                 .find(|f| f.config.as_ref() == Some(&path));
             index.add_roots(framework.map(|f| f.directory.clone()));
+        }
+        for import in &facts.imports {
+            let file = analyzer
+                .imported_files(&import.specifier, &path, index)
+                .into_iter()
+                .find(|file| index.contains(file) || file.is_file());
+            if let Some(file) = file
+                && !index.contains(&file)
+                && !file.iter().any(|part| part == "node_modules")
+            {
+                helpers_left.push(file);
+            }
         }
         let is_test = path.file_name().is_some_and(|name| tests.is_match(name));
         let module = Module {

@@ -106,9 +106,14 @@ pub trait Analyzer: Send + Sync {
         &[]
     }
 
-    /// The files a relative `specifier` could name on disk, in priority order,
+    /// The files `specifier` could name on disk, in priority order,
     /// for following imports among files outside the scan.
-    fn imported_files(&self, _specifier: &str, _importer: &Path) -> Vec<PathBuf> {
+    fn imported_files(
+        &self,
+        _specifier: &str,
+        _importer: &Path,
+        _index: &ModuleIndex,
+    ) -> Vec<PathBuf> {
         Vec::new()
     }
 
