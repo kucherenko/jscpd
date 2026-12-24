@@ -538,9 +538,25 @@ fn findings_of_several_paths_are_told_apart() {
         .output()
         .unwrap();
     let text = stdout(&out);
-    for expected in ["a/src/util.ts", "b/src/util.ts", "return 'a'", "return 'b'"] {
-        assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
-    }
+    let (_, a) = text.split_once("a/src/util.ts").expect(&text);
+    let (a, b) = a.split_once("b/src/util.ts").expect(&text);
+    assert!(
+        a.contains("return 'a'") && !a.contains("return 'b'"),
+        "{text}"
+    );
+    assert!(
+        b.contains("return 'b'") && !b.contains("return 'a'"),
+        "{text}"
+    );
+
+    // One of the folders outside the working directory.
+    let package = tree.path().join("packages/a");
+    let (climate, _, sarif) = ci_reports(&package, &[".", "../b"]);
+    assert_eq!(climate, ["src/util.ts", "b/src/util.ts"]);
+    assert_eq!(sarif, climate);
+    let (climate, _, sarif) = ci_reports(&package, &[".", "../b", "--git-root"]);
+    assert_eq!(climate, expected);
+    assert_eq!(sarif, expected);
 }
 
 #[test]

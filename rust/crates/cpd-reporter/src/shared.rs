@@ -268,9 +268,8 @@ fn print_row(cells: &[String; 7], widths: &[usize], header: bool, style: &Style,
 pub use cpd_core::paths::{clean_source_id, resolve_fragment_path};
 
 /// The folder a fragment's file path starts from and the path itself, for the
-/// reports a code host reads: the scan path's folder under `base` followed by
-/// the file's path, when the scan path lies inside `base`; the scan path and
-/// the file's path otherwise.
+/// reports a code host reads: `base` and the path from it when the file lies
+/// inside `base`; the scan path and the file's path otherwise.
 pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, String) {
     let file = clean_source_id(&frag.source_id).to_string();
     let Some(root) = &frag.source_root else {
@@ -283,14 +282,16 @@ pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, 
 }
 
 /// `file` of the folder `root` as a path from `base`, with `/` separators;
-/// none when `root` is outside `base`.
+/// none when the file is outside `base`. The root itself may be above `base`:
+/// that of a scan of `.` and `../b` is the parent of the working directory.
 pub fn join_from_base(base: Option<&Path>, root: &Path, file: &str) -> Option<String> {
-    let folder = root.strip_prefix(base?).ok()?;
+    let path = root.join(file);
     // Windows file paths come with backslashes, elsewhere a backslash
     // is part of the name: components() splits only at separators.
-    let parts: Vec<_> = folder
+    let parts: Vec<_> = path
+        .strip_prefix(base?)
+        .ok()?
         .components()
-        .chain(Path::new(file).components())
         .map(|c| c.as_os_str().to_string_lossy())
         .collect();
     Some(parts.join("/"))
@@ -1050,6 +1051,14 @@ mod path_tests {
         // join() puts a backslash here on Windows.
         let file = Path::new("sub").join("a.ts");
         assert_eq!(path_in_src(&file.to_string_lossy()), "src/sub/a.ts");
+    }
+
+    #[test]
+    fn join_from_base_takes_a_root_above_the_base() {
+        let from = |file| join_from_base(Some(Path::new("/repo/a")), Path::new("/repo"), file);
+        assert_eq!(from("a/src/x.ts").as_deref(), Some("src/x.ts"));
+        assert_eq!(from("b/src/x.ts"), None);
+        assert_eq!(from("ab/x.ts"), None);
     }
 
     #[cfg(not(windows))]

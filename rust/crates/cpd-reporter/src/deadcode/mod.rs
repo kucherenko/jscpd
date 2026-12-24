@@ -56,8 +56,8 @@ pub fn resolve_path(path: &str, roots: &[std::path::PathBuf]) -> Option<std::pat
         .find(|candidate| candidate.is_file())
 }
 
-/// A finding's path as a code host reads it: from `base` when the scan root
-/// that holds the file lies inside it, the finding's own path otherwise.
+/// A finding's path as a code host reads it: from `base` when the file lies
+/// inside it, the finding's own path otherwise.
 fn path_from_base(path: &str, ctx: &DeadCodeContext<'_>, base: Option<&Path>) -> String {
     // A symlink led out of every root.
     if Path::new(path).is_absolute() {
