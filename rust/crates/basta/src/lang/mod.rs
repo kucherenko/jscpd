@@ -99,6 +99,19 @@ pub trait Analyzer: Send + Sync {
         &[]
     }
 
+    /// Globs for the files a tool loads by name, `*.config.ts`. They are entry
+    /// points like [`Analyzer::entry_globs`], and are read for what they import
+    /// also when they sit above the scanned folder.
+    fn config_globs(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// The files a relative `specifier` could name on disk, in priority order,
+    /// for following imports among files outside the scan.
+    fn imported_files(&self, _specifier: &str, _importer: &Path) -> Vec<PathBuf> {
+        Vec::new()
+    }
+
     /// Globs of files that are tests, fixtures or examples in this language
     /// (`*.test.ts`, `test_*.py`). Directory conventions shared by every
     /// language (`tests/`, `__tests__/`, `fixtures/`) are built in.

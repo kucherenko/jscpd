@@ -24,7 +24,7 @@ pub fn findings(graph: &Graph, config: &BastaConfig) -> Vec<Finding> {
     let unparsed = graph.has_unparsed_modules();
     let mut out = Vec::new();
 
-    for module in &graph.modules {
+    for module in graph.modules.iter().filter(|m| !m.external) {
         if module.parse_failed {
             continue; // Nothing was read; nothing can be claimed.
         }
@@ -241,7 +241,8 @@ fn unused_file(
     config: &BastaConfig,
 ) -> Finding {
     let evidence = Evidence {
-        path_in_string: path_tail(&module.path).is_some_and(|tail| graph.appears_in_string(&tail)),
+        path_in_string: path_tail(&module.real_path.to_string_lossy())
+            .is_some_and(|tail| graph.appears_in_string(&tail)),
         in_test_file: module.is_test && !config.include_tests,
         unparsed_module: unparsed,
         package_surface: module.traits.package_surface,

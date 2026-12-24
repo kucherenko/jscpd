@@ -366,7 +366,7 @@ impl Registry {
                 });
                 let mut rooted =
                     definition.root(directory, text.as_ref().map(|(n, t)| (*n, t.as_str())));
-                rooted.config = text.map(|(name, source)| (directory.join(name), source));
+                rooted.config = config.map(|name| directory.join(name));
                 Some(rooted)
             })
             .collect()
@@ -555,7 +555,8 @@ pub(crate) struct Rooted {
     pub name: String,
     /// Where the framework was detected.
     pub directory: PathBuf,
-    pub config: Option<(PathBuf, String)>,
+    /// The config file that gave it away.
+    pub config: Option<PathBuf>,
     bases: Vec<PathBuf>,
     entry: GlobSet,
     directories: Vec<PathBuf>,

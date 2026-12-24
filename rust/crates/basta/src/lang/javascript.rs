@@ -141,12 +141,6 @@ impl Analyzer for JsAnalyzer {
             // An ambient declaration file is never imported by anything; the
             // compiler picks it up from the project configuration.
             "**/*.d.{ts,mts,cts}",
-            // Anything a build tool loads by name rather than by import.
-            "**/*.config.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
-            "**/.*rc.{js,mjs,cjs,ts}",
-            // The same rule as `*.config.*`, for the naming people actually
-            // use when one build has several configs: `webpack.prod.js`.
-            "**/{webpack,rollup,vite,esbuild,rspack}.*.{js,mjs,cjs,ts,mts,cts}",
             // Framework file-system routing: the framework imports these, no
             // file does.
             "**/pages/**/*.{js,jsx,ts,tsx,vue,svelte,astro}",
@@ -161,6 +155,36 @@ impl Analyzer for JsAnalyzer {
             "**/service-worker.{js,ts}",
             "**/*.stories.{js,jsx,ts,tsx}",
         ]
+    }
+
+    fn config_globs(&self) -> &'static [&'static str] {
+        &[
+            // Anything a build tool loads by name rather than by import.
+            "**/*.config.{js,jsx,mjs,cjs,ts,tsx,mts,cts}",
+            "**/.*rc.{js,mjs,cjs,ts}",
+            // The same rule as `*.config.*`, for the naming people actually
+            // use when one build has several configs: `webpack.prod.js`.
+            "**/{webpack,rollup,vite,esbuild,rspack}.*.{js,mjs,cjs,ts,mts,cts}",
+        ]
+    }
+
+    fn imported_files(&self, specifier: &str, importer: &Path) -> Vec<PathBuf> {
+        let path = specifier
+            .split_once('?')
+            .map_or(specifier, |(path, _)| path);
+        let Some(from_dir) = importer.parent().filter(|_| path.starts_with('.')) else {
+            return Vec::new();
+        };
+        let base = normalize(&from_dir.join(path));
+        let mut files = vec![base.clone()];
+        files.extend(EXTENSIONS.iter().map(|ext| append_extension(&base, ext)));
+        files.extend(
+            EXTENSIONS
+                .iter()
+                .map(|ext| base.join(format!("index.{ext}"))),
+        );
+        files.extend(rewrite_js_extension_to_ts(&base));
+        files
     }
 
     fn test_globs(&self) -> &'static [&'static str] {

@@ -584,10 +584,6 @@ impl Graph {
         self.production_symbols.contains(&id)
     }
 
-    pub fn reachable_module_count(&self) -> usize {
-        self.reachable_modules.len()
-    }
-
     /// Whether some live module imports this export by name.
     pub fn is_export_imported(&self, module: ModuleId, export_name: &str) -> bool {
         self.imported_names

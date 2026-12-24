@@ -108,10 +108,11 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
             is_test: false,
             has_dynamic_access: false,
             parse_failed: false,
+            external: false,
         })
         .collect();
 
-    let mut entries = entry::detect(&modules, &roots, &config.entry, &config.frameworks);
+    let entries = entry::detect(&modules, &roots, &config.entry, &config.frameworks);
     let mut index = ModuleIndex::new(roots.clone());
     for module in &modules {
         index.insert(module.real_path.clone(), module.id);
@@ -128,7 +129,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
             .flat_map(|analyzer| analyzer.import_roots(&scanned))
             .collect(),
     );
-    entries.add_external_config_entries(&roots, &index);
+    let external = entry::external_modules(&modules, &roots, &entries, &mut index);
 
     // Parsing dominates the run, so it happens in parallel; everything after
     // this point needs the whole project at once.
@@ -177,13 +178,17 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
     }
 
     let total_lines: u32 = modules.iter().map(|m| m.lines).sum();
+    for (module, module_facts) in external {
+        modules.push(module);
+        facts.push(module_facts);
+    }
     let inputs: Vec<ModuleInput> = modules
         .into_iter()
         .zip(facts)
         .enumerate()
         .map(|(index, (module, facts))| ModuleInput {
             is_entry: module.is_entry || entries.is_entry(index),
-            is_test: entries.is_test(index),
+            is_test: module.is_test || entries.is_test(index),
             module,
             facts,
         })
@@ -356,18 +361,21 @@ fn stats(graph: &Graph, findings: &[Finding], total_lines: u32, entry_points: us
         .map(|c| c.lines)
         .sum::<u32>()
         .min(total_lines);
-    let unparsed_files: Vec<String> = graph
-        .modules
-        .iter()
+    let scanned = || graph.modules.iter().filter(|m| !m.external);
+    let unparsed_files: Vec<String> = scanned()
         .filter(|m| m.parse_failed)
         .map(|m| m.path.clone())
         .collect();
     Stats {
-        files: graph.modules.len() as u32,
+        files: scanned().count() as u32,
         unparsed: unparsed_files.len() as u32,
         unparsed_files,
-        reachable_files: graph.reachable_module_count() as u32,
-        symbols: graph.symbols.len() as u32,
+        reachable_files: scanned()
+            .filter(|m| graph.is_module_reachable(m.id))
+            .count() as u32,
+        symbols: scanned()
+            .map(|m| graph.symbols_of(m.id).iter().count())
+            .sum::<usize>() as u32,
         entry_points: entry_points as u32,
         by_category,
         dead_lines,

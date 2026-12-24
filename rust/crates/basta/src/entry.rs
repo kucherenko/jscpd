@@ -35,8 +35,8 @@
 //! off.
 
 use crate::framework::{DetectedFramework, ManifestSignals, Registry, Rooted};
-use crate::lang::{ANALYZERS, AnalyzeInput, analyzer_for, is_source_path};
-use crate::model::{ImportKind, Module, ModuleId};
+use crate::lang::{ANALYZERS, AnalyzeInput, Analyzer, analyzer_for, is_source_path};
+use crate::model::{FileFacts, Module, ModuleId};
 use crate::resolve::{ModuleIndex, PathAlias};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -123,44 +123,6 @@ impl Entries {
         self.entry.len()
     }
 
-    pub(crate) fn add_external_config_entries(&mut self, roots: &[PathBuf], index: &ModuleIndex) {
-        let mut seen = FxHashSet::default();
-        for framework in &self.rooted.rooted {
-            let Some((path, source)) = &framework.config else {
-                continue;
-            };
-            if roots.iter().any(|root| path.starts_with(root)) || !seen.insert(path) {
-                continue;
-            }
-            let Some((format, analyzer)) = path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .and_then(cpd_tokenizer::formats::get_format_by_extension)
-                .and_then(|format| Some((format, analyzer_for(format)?)))
-            else {
-                continue;
-            };
-            let facts = analyzer.analyze(&AnalyzeInput {
-                module: ModuleId(0),
-                format,
-                path: &path.to_string_lossy(),
-                source,
-            });
-            for mut import in facts.imports {
-                analyzer.normalize_import(&mut import, path, index);
-                let targets = match import.kind {
-                    ImportKind::Dynamic => continue,
-                    ImportKind::Glob => analyzer.glob_targets(&import.specifier, path, index),
-                    _ => analyzer
-                        .resolve(&import.specifier, path, index)
-                        .into_iter()
-                        .collect(),
-                };
-                self.entry.extend(targets.iter().map(|id| id.0 as usize));
-            }
-        }
-    }
-
     /// The frameworks found at work, sorted, each with the directory that
     /// gave it away.
     pub fn frameworks(&self) -> &[DetectedFramework] {
@@ -197,7 +159,8 @@ pub fn detect(
     let conventional = build_globs(
         ANALYZERS
             .iter()
-            .flat_map(|analyzer| analyzer.entry_globs().iter().copied()),
+            .flat_map(|analyzer| analyzer.entry_globs().iter().chain(analyzer.config_globs()))
+            .copied(),
     );
     let tests = build_globs(
         TEST_DIRECTORIES.iter().copied().chain(
@@ -355,6 +318,129 @@ pub(crate) fn config_directories<'a>(
         directories.extend(root.ancestors().take_while(|dir| dir.starts_with(project)));
     }
     directories
+}
+
+/// The configs around the scan that were not scanned, and the files they
+/// import, analyzed: `astro.config.mjs` next to a scanned `src` says which of
+/// its files are plugins. Registered in `index`, numbered after `modules`.
+///
+/// Only the folders of [`config_directories`] are listed, so what another
+/// part of the project imports stays unknown, as the user asked to scan less.
+pub(crate) fn external_modules(
+    modules: &[Module],
+    roots: &[PathBuf],
+    entries: &Entries,
+    index: &mut ModuleIndex,
+) -> Vec<(Module, FileFacts)> {
+    let languages: FxHashSet<&str> = modules.iter().map(|module| module.language).collect();
+    let configs = build_globs(
+        ANALYZERS
+            .iter()
+            .flat_map(|analyzer| analyzer.config_globs())
+            .copied(),
+    );
+    let tests = build_globs(
+        ANALYZERS
+            .iter()
+            .flat_map(|analyzer| analyzer.test_globs())
+            .copied(),
+    );
+    // A framework may keep its configs in a folder of their own: `.storybook`.
+    let mut folders: FxHashSet<&Path> = config_directories(modules, roots);
+    let framework_folders = entries
+        .rooted
+        .rooted
+        .iter()
+        .filter_map(|f| f.config.as_deref());
+    folders.extend(framework_folders.filter_map(Path::parent));
+
+    let mut pending: Vec<(PathBuf, bool)> = Vec::new();
+    for folder in &folders {
+        for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = file.path();
+            let is_config = configs.is_match(Path::new(&file.file_name()))
+                || entries.rooted.covering(&path).any(|framework| {
+                    framework.config.as_ref() == Some(&path)
+                        || (framework.reaches(&path)
+                            && (framework.directory == **folder
+                                || framework.config.as_deref().and_then(Path::parent)
+                                    == Some(folder)))
+                });
+            if is_config && path.is_file() {
+                pending.push((path, true));
+            }
+        }
+    }
+    // Popped from the end, and numbered in that order whatever the listing's.
+    pending.sort_by(|a, b| b.cmp(a));
+
+    let mut external = Vec::new();
+    while let Some((path, is_entry)) = pending.pop() {
+        if index.contains(&path) {
+            continue; // Scanned, or already taken.
+        }
+        let Some((format, analyzer)) = analyzer_of(&path) else {
+            continue;
+        };
+        if !languages.contains(analyzer.language()) {
+            continue;
+        }
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let id = ModuleId((modules.len() + external.len()) as u32);
+        let shown = path.to_string_lossy().replace('\\', "/");
+        let facts = analyzer.analyze(&AnalyzeInput {
+            module: id,
+            format,
+            path: &shown,
+            source: &source,
+        });
+        for import in &facts.imports {
+            let file = analyzer
+                .imported_files(&import.specifier, &path)
+                .into_iter()
+                .find(|file| index.contains(file) || file.is_file());
+            if let Some(file) = file
+                && !file.iter().any(|part| part == "node_modules")
+            {
+                pending.push((file, false));
+            }
+        }
+        index.insert(path.clone(), id);
+        if is_entry {
+            index.add_roots(path.parent().map(Path::to_path_buf));
+            // `.storybook/main.ts` writes paths from the project.
+            let framework = entries
+                .rooted
+                .covering(&path)
+                .find(|f| f.config.as_ref() == Some(&path));
+            index.add_roots(framework.map(|f| f.directory.clone()));
+        }
+        let is_test = path.file_name().is_some_and(|name| tests.is_match(name));
+        let module = Module {
+            id,
+            traits: analyzer.module_traits(&shown),
+            path: shown,
+            real_path: path,
+            format: format.to_string(),
+            language: analyzer.language(),
+            lines: 0,
+            is_entry,
+            is_test,
+            has_dynamic_access: false,
+            parse_failed: false,
+            external: true,
+        };
+        external.push((module, facts));
+    }
+    external
+}
+
+fn analyzer_of(path: &Path) -> Option<(&'static str, &'static dyn Analyzer)> {
+    let extension = path.extension()?.to_str()?;
+    let format = cpd_tokenizer::formats::get_format_by_extension(extension)?;
+    Some((format, analyzer_for(format)?))
 }
 
 /// Every path alias the scanned project declares for itself.
@@ -600,6 +686,7 @@ mod tests {
             is_test: false,
             has_dynamic_access: false,
             parse_failed: false,
+            external: false,
         }
     }
 
