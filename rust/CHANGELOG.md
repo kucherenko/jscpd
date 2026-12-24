@@ -8,7 +8,17 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
+- **Markdown prose no longer matches merely because its words can be renamed.** Both `--ignore-identifiers` modes preserve words outside fenced code, while exact prose copies and renamed code in fenced blocks remain detectable. Reported by [@abrahamguo](https://github.com/abrahamguo). ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1404](https://github.com/kucherenko/jscpd/pull/1404), thanks [@himanshujain112](https://github.com/himanshujain112))
+
 - **GitLab could not find the files of a CodeClimate report over a subfolder.** `jscpd ./src -r codeclimate` wrote each file's path from the scanned folder (`a.ts`), and GitLab looks for it from the root of the repository. The paths now start where those of the SARIF report do: at the working directory when the scanned folder is inside it (`src/a.ts`), or at the repository root with `--git-root`. The fingerprints of the issues stay the same.
+
+### Other
+
+- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
+
+- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
 
 ## 5.4.4
 

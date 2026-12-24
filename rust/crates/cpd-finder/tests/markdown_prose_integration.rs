@@ -36,7 +36,7 @@ fn autodetect_analyzes_prose_markdown_files() {
         "both prose-only .md files must be analyzed during autodetect"
     );
     assert!(
-        md_sources.iter().all(|s| !s.tokens.is_empty()),
+        md_sources.iter().all(|s| s.tokens > 0),
         "prose-only markdown must produce display tokens"
     );
 
@@ -98,4 +98,80 @@ fn embedded_code_fences_detected_as_sub_format_clones() {
         !result.clones.iter().any(|c| c.format == "markdown"),
         "differing prose must not be reported as a markdown clone"
     );
+}
+
+// Issue #1403: identical table layouts do not make different prose clones.
+#[test]
+fn ignore_identifiers_keeps_markdown_prose_words() {
+    use cpd_core::models::CloneKind;
+    let dir = common::temp_dir("markdown-prose", "ignore-identifiers");
+    let tables = r#"# Webhooks
+
+## order.created
+
+| Field | Type |
+| --- | --- |
+| `order_id` | string |
+| `customer_id` | string |
+| `total` | number |
+| `currency` | string |
+| `placed_at` | date |
+
+## refund.issued
+
+| Field | Type |
+| --- | --- |
+| `refund_id` | string |
+| `charge_id` | string |
+| `amount` | number |
+| `reason` | string |
+| `issued_at` | date |
+"#;
+    let distinct = dir.join("webhooks.md");
+    std::fs::write(&distinct, tables).unwrap();
+    let duplicate = dir.join("copy.md");
+    std::fs::write(&duplicate, tables).unwrap();
+
+    let code = |name: &str, list: &str, sum: &str| {
+        format!(
+            "```javascript\nfunction {name}({list}, rate) {{\n  let {sum} = 0;\n  for (const it of {list}) {{\n    {sum} += it.price * it.quantity;\n  }}\n  const tax = {sum} * rate;\n  return {{ {sum}, tax, total: {sum} + tax }};\n}}\n```\n"
+        )
+    };
+    let first = dir.join("first.md");
+    let second = dir.join("second.md");
+    std::fs::write(&first, code("cartTotal", "items", "subtotal")).unwrap();
+    std::fs::write(&second, code("basketTotal", "entries", "net")).unwrap();
+
+    let scan = |paths: Vec<PathBuf>, ignore_identifiers: bool, blind_identifiers: bool| {
+        run(&RunConfig {
+            paths,
+            ignore_identifiers,
+            blind_identifiers,
+            no_gitignore: true,
+            ..Default::default()
+        })
+        .unwrap()
+        .clones
+    };
+
+    assert!(scan(vec![distinct.clone()], false, false).is_empty());
+    assert!(scan(vec![first.clone(), second.clone()], false, false).is_empty());
+    for blind in [false, true] {
+        let different_tables = scan(vec![distinct.clone()], true, blind);
+        assert!(different_tables.is_empty(), "{different_tables:?}");
+        let copied_tables = scan(vec![distinct.clone(), duplicate.clone()], true, blind);
+        assert!(
+            copied_tables
+                .iter()
+                .any(|c| c.format == "markdown" && c.kind == CloneKind::Exact)
+        );
+        assert!(copied_tables.iter().all(|c| c.kind == CloneKind::Exact));
+        let code_clones = scan(vec![first.clone(), second.clone()], true, blind);
+        assert!(
+            code_clones
+                .iter()
+                .any(|c| c.format == "javascript" && c.kind == CloneKind::Renamed)
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
 }
