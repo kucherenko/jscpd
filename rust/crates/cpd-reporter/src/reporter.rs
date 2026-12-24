@@ -23,6 +23,10 @@ pub struct ReporterOptions {
     /// extension. Aggregators that run several linters into one directory need
     /// this to avoid clobbering each other's `jscpd-report.json` (#1015).
     pub report_name: String,
+    /// The folder the file paths of the SARIF report start from when a scan
+    /// path lies inside it: the working directory, or with --git-root the
+    /// root of its repository. None starts them at each scan path.
+    pub sarif_root: Option<PathBuf>,
 }
 
 /// Base name used for report files when `--report-name` is not given.
@@ -64,6 +68,7 @@ impl ReporterOptions {
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
             sarif_error_tokens: None,
             report_name: DEFAULT_REPORT_NAME.to_string(),
+            sarif_root: None,
         }
     }
 

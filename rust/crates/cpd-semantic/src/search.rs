@@ -587,7 +587,7 @@ fn eligible_items(sources: &[&UnitSource], params: &SemanticParams) -> Vec<Item>
         let file = *files.entry(clean_source_id(&src.id)).or_insert(next);
         for (ui, unit) in src.units.iter().enumerate() {
             if (unit.token_count as usize) < params.min_tokens
-                || (unit.line_span() as usize) < params.min_lines
+                || (unit.line_span() as usize) + 1 < params.min_lines
             {
                 continue;
             }
@@ -935,14 +935,9 @@ impl VectorSpace {
 pub(crate) fn dot(a: &[f32], b: &[f32]) -> f32 {
     // Eight independent lanes let the compiler vectorize the loop.
     let mut lanes = [0f32; 8];
-    let (chunks_a, chunks_b) = (a.chunks_exact(8), b.chunks_exact(8));
-    let tail: f32 = chunks_a
-        .remainder()
-        .iter()
-        .zip(chunks_b.remainder())
-        .map(|(x, y)| x * y)
-        .sum();
-    for (x, y) in chunks_a.zip(chunks_b) {
+    let ((chunks_a, tail_a), (chunks_b, tail_b)) = (a.as_chunks::<8>(), b.as_chunks::<8>());
+    let tail: f32 = tail_a.iter().zip(tail_b).map(|(x, y)| x * y).sum();
+    for (x, y) in chunks_a.iter().zip(chunks_b) {
         for k in 0..8 {
             lanes[k] += x[k] * y[k];
         }
@@ -1239,6 +1234,18 @@ mod tests {
                 })
                 .collect()
         }
+    }
+
+    #[test]
+    fn a_function_of_exactly_min_lines_lines_takes_part() {
+        let lines = |n: u32| {
+            let mut u = unit("javascript", "f", 1, "f");
+            u.end = loc(n, 100 + 90);
+            u
+        };
+        let src = source("a.js", "javascript", vec![lines(5), lines(4)]);
+        let items = eligible_items(&[&src], &PARAMS);
+        assert_eq!(items.iter().map(|i| i.unit).collect::<Vec<_>>(), [0]);
     }
 
     /// The two files of every clone found.

@@ -174,8 +174,11 @@ impl Changed {
         let was = match stored {
             // The user's file: --update-baseline wrote it, or it's committed.
             Some(file) if file.head.is_none() => return Ok(file),
+            // A version 1 file is built again, with the fingerprints of now.
             Some(file)
-                if file.head.as_ref() == Some(head) && file.scan.as_deref() == Some(scan_key) =>
+                if file.head.as_ref() == Some(head)
+                    && file.scan.as_deref() == Some(scan_key)
+                    && file.version == baseline::BASELINE_VERSION =>
             {
                 return Ok(file);
             }
@@ -510,6 +513,22 @@ mod tests {
                 // The temp folder can sit inside a repository on some
                 // machines; then there is nothing to check here.
             }
+        }
+    }
+
+    #[test]
+    fn a_jj_workspace_without_git_is_refused_by_name() {
+        // The nearest version control folder decides, so an enclosing
+        // repository of the machine does not get in the way here.
+        let root = project(&[("a.js", "export const a = 1;\n")]);
+        std::fs::create_dir_all(root.join(".jj/repo/store")).unwrap();
+        match Changed::list(&[root], None) {
+            Err(message) => {
+                assert!(message.starts_with("--changed: "), "{message}");
+                assert!(message.contains("jj workspace"), "{message}");
+                assert!(message.contains("jj git colocation enable"), "{message}");
+            }
+            Ok(_) => panic!("a jj workspace without .git has no git to ask"),
         }
     }
 

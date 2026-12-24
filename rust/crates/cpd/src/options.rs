@@ -1,6 +1,7 @@
 // options.rs — normalized runtime configuration for cpd, merged from CLI and config file
 
 use std::collections::HashMap;
+use std::io::IsTerminal;
 use std::path::PathBuf;
 
 use super::cli::{DeadCodeSetting, IdentifierMatching};
@@ -62,6 +63,8 @@ pub struct Options {
     pub update_baseline: bool,
     pub fail_on_new_clones: Option<u64>,
     pub fail_on_empty: bool,
+    /// `--new-only`: the reports list the new clones only.
+    pub new_only: bool,
     pub baseline_from_ref: Option<String>,
     /// `--changed`, also on when `--changed-only` is.
     pub changed: bool,
@@ -73,6 +76,8 @@ pub struct Options {
     pub workers: Option<usize>,
     pub no_colors: bool,
     pub absolute: bool,
+    /// SARIF paths start at the repository root, not the working directory.
+    pub git_root: bool,
     pub ignore_case: bool,
     pub ignore_identifiers: bool,
     /// With `ignore_identifiers`, any name matches any other
@@ -316,6 +321,7 @@ impl Options {
             update_baseline: cli.update_baseline,
             fail_on_new_clones: cli.fail_on_new_clones.or(config.fail_on_new_clones),
             fail_on_empty: cli.fail_on_empty || config.fail_on_empty.unwrap_or(false),
+            new_only: cli.new_only || config.new_only.unwrap_or(false),
             baseline_from_ref: cli
                 .baseline_from_ref
                 .clone()
@@ -328,9 +334,16 @@ impl Options {
             no_gitignore: cli.no_gitignore || config.no_gitignore.unwrap_or(false),
             follow_symlinks: cli.follow_symlinks || config.follow_symlinks.unwrap_or(false),
             max_size,
-            workers: cli.workers,
-            no_colors: cli.no_colors || config.no_colors.unwrap_or(false),
+            workers: cli.workers.filter(|&n| n > 0),
+            no_colors: cli.no_colors
+                || config.no_colors.unwrap_or(false)
+                || env_disables_colors(
+                    std::env::var("NO_COLOR").ok().as_deref(),
+                    std::env::var("FORCE_COLOR").ok().as_deref(),
+                    std::io::stdout().is_terminal(),
+                ),
             absolute: cli.absolute || config.absolute.unwrap_or(false),
+            git_root: cli.git_root || config.git_root.unwrap_or(false),
             ignore_case: cli.ignore_case || config.ignore_case.unwrap_or(false),
             ignore_identifiers: identifiers != IdentifierMatching::Off,
             blind_identifiers: identifiers == IdentifierMatching::Blind,
@@ -449,6 +462,21 @@ fn semantic_download(cli: &super::cli::Cli) -> DownloadRequest {
     }
 }
 
+/// Whether the environment turns the console colors off, as in 4.x.
+/// `FORCE_COLOR` decides when it is set: `0` or `false` turns them off, any
+/// other value on, as in Node. Without it the colors are off when `NO_COLOR`
+/// is set and not empty, or when stdout is not a terminal.
+pub(crate) fn env_disables_colors(
+    no_color: Option<&str>,
+    force_color: Option<&str>,
+    stdout_is_terminal: bool,
+) -> bool {
+    match force_color {
+        Some(force) => matches!(force, "0" | "false"),
+        None => no_color.is_some_and(|v| !v.is_empty()) || !stdout_is_terminal,
+    }
+}
+
 /// `--semantic` and its tuning flags laid over the config file's `semantic`
 /// section, with `model` (from the command line) over the section's model.
 /// Whether the mode is on is decided by the caller.
@@ -564,6 +592,33 @@ mod report_name_tests {
             "gl-code-quality-report",
         ] {
             assert!(report_name_problem(name).is_some(), "{name:?}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod color_env_tests {
+    use super::env_disables_colors;
+
+    #[test]
+    fn colors_follow_no_color_force_color_and_the_terminal() {
+        // (NO_COLOR, FORCE_COLOR, stdout is a terminal) -> colors off
+        let cases = [
+            (None, None, true, false),
+            (None, None, false, true),
+            (Some("1"), None, true, true),
+            (Some(""), None, true, false),
+            (Some("1"), Some("1"), false, false),
+            (None, Some(""), false, false),
+            (None, Some("0"), true, true),
+            (None, Some("false"), true, true),
+        ];
+        for (no_color, force_color, terminal, off) in cases {
+            assert_eq!(
+                env_disables_colors(no_color, force_color, terminal),
+                off,
+                "NO_COLOR={no_color:?} FORCE_COLOR={force_color:?} terminal={terminal}"
+            );
         }
     }
 }

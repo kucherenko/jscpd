@@ -162,6 +162,90 @@ test("a platform package without its binary: ENOENT in result.error, the command
   }
 });
 
+// A glibc Linux x64 host, for the libc fallback tests below.
+const GLIBC_LINUX =
+  "data:text/javascript," +
+  encodeURIComponent(
+    'Object.defineProperty(process,"platform",{value:"linux"});' +
+      'Object.defineProperty(process,"arch",{value:"x64"});' +
+      'process.report.getReport=()=>({header:{glibcVersionRuntime:"2.35"}});'
+  );
+
+// Stand-in platform packages in the last folder index.js looks in, each with
+// `bin/jscpd` holding `script`. Removed after the test.
+function fakePlatformPackages(t, packages) {
+  const nodeModules = path.join(packageDir, "node_modules");
+  const hadNodeModules = fs.existsSync(nodeModules);
+  t.after(() => {
+    for (const name of Object.keys(packages)) {
+      fs.rmSync(path.join(nodeModules, name), { recursive: true, force: true });
+    }
+    if (!hadNodeModules) fs.rmSync(nodeModules, { recursive: true, force: true });
+  });
+  const binaries = {};
+  for (const [name, script] of Object.entries(packages)) {
+    const bin = path.join(nodeModules, name, "bin");
+    fs.mkdirSync(bin, { recursive: true });
+    fs.writeFileSync(
+      path.join(nodeModules, name, "package.json"),
+      JSON.stringify({ name, version: "0.0.0" })
+    );
+    binaries[name] = path.join(bin, "jscpd");
+    fs.writeFileSync(binaries[name], script, { mode: 0o755 });
+  }
+  return binaries;
+}
+
+test("a glibc Linux host with only the musl package runs the musl build", (t) => {
+  if (process.platform === "win32") {
+    t.skip("the stand-in binary is a shell script");
+    return;
+  }
+  fakePlatformPackages(t, { "jscpd-linux-x64-musl": "#!/bin/sh\necho static musl build\n" });
+  const keys = node([
+    "--import",
+    GLIBC_LINUX,
+    "-e",
+    `console.log(require(${JSON.stringify(path.join(packageDir, "platform-map"))}).getPlatformKeys().join(" "))`,
+  ]);
+  assert.equal(keys.stdout, "linux-x64-gnu linux-x64-musl\n", keys.stderr);
+
+  const command = node(["--import", GLIBC_LINUX, launcher, "--version"]);
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(command.stdout, "static musl build\n");
+});
+
+test("a glibc build whose loader is missing, next to the musl build: the musl build runs", (t) => {
+  if (process.platform === "win32") {
+    t.skip("the stand-in binary is a shell script");
+    return;
+  }
+  fakePlatformPackages(t, {
+    "jscpd-linux-x64-gnu": "#!/nonexistent/ld-linux-x86-64.so.2\n",
+    "jscpd-linux-x64-musl": "#!/bin/sh\necho static musl build\n",
+  });
+  const command = node(["--import", GLIBC_LINUX, launcher, "--version"]);
+  assert.equal(command.status, 0, command.stderr);
+  assert.equal(command.stdout, "static musl build\n");
+});
+
+test("a glibc build whose loader is missing, as on NixOS: the command says to install the musl build", (t) => {
+  if (process.platform === "win32") {
+    t.skip("the stand-in binary is a shell script");
+    return;
+  }
+  const binaries = fakePlatformPackages(t, {
+    "jscpd-linux-x64-gnu": "#!/nonexistent/ld-linux-x86-64.so.2\n",
+  });
+  const command = node(["--import", GLIBC_LINUX, launcher, "--version"]);
+  assert.equal(command.status, 1);
+  assert.equal(
+    command.stderr,
+    `jscpd: cannot start ${binaries["jscpd-linux-x64-gnu"]}: this system has no glibc loader for it.\n` +
+      "jscpd: install the static musl build instead: npm install jscpd --libc=musl\n"
+  );
+});
+
 test("getJscpdReport returns the report the json reporter writes", (t) => {
   const dir = projectWithClone(t);
   const args = [dir, ...CLONE_ARGS];

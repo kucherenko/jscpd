@@ -1,6 +1,6 @@
 [package]
 name = "cpd-finder"
-version = "0.1.22"
+version = "0.1.23"
 edition.workspace = true
 publish = false
 rust-version.workspace = true
@@ -13,9 +13,9 @@ keywords = ["duplicate-code", "clone-detection", "copy-paste", "cpd", "static-an
 categories = ["development-tools"]
 
 [dependencies]
-cpd-core = { version = "0.1.23", path = "../cpd-core" }
-cpd-tokenizer = { version = "0.1.22", path = "../cpd-tokenizer" }
-cpd-similarity = { version = "0.1.1", path = "../cpd-similarity" }
+cpd-core = { version = "0.1.24", path = "../cpd-core" }
+cpd-tokenizer = { version = "0.1.23", path = "../cpd-tokenizer" }
+cpd-similarity = { version = "0.1.2", path = "../cpd-similarity" }
 ignore = "0.4"
 globset = "0.4"
 rayon = "1"

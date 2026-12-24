@@ -187,15 +187,27 @@ impl Cli {
 
         let matches = Cli::command()
             .name(invoked_name())
-            .get_matches_from(join_similarity_ratio(std::env::args_os()));
+            .get_matches_from(join_optional_numbers(std::env::args_os()));
         Cli::from_arg_matches(&matches).unwrap_or_else(|err| err.exit())
     }
 }
 
-/// `--similarity 0.7` as `--similarity=0.7`. The ratio is optional, so a
-/// value after a space is taken only when it is a number: `jscpd
-/// --similarity src/` keeps `src/` a path.
-pub fn join_similarity_ratio<I, T>(args: I) -> Vec<std::ffi::OsString>
+/// Whether `value` is a number given to `flag`, one of the flags whose
+/// value is optional and a number, so clap takes it only as `--flag=value`.
+fn is_optional_number(flag: &std::ffi::OsStr, value: &str) -> bool {
+    match flag.to_str() {
+        Some("--similarity") => value.parse::<f64>().is_ok(),
+        Some("--exit-code") => value.parse::<i32>().is_ok(),
+        Some("--fail-on-new-clones") => value.parse::<u64>().is_ok(),
+        _ => false,
+    }
+}
+
+/// `--similarity 0.7` as `--similarity=0.7`, and the same for `--exit-code`
+/// and `--fail-on-new-clones`. Their value is optional, so a value after a
+/// space is taken only when it is a number: `jscpd --similarity src/` and
+/// `jscpd --fail-on-new-clones .` keep the path a path.
+pub fn join_optional_numbers<I, T>(args: I) -> Vec<std::ffi::OsString>
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString>,
@@ -208,13 +220,15 @@ where
             out.extend(args);
             break;
         }
-        let ratio = (arg == "--similarity")
-            .then(|| args.next_if(|next| next.to_str().is_some_and(|s| s.parse::<f64>().is_ok())))
-            .flatten();
-        match ratio {
-            Some(ratio) => {
-                let mut joined = std::ffi::OsString::from("--similarity=");
-                joined.push(ratio);
+        let number = args.next_if(|next| {
+            next.to_str()
+                .is_some_and(|value| is_optional_number(&arg, value))
+        });
+        match number {
+            Some(number) => {
+                let mut joined = arg;
+                joined.push("=");
+                joined.push(number);
                 out.push(joined);
             }
             None => out.push(arg),
@@ -242,7 +256,7 @@ pub struct Cli {
     #[arg(long, short = 'l')]
     pub min_lines: Option<usize>,
 
-    /// Maximum number of lines per block to consider
+    /// Skip files with more than MAX_LINES lines
     #[arg(long, short = 'x')]
     pub max_lines: Option<usize>,
 
@@ -380,8 +394,16 @@ pub struct Cli {
     #[arg(long, short = 'c')]
     pub config: Option<PathBuf>,
 
-    /// Exit with code if duplicates found (default code: 1)
-    #[arg(long, num_args(0..=1), default_missing_value = "1")]
+    /// Exit with code if duplicates found (default code: 1). A number after
+    /// the flag is the code, so write the paths before it or the code as
+    /// --exit-code=N
+    #[arg(
+        long,
+        value_name = "CODE",
+        num_args(0..=1),
+        default_missing_value = "1",
+        require_equals = true
+    )]
     pub exit_code: Option<i32>,
 
     /// Maximum duplication percentage before exit 1
@@ -404,8 +426,15 @@ pub struct Cli {
     pub update_baseline: bool,
 
     /// Exit 1 when more than N new clones are found (default N: 0; requires
-    /// --baseline, --baseline-from-ref or --changed)
-    #[arg(long, value_name = "N", num_args(0..=1), default_missing_value = "0")]
+    /// --baseline, --baseline-from-ref or --changed). A number after the flag
+    /// is N, so write the paths before it or N as --fail-on-new-clones=N
+    #[arg(
+        long,
+        value_name = "N",
+        num_args(0..=1),
+        default_missing_value = "0",
+        require_equals = true
+    )]
     pub fail_on_new_clones: Option<u64>,
 
     /// Exit 1 when the scan analyzes no files: the paths exist but nothing
@@ -413,6 +442,12 @@ pub struct Cli {
     /// was below --min-tokens
     #[arg(long)]
     pub fail_on_empty: bool,
+
+    /// List only the new clones in the reports of a run with --baseline,
+    /// --baseline-from-ref or --changed; the totals, --threshold and the
+    /// exit code still count every clone
+    #[arg(long)]
+    pub new_only: bool,
 
     /// Compare against an ephemeral baseline built from a git ref's tree
     /// (e.g. origin/main): the base ref is scanned with the same
@@ -450,7 +485,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -461,6 +496,10 @@ pub struct Cli {
     /// Use absolute paths in reports
     #[arg(long, short = 'a')]
     pub absolute: bool,
+
+    /// Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning finds the files. Outside a repository the paths start at the working directory
+    #[arg(long)]
+    pub git_root: bool,
 
     /// Ignore case of symbols in code (experimental)
     #[arg(long)]
@@ -735,6 +774,8 @@ pub struct ConfigFile {
     pub fail_on_new_clones: Option<u64>,
     #[serde(alias = "fail-on-empty")]
     pub fail_on_empty: Option<bool>,
+    #[serde(alias = "new-only")]
+    pub new_only: Option<bool>,
     #[serde(alias = "baseline-from-ref")]
     pub baseline_from_ref: Option<String>,
     pub blame: Option<bool>,
@@ -747,6 +788,7 @@ pub struct ConfigFile {
     #[serde(alias = "no-colors")]
     pub no_colors: Option<bool>,
     pub absolute: Option<bool>,
+    pub git_root: Option<bool>,
     #[serde(alias = "ignore-case")]
     pub ignore_case: Option<bool>,
     #[serde(alias = "ignore-identifiers")]
@@ -925,6 +967,18 @@ pub(crate) enum ConfigSource {
     AutoPackageJson(PathBuf),
 }
 
+impl ConfigSource {
+    /// The file the config was read from.
+    pub fn path(&self) -> &Path {
+        match self {
+            ConfigSource::Explicit(path)
+            | ConfigSource::AutoJscpdJson(path)
+            | ConfigSource::AutoDotConfig(path)
+            | ConfigSource::AutoPackageJson(path) => path,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum ConfigDiagnostic {
     IoError {
@@ -956,6 +1010,17 @@ pub(crate) enum ConfigDiagnostic {
 }
 
 impl ConfigDiagnostic {
+    /// The config file the diagnostic is about.
+    pub fn source(&self) -> &Path {
+        match self {
+            ConfigDiagnostic::IoError { source, .. }
+            | ConfigDiagnostic::ParseError { source, .. }
+            | ConfigDiagnostic::UnknownField { source, .. }
+            | ConfigDiagnostic::InvalidValue { source, .. }
+            | ConfigDiagnostic::SecretInConfig { source, .. } => source,
+        }
+    }
+
     pub fn is_fatal(&self) -> bool {
         matches!(
             self,
@@ -1059,6 +1124,27 @@ pub(crate) struct ConfigResult {
     pub diagnostics: Vec<ConfigDiagnostic>,
 }
 
+impl ConfigResult {
+    /// Whether a CLI run stops on this config. It stops when the config in
+    /// use could not be read, and when config files were found but none of
+    /// them could be read: going on with defaults would drop their threshold
+    /// and ignores, and a CI gate would pass without them. A broken file
+    /// found before a good one is only a warning, the run uses the good one.
+    /// A `package.json` that does not parse is a warning too: it may hold no
+    /// `jscpd` section at all. A credential stops any run.
+    pub fn stops_cli_run(&self) -> bool {
+        let in_use = self.source.as_ref().map(ConfigSource::path);
+        self.diagnostics.iter().any(|d| {
+            d.stops_any_run()
+                || d.is_fatal()
+                    && match in_use {
+                        Some(path) => d.source() == path,
+                        None => d.source().file_name() != Some("package.json".as_ref()),
+                    }
+        })
+    }
+}
+
 pub(crate) fn print_diagnostics(diagnostics: &[ConfigDiagnostic]) {
     for d in diagnostics {
         eprintln!("{}", d);
@@ -1121,6 +1207,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "baseline",
     "failOnNewClones",
     "failOnEmpty",
+    "newOnly",
     "baselineFromRef",
     "blame",
     "noGitignore",
@@ -1130,6 +1217,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "maxSize",
     "noColors",
     "absolute",
+    "gitRoot",
     "ignoreCase",
     "ignoreIdentifiers",
     "ignoreLiterals",
@@ -1166,6 +1254,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
+    "new-only",
     "baseline-from-ref",
     "history",
     "historySince",
@@ -1519,9 +1608,10 @@ fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
 /// a config beside the scanned path (e.g. `fixtures/.jscpd.json` with
 /// `"silent": true`) must not change what `jscpd fixtures` prints.
 /// Reports diagnostics for any errors encountered (IO, parse, unknown fields, invalid values).
-/// For explicit --config paths, all diagnostics are fatal (caller should exit with code 1).
-/// For auto-discovered configs, diagnostics are warnings and the cascade falls through
-/// to the next source on IO/parse errors.
+/// A discovered config file that cannot be read or parsed is skipped for the
+/// next one, and its diagnostic stays in the result: it is a warning when a
+/// later file is used, and stops the run when none is (see
+/// [`ConfigResult::stops_cli_run`]). A broken --config file always stops it.
 /// Paths in the config file are resolved relative to the config file's directory,
 /// matching jscpd v4 behavior.
 pub fn load_config(path: Option<&Path>) -> ConfigResult {
@@ -1536,7 +1626,9 @@ pub fn load_config(path: Option<&Path>) -> ConfigResult {
         try_load_dot_config,
         try_load_package_json,
     ] {
-        if let Some(result) = attempt(Path::new(""), &mut auto_diagnostics) {
+        if let Some(mut result) = attempt(Path::new(""), &mut auto_diagnostics) {
+            auto_diagnostics.append(&mut result.diagnostics);
+            result.diagnostics = auto_diagnostics;
             return result;
         }
     }
@@ -1619,8 +1711,7 @@ fn try_load_jscpd_json(
     auto_diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<ConfigResult> {
     let path = directory.join(".jscpd.json");
-    let content = std::fs::read_to_string(&path).ok()?;
-    let value = parse_json_config(&content, &path, auto_diagnostics)?;
+    let value = read_json_config(&path, auto_diagnostics)?;
     Some(build_config_result(
         value,
         ConfigSource::AutoJscpdJson(path.clone()),
@@ -1637,8 +1728,7 @@ fn try_load_dot_config(
 ) -> Option<ConfigResult> {
     for candidate in [".config/jscpd.json", ".config/.jscpd.json"] {
         let path = directory.join(candidate);
-        if let Ok(content) = std::fs::read_to_string(&path) {
-            let value = parse_json_config(&content, &path, auto_diagnostics)?;
+        if let Some(value) = read_json_config(&path, auto_diagnostics) {
             return Some(build_config_result(
                 value,
                 ConfigSource::AutoDotConfig(path.clone()),
@@ -1654,8 +1744,7 @@ fn try_load_package_json(
     auto_diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<ConfigResult> {
     let path = directory.join("package.json");
-    let content = std::fs::read_to_string(&path).ok()?;
-    let pkg = parse_json_config(&content, &path, auto_diagnostics)?;
+    let pkg = read_json_config(&path, auto_diagnostics)?;
     let jscpd_cfg = pkg.get("jscpd")?;
     Some(build_config_result(
         jscpd_cfg.clone(),
@@ -1664,12 +1753,33 @@ fn try_load_package_json(
     ))
 }
 
-fn parse_json_config(
-    content: &str,
+/// The JSON of a config file jscpd looks for. A file that is not there is
+/// `None` with no diagnostic; one that is there but cannot be read (a
+/// folder, a file that is not UTF-8) or parsed is `None` with one.
+fn read_json_config(
     path: &Path,
     diagnostics: &mut Vec<ConfigDiagnostic>,
 ) -> Option<serde_json::Value> {
-    match serde_json::from_str(content) {
+    let content = match std::fs::read_to_string(path) {
+        Ok(content) => content,
+        // `.config` may be a file, then `.config/jscpd.json` is not there either.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            return None;
+        }
+        Err(e) => {
+            diagnostics.push(ConfigDiagnostic::IoError {
+                source: path.to_path_buf(),
+                error: e.to_string(),
+            });
+            return None;
+        }
+    };
+    match serde_json::from_str(&content) {
         Ok(v) => Some(v),
         Err(e) => {
             diagnostics.push(ConfigDiagnostic::ParseError {
@@ -2057,9 +2167,28 @@ mod tests {
     }
 
     #[test]
+    fn optional_number_flags_leave_a_following_path_a_path() {
+        let parse = |args: &[&str]| Cli::parse_from(join_optional_numbers(args.iter().copied()));
+
+        let cli = parse(&["cpd", "--baseline", "b.json", "--fail-on-new-clones", "."]);
+        assert_eq!(cli.fail_on_new_clones, Some(0));
+        assert_eq!(cli.paths, vec![PathBuf::from(".")]);
+        let cli = parse(&["cpd", "--exit-code", "src"]);
+        assert_eq!(cli.exit_code, Some(1));
+        assert_eq!(cli.paths, vec![PathBuf::from("src")]);
+
+        let cli = parse(&["cpd", "--fail-on-new-clones", "3", "--exit-code", "7", "."]);
+        assert_eq!(cli.fail_on_new_clones, Some(3));
+        assert_eq!(cli.exit_code, Some(7));
+        assert_eq!(cli.paths, vec![PathBuf::from(".")]);
+        let cli = parse(&["cpd", ".", "--fail-on-new-clones=2", "--exit-code=4"]);
+        assert_eq!((cli.fail_on_new_clones, cli.exit_code), (Some(2), Some(4)));
+    }
+
+    #[test]
     fn similarity_flag_and_config() {
         let options = |args: &[&str], config: &str| {
-            let cli = Cli::parse_from(join_similarity_ratio(args.iter().copied()));
+            let cli = Cli::parse_from(join_optional_numbers(args.iter().copied()));
             let config: ConfigFile = serde_json::from_str(config).unwrap();
             let opts = crate::options::Options::from_cli_and_config(&cli, &config);
             (opts.similarity, opts.min_nodes)
@@ -2170,7 +2299,7 @@ mod tests {
     #[test]
     fn semantic_flags_and_config_section() {
         let options = |args: &[&str], config: &str| {
-            let cli = Cli::parse_from(join_similarity_ratio(args.iter().copied()));
+            let cli = Cli::parse_from(join_optional_numbers(args.iter().copied()));
             let file: ConfigFile = serde_json::from_str(config).unwrap();
             crate::options::Options::from_cli_and_config(&cli, &file).semantic
         };
@@ -2571,6 +2700,15 @@ mod tests {
         absolute_from_config,
         absolute,
         "absolute"
+    );
+
+    bool_flag_tests!(
+        git_root_defaults_to_false,
+        git_root_flag_long,
+        git_root_propagates_to_options,
+        git_root_from_config,
+        git_root,
+        "git-root"
     );
 
     bool_flag_tests!(
@@ -4103,5 +4241,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
+    #[test]
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }

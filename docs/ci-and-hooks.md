@@ -2,6 +2,8 @@
 
 jscpd can enforce duplication thresholds in CI pipelines and as a local pre-commit hook — catching copy/pasted code before it reaches the main branch.
 
+In a monorepo, see [Monorepos and Turborepo](monorepos.md) for root and per-package runs and the Turborepo task settings.
+
 ## GitHub Action
 
 The [jscpd-copy-paste-detector](https://github.com/marketplace/actions/jscpd-copy-paste-detector) GitHub Action runs jscpd in your CI workflow. It installs the Rust engine, runs detection, uploads SARIF to GitHub Code Scanning, and optionally uploads the report as an artifact.
@@ -23,7 +25,7 @@ jobs:
 
 This scans the entire repository with default settings and uploads SARIF results to GitHub Code Scanning.
 
-`@v5` is a moving tag that follows the latest 5.x release of the action. Pin to an exact release tag (e.g. `kucherenko/jscpd@v5.4.3`) or its commit SHA if you need reproducible runs, and see [Pin a specific version](#pin-a-specific-version) for the jscpd release it installs.
+`@v5` is a moving tag that follows the latest 5.x release of the action. Pin to an exact release tag (e.g. `kucherenko/jscpd@v5.4.4`) or its commit SHA if you need reproducible runs, and see [Pin a specific version](#pin-a-specific-version) for the jscpd release it installs.
 
 ### Fail on Threshold
 
@@ -45,7 +47,7 @@ The workflow fails if more than 5% of the code is duplicated.
 | `config` | Path to `.jscpd.json` config file | — |
 | `min-tokens` | Minimum tokens for a clone | `50` |
 | `min-lines` | Minimum lines for a clone | `5` |
-| `max-lines` | Maximum lines per block | — |
+| `max-lines` | Skip files with more than N lines | — |
 | `mode` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `format` | Comma-separated formats to check | — |
 | `ignore` | Comma-separated glob patterns to ignore | — |
@@ -56,12 +58,12 @@ The workflow fails if more than 5% of the code is duplicated.
 | `threshold` | Max duplication % before exit 1 | — |
 | `baseline` | Path to a clone baseline file; clones absent from it are reported as new | — |
 | `update-baseline` | Rewrite the baseline file from the current run (requires `baseline`) | `false` |
-| `fail-on-new-clones` | Exit 1 on new clones (`true`, or an integer N to allow up to N) | — |
+| `fail-on-new-clones` | Exit 1 on new clones (`true`, or an integer N to allow up to N; `false` leaves it off) | — |
 | `fail-on-empty` | Exit 1 when the scan analyzes no files (paths exist but nothing matched the filters) | `false` |
 | `history` | Duplication and health trend over git history: `true` for the last 30 commits of the branch, or for the `history` range of the config file when it has one; a range of commits to scan (e.g. `v5.0.0..HEAD`); `false` leaves it off. Prints charts and a table in the log (needs the commits fetched: `fetch-depth: 0`, or `30` for `true`) | — |
 | `baseline-from-ref` | Compare against an ephemeral baseline built from a git ref (needs `fetch-depth: 0`) | — |
 | `blame` | Enrich clones with git blame data | `false` |
-| `exit-code` | Exit with code when duplicates found (`true` or integer) | — |
+| `exit-code` | Exit with code when duplicates found (`true` or integer; `false` leaves it off) | — |
 | `pattern` | Glob pattern for file search | — |
 | `max-size` | Skip files larger than SIZE | — |
 | `skip-local` | Skip clones in same directory | `false` |
@@ -139,7 +141,7 @@ Set `version` to install another release, or `latest` for the newest one:
 ```yaml
 - uses: kucherenko/jscpd@v5
   with:
-    version: "5.4.3"
+    version: "5.4.4"
 ```
 
 #### Skip install (binary already in image)
@@ -254,7 +256,7 @@ docker run --rm -v "$PWD:/src" ghcr.io/kucherenko/jscpd:5 --threshold 5 --report
 docker run --rm -v "$PWD:/src" ghcr.io/kucherenko/jscpd --reporters json,html --output report .
 ```
 
-The working directory inside the container is `/src`. Tags: `latest`, `5`, `5.4`, `5.4.3` (major, minor, and exact version). The image contains only the static binary — `--blame` and `--baseline-from-ref` need `git`, which is not included. On Linux hosts, add `--user "$(id -u):$(id -g)"` so report files are owned by you rather than root.
+The working directory inside the container is `/src`. Tags: `latest`, `5`, `5.4`, `5.4.4` (major, minor, and exact version). The image contains only the static binary — `--blame` and `--baseline-from-ref` need `git`, which is not included. On Linux hosts, add `--user "$(id -u):$(id -g)"` so report files are owned by you rather than root.
 
 GitLab CI example, using the Code Quality and metrics reporters:
 
@@ -320,7 +322,7 @@ repos:
         name: jscpd - copy/paste detector
         entry: jscpd
         language: python
-        additional_dependencies: ['jscpd==5.4.3']
+        additional_dependencies: ['jscpd==5.4.4']
         args: [--threshold, "5", --reporters, console,silent]
         pass_filenames: false
         always_run: true

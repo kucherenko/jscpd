@@ -410,7 +410,7 @@ fn a_pair_of_methods_is_named_as_functions() {
         &[
             ("orders.py", ORDERS_PY),
             ("invoices.py", &invoices),
-            (".jscpd.json", SMALL),
+            (".jscpd.json", r#"{"minTokens": 20, "minLines": 4}"#),
         ],
     );
     let mut lsp = Lsp::start(&dir, &[]);

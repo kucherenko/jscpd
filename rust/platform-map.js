@@ -80,20 +80,21 @@ function detectLinuxLibc() {
   return "musl";
 }
 
-function getPlatformKey() {
+/**
+ * The platform keys for this host, the best first. On Linux the other libc's
+ * build comes second: the musl one is static and runs on any Linux, so a
+ * glibc host that has only it (`npm install jscpd --libc=musl`, e.g. NixOS,
+ * whose glibc build can't start) still runs (#1362).
+ */
+function getPlatformKeys() {
   const libc = detectLinuxLibc();
+  return Object.keys(PLATFORM_MAP)
+    .filter((key) => PLATFORM_MAP[key].os === platform && PLATFORM_MAP[key].cpu === arch)
+    .sort((a, b) => (PLATFORM_MAP[b].libc === libc) - (PLATFORM_MAP[a].libc === libc));
+}
 
-  for (const [key, target] of Object.entries(PLATFORM_MAP)) {
-    if (target.os !== platform || target.cpu !== arch) {
-      continue;
-    }
-    if (target.os === "linux" && target.libc !== libc) {
-      continue;
-    }
-    return key;
-  }
-
-  return undefined;
+function getPlatformKey() {
+  return getPlatformKeys()[0];
 }
 
 /**
@@ -113,6 +114,7 @@ function supportedPlatforms() {
 module.exports = {
   PLATFORM_MAP,
   getPlatformKey,
+  getPlatformKeys,
   detectLinuxLibc,
   describeHost,
   supportedPlatforms,

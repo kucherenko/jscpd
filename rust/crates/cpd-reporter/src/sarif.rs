@@ -7,7 +7,11 @@ use crate::rules::{self, rule_id};
 use crate::shared::{Style, clean_source_id, clone_pair_hash, print_saved_report};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, path::Path};
+use std::{
+    collections::HashMap,
+    fs,
+    path::{Path, PathBuf},
+};
 
 /// The description of each rule: `(id, short, full)`, in the order the
 /// driver declares them.
@@ -59,6 +63,11 @@ pub struct SarifReporter {
     threshold: Option<f64>,
     /// `--report-name` with this report's extension.
     file_name: String,
+    /// The folder URIs start from when a scan path lies inside it, from
+    /// [`ReporterOptions::sarif_root`]. GitHub code scanning reads a relative
+    /// URI from the repository root, so `jscpd ./src` must write `src/a.ts`,
+    /// not `a.ts`.
+    base: Option<PathBuf>,
 }
 
 impl SarifReporter {
@@ -70,6 +79,32 @@ impl SarifReporter {
             error_tokens: opts.sarif_error_tokens,
             threshold: opts.threshold,
             file_name: opts.report_file("sarif"),
+            base: opts.sarif_root.clone(),
+        }
+    }
+
+    /// The root a fragment's URI starts from and the URI itself: the scan
+    /// path's folder under `base` followed by the file's path, when the scan
+    /// path lies inside `base`; the scan path and the file's path otherwise.
+    fn artifact_uri(&self, frag: &cpd_core::models::Fragment) -> (Option<String>, String) {
+        let uri = clean_source_id(&frag.source_id).to_string();
+        let Some(root) = &frag.source_root else {
+            return (None, uri);
+        };
+        let inside = self
+            .base
+            .as_ref()
+            .and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
+        match inside {
+            Some((base, folder)) => {
+                let mut parts: Vec<String> = folder
+                    .components()
+                    .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                    .collect();
+                parts.push(uri);
+                (Some(base.to_string_lossy().into_owned()), parts.join("/"))
+            }
+            None => (Some(root.clone()), uri),
         }
     }
 
@@ -89,6 +124,33 @@ impl SarifReporter {
     }
 }
 
+/// A scan root as the `file:` URI of a folder, with the trailing slash
+/// SARIF wants in `originalUriBaseIds`: `/repo` is `file:///repo/`, and on
+/// Windows `C:\repo` and its canonical form `\\?\C:\repo` are
+/// `file:///C:/repo/`, a share `\\server\x` or `\\?\UNC\server\x` is
+/// `file://server/x/`.
+fn folder_file_uri(root: &str) -> String {
+    let path = root.replace('\\', "/");
+    let path = if let Some(share) = path.strip_prefix("//?/UNC/") {
+        format!("//{share}")
+    } else if let Some(local) = path.strip_prefix("//?/") {
+        local.to_string()
+    } else {
+        path
+    };
+    let mut uri = if let Some(share) = path.strip_prefix("//") {
+        format!("file://{share}")
+    } else if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    };
+    if !uri.ends_with('/') {
+        uri.push('/');
+    }
+    uri
+}
+
 fn make_region(frag: &cpd_core::models::Fragment) -> Value {
     json!({
         "startLine": frag.start.line,
@@ -98,11 +160,14 @@ fn make_region(frag: &cpd_core::models::Fragment) -> Value {
     })
 }
 
-// Use the full scan-root-relative path, not just the file name: basenames
-// like mod.rs or index.ts are ambiguous, and this matches the adjacent
-// artifactLocation.uri.
-fn make_file_and_line_string(frag: &cpd_core::models::Fragment) -> String {
-    format!("{}:{}", clean_source_id(&frag.source_id), frag.start.line)
+// Use the full path of the adjacent artifactLocation.uri, not just the file
+// name: basenames like mod.rs or index.ts are ambiguous.
+fn make_file_and_line_string(loc: &Value, frag: &cpd_core::models::Fragment) -> String {
+    format!(
+        "{}:{}",
+        loc["uri"].as_str().unwrap_or_default(),
+        frag.start.line
+    )
 }
 
 impl Reporter for SarifReporter {
@@ -123,18 +188,31 @@ impl Reporter for SarifReporter {
             .threshold
             .is_some_and(|t| ctx.stats.total.percentage > t);
 
-        // Artifact identity: (source_root, cleaned source_id) so that the same
-        // relative path under two scan roots gets distinct artifact entries.
+        // Artifact identity: (URI root, URI) so that the same relative path
+        // under two scan roots outside `base` gets distinct artifact entries.
         let mut seen_artifacts: Vec<(Option<String>, String)> = Vec::new();
         let mut root_to_base_id: std::collections::HashMap<String, String> =
             std::collections::HashMap::new();
+        // `%SRCROOT%` is the folder URIs start from; scan paths outside it
+        // get `%SRCROOT1%`, `%SRCROOT2%`, ... When no URI starts there, the
+        // first scan path seen gets `%SRCROOT%`.
+        let base_root = self
+            .base
+            .as_ref()
+            .map(|b| b.to_string_lossy().into_owned())
+            .filter(|base| {
+                clones
+                    .iter()
+                    .flat_map(|c| [&c.fragment_a, &c.fragment_b])
+                    .any(|f| self.artifact_uri(f).0.as_ref() == Some(base))
+            });
 
         let make_artifact_loc = |frag: &cpd_core::models::Fragment,
                                  seen: &mut Vec<(Option<String>, String)>,
                                  roots: &mut std::collections::HashMap<String, String>|
          -> Value {
-            let uri = clean_source_id(&frag.source_id).to_string();
-            let key = (frag.source_root.clone(), uri.clone());
+            let (root, uri) = self.artifact_uri(frag);
+            let key = (root.clone(), uri.clone());
             let idx = match seen.iter().position(|k| *k == key) {
                 Some(i) => i,
                 None => {
@@ -143,16 +221,17 @@ impl Reporter for SarifReporter {
                 }
             };
             let mut loc = json!({ "uri": uri, "index": idx });
-            if let Some(ref root) = frag.source_root {
-                let next_id = roots.len();
+            if let Some(root) = root {
+                let is_base = match &base_root {
+                    Some(base) => *base == root,
+                    None => roots.is_empty(),
+                };
+                let others = roots.values().filter(|id| *id != "%SRCROOT%").count();
                 let base_id = roots
-                    .entry(root.clone())
-                    .or_insert_with(|| {
-                        if next_id == 0 {
-                            "%SRCROOT%".to_string()
-                        } else {
-                            format!("%SRCROOT{}%", next_id)
-                        }
+                    .entry(root)
+                    .or_insert_with(|| match is_base {
+                        true => "%SRCROOT%".to_string(),
+                        false => format!("%SRCROOT{}%", others + 1),
                     })
                     .clone();
                 loc["uriBaseId"] = json!(base_id);
@@ -199,7 +278,7 @@ impl Reporter for SarifReporter {
                 "message": { "text": format!(
                     "Duplicated code block ({} tokens), duplicated at [{}](0)",
                     clone.token_count,
-                    make_file_and_line_string(&clone.fragment_b)
+                    make_file_and_line_string(&loc_b, &clone.fragment_b)
                 ) },
                 "locations": [{
                     "physicalLocation": {
@@ -209,7 +288,7 @@ impl Reporter for SarifReporter {
                 }],
                 "relatedLocations": [{
                     "id": 0,
-                    "message": { "text": format!("Duplicated at {}", make_file_and_line_string(&clone.fragment_b)) },
+                    "message": { "text": format!("Duplicated at {}", make_file_and_line_string(&loc_b, &clone.fragment_b)) },
                     "physicalLocation": {
                         "artifactLocation": loc_b,
                         "region": make_region(&clone.fragment_b),
@@ -240,16 +319,7 @@ impl Reporter for SarifReporter {
 
         let mut original_uri_base_ids = json!({});
         for (root, base_id) in &root_to_base_id {
-            let uri = if root.starts_with('/') {
-                format!("file://{}/", root)
-            } else {
-                let mut s = root.clone();
-                if !s.ends_with('\\') && !s.ends_with('/') {
-                    s.push('\\');
-                }
-                s
-            };
-            original_uri_base_ids[base_id] = json!({ "uri": uri });
+            original_uri_base_ids[base_id] = json!({ "uri": folder_file_uri(root) });
         }
 
         // The duplicate-code rule is always declared; the others only when a
@@ -516,6 +586,89 @@ mod tests {
             primary.contains("duplicated at [src/bar.rs:10](0)"),
             "primary message must reference relatedLocations id 0 via an embedded link, got: {primary}"
         );
+    }
+
+    /// A report over `clone` with `base` as the folder URIs start from.
+    fn sarif_with_base(clone: CpdClone, base: &str) -> serde_json::Value {
+        let content = report_to_file(
+            "sarif-base",
+            "jscpd-report.sarif",
+            &[clone],
+            &stats_with_pct(0.0, 0),
+            |opts| opts.sarif_root = Some(PathBuf::from(base)),
+            SarifReporter::new,
+        );
+        serde_json::from_str(&content).unwrap()
+    }
+
+    #[test]
+    fn the_folder_uris_start_from_is_srcroot_whatever_root_comes_first() {
+        let mut clone = make_clone();
+        clone.fragment_a.source_root = Some("/elsewhere".to_string());
+        clone.fragment_b.source_root = Some("/repo/lib".to_string());
+        let parsed = sarif_with_base(clone, "/repo");
+        let bases = &parsed["runs"][0]["originalUriBaseIds"];
+        assert_eq!(bases["%SRCROOT%"]["uri"], "file:///repo/", "{bases}");
+        assert_eq!(bases["%SRCROOT1%"]["uri"], "file:///elsewhere/", "{bases}");
+    }
+
+    #[test]
+    fn scan_roots_become_folder_file_uris() {
+        for (root, uri) in [
+            ("/repo", "file:///repo/"),
+            ("/repo/", "file:///repo/"),
+            (r"C:\work\repo", "file:///C:/work/repo/"),
+            (r"\\?\C:\work\repo", "file:///C:/work/repo/"),
+            (r"\\server\share\repo", "file://server/share/repo/"),
+            (r"\\?\UNC\server\share\repo", "file://server/share/repo/"),
+        ] {
+            assert_eq!(folder_file_uri(root), uri, "{root}");
+        }
+    }
+
+    #[test]
+    fn sarif_uri_starts_at_the_working_directory_when_the_scan_path_is_inside_it() {
+        // #1353: `jscpd ./src` from the repository root wrote `foo.rs`, and
+        // GitHub code scanning looked for it at the root of the repository.
+        let mut clone = make_clone();
+        clone.fragment_a.source_root = Some("/repo/src".to_string());
+        clone.fragment_b.source_root = Some("/repo/src".to_string());
+        let parsed = sarif_with_base(clone, "/repo");
+        let run = &parsed["runs"][0];
+        let primary = &run["results"][0]["locations"][0]["physicalLocation"]["artifactLocation"];
+        assert_eq!(primary["uri"], "src/src/foo.rs");
+        assert_eq!(primary["uriBaseId"], "%SRCROOT%");
+        assert_eq!(run["artifacts"][0]["location"]["uri"], "src/src/foo.rs");
+        assert_eq!(
+            run["originalUriBaseIds"]["%SRCROOT%"]["uri"],
+            "file:///repo/"
+        );
+        assert_eq!(
+            run["results"][0]["relatedLocations"][0]["message"]["text"],
+            "Duplicated at src/src/bar.rs:10"
+        );
+    }
+
+    #[test]
+    fn sarif_uri_starts_at_the_scan_path_outside_the_working_directory() {
+        let mut clone = make_clone();
+        clone.fragment_a.source_root = Some("/elsewhere".to_string());
+        clone.fragment_b.source_root = Some("/repo/lib".to_string());
+        let parsed = sarif_with_base(clone, "/repo");
+        let run = &parsed["runs"][0];
+        let result = &run["results"][0];
+        let a = &result["locations"][0]["physicalLocation"]["artifactLocation"];
+        let b = &result["relatedLocations"][0]["physicalLocation"]["artifactLocation"];
+        assert_eq!(a["uri"], "src/foo.rs");
+        assert_eq!(b["uri"], "lib/src/bar.rs");
+        let base_a = a["uriBaseId"].as_str().unwrap();
+        let base_b = b["uriBaseId"].as_str().unwrap();
+        assert_ne!(base_a, base_b);
+        assert_eq!(
+            run["originalUriBaseIds"][base_a]["uri"],
+            "file:///elsewhere/"
+        );
+        assert_eq!(run["originalUriBaseIds"][base_b]["uri"], "file:///repo/");
     }
 
     #[test]

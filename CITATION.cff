@@ -14,8 +14,8 @@ authors:
   - family-names: Kucherenko
     given-names: Andrey
     email: kucherenko.andrey@gmail.com
-version: 5.4.3
-date-released: 2026-11-08
+version: 5.4.4
+date-released: 2026-12-17
 license: MIT
 repository-code: "https://github.com/kucherenko/jscpd"
 url: "https://jscpd.dev"

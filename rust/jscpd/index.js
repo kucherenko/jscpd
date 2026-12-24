@@ -5,7 +5,7 @@ const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
 const {
-  getPlatformKey,
+  getPlatformKeys,
   PLATFORM_MAP,
   describeHost,
   supportedPlatforms,
@@ -59,8 +59,8 @@ function codedError(code, message, fields) {
  * `spawnSync`.
  */
 function runJscpd(args, options) {
-  const key = getPlatformKey();
-  if (!key) {
+  const keys = getPlatformKeys();
+  if (keys.length === 0) {
     throw codedError(
       NO_BINARY,
       `jscpd: no prebuilt binary for this platform: ${describeHost()}\n` +
@@ -70,16 +70,21 @@ function runJscpd(args, options) {
     );
   }
 
-  const entry = PLATFORM_MAP[key];
+  const entry = PLATFORM_MAP[keys[0]];
   const binaryName = process.platform === "win32" ? "jscpd.exe" : "jscpd";
 
-  let binaryPath;
-  try {
-    const pkgJson = require.resolve(`${entry.packageName}/package.json`, {
-      paths: [path.resolve(__dirname, ".."), __dirname],
-    });
-    binaryPath = path.join(path.dirname(pkgJson), "bin", binaryName);
-  } catch {
+  const binaries = [];
+  for (const key of keys) {
+    try {
+      const pkgJson = require.resolve(`${PLATFORM_MAP[key].packageName}/package.json`, {
+        paths: [path.resolve(__dirname, ".."), __dirname],
+      });
+      binaries.push(path.join(path.dirname(pkgJson), "bin", binaryName));
+    } catch {
+      // Not installed: try the next build for this host.
+    }
+  }
+  if (binaries.length === 0) {
     const localBuild = path.join(
       __dirname,
       "..",
@@ -95,10 +100,19 @@ function runJscpd(args, options) {
           "Alternatively, build from source: cargo build --release -p jscpd"
       );
     }
-    binaryPath = localBuild;
+    binaries.push(localBuild);
   }
 
-  return spawnSync(binaryPath, args, options);
+  let result;
+  for (const binaryPath of binaries) {
+    result = spawnSync(binaryPath, args, options);
+    // ENOENT for a file that is there means its loader is missing, as for
+    // the glibc build on NixOS. The next build may start.
+    if (!(result.error && result.error.code === "ENOENT" && fs.existsSync(binaryPath))) {
+      break;
+    }
+  }
+  return result;
 }
 
 function unsupportedArg(flag, message) {

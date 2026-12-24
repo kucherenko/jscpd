@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 "use strict";
 
+const fs = require("fs");
 const { runJscpd } = require("./index");
 
 let result;
@@ -18,7 +19,15 @@ try {
 
 if (result.error) {
   if (result.error.code === "ENOENT") {
-    console.error(`jscpd: binary not found: ${result.error.path}`);
+    if (process.platform === "linux" && fs.existsSync(result.error.path)) {
+      // The file is there, its loader is not: the glibc build on NixOS.
+      console.error(
+        `jscpd: cannot start ${result.error.path}: this system has no glibc loader for it.\n` +
+          "jscpd: install the static musl build instead: npm install jscpd --libc=musl"
+      );
+    } else {
+      console.error(`jscpd: binary not found: ${result.error.path}`);
+    }
     process.exit(1);
   }
   throw result.error;
