@@ -4,6 +4,26 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ---
 
+## Unreleased
+
+### Bug Fixes
+
+- **Markdown prose no longer matches merely because its words can be renamed.** Both `--ignore-identifiers` modes preserve words outside fenced code, while exact prose copies and renamed code in fenced blocks remain detectable. Reported by [@abrahamguo](https://github.com/abrahamguo). ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1404](https://github.com/kucherenko/jscpd/pull/1404), thanks [@himanshujain112](https://github.com/himanshujain112))
+
+- **GitLab could not find the files of a CodeClimate report over a subfolder.** `jscpd ./src -r codeclimate` wrote each file's path from the scanned folder (`a.ts`), and GitLab looks for it from the root of the repository. The paths now start where those of the SARIF report do: at the working directory when the scanned folder is inside it (`src/a.ts`), or at the repository root with `--git-root`. The fingerprints of the issues stay the same. ([#1406](https://github.com/kucherenko/jscpd/pull/1406), thanks [@arturict](https://github.com/arturict))
+
+- **`--dead-code` reports named files from the scanned folder, and mixed up files of several folders.** `jscpd --dead-code packages/a/src -r sarif,codeclimate` wrote `util.ts`, so GitHub and GitLab could not find the file. The paths now start at the working directory, or at the repository root with `--git-root`, as in the reports of a clone run. With several folders every report named each file from its own folder, so `packages/a/src/util.ts` and `packages/b/src/util.ts` were both `util.ts` with the same fingerprint. They are now named from the folder that holds all the scanned ones (`a/src/util.ts` and `b/src/util.ts`), so the fingerprints of such a run change once. Those of a run over one folder stay the same. The SARIF and CodeClimate reports of both kinds of runs now start the path of a file inside the working directory there also when another scanned folder is outside: `jscpd . ../b` in `packages/a` writes `src/util.ts`, not `a/src/util.ts`. ([#1410](https://github.com/kucherenko/jscpd/issues/1410), [#1411](https://github.com/kucherenko/jscpd/pull/1411))
+
+- **SARIF file paths were not percent-encoded.** A file name with a space, `#`, `?` or `%` went into `artifactLocation.uri` as it was, which is not a valid URI, and a reader takes what follows `#` for a fragment. URIs are now percent-encoded, in the `--dead-code` report too; messages still show the path as it is. ([#1405](https://github.com/kucherenko/jscpd/pull/1405), thanks [@Kernel-Hunter](https://github.com/Kernel-Hunter))
+
+### Other
+
+- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
+
+- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
+
 ## 5.4.4
 
 ### New Features
@@ -13,8 +33,6 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 - **`getJscpdReport()` returns the JSON report in Node.js.** With `runJscpd()` a caller still had to add `--reporters json --output <dir>`, find and parse `jscpd-report.json`, tell a failed gate from a failed run and remove the folder. `getJscpdReport(args, options)` in the `jscpd` npm package does all of it and returns the parsed report, also when a gate such as `--threshold` fails the run. Flags that write no JSON report, such as `--output` or `--dead-code`, throw an `Error` with `code === "JSCPD_UNSUPPORTED_ARG"` before anything runs, and a run that ends without a report throws `JSCPD_NO_REPORT` with its exit status and stderr. By [@abrahamguo](https://github.com/abrahamguo). ([#1288](https://github.com/kucherenko/jscpd/pull/1288), [#1292](https://github.com/kucherenko/jscpd/pull/1292))
 
 ### Bug Fixes
-
-- **SARIF file paths were not percent-encoded.** A file name with a space, `#`, `?` or `%` went into `artifactLocation.uri` as it was, which is not a valid URI, and a reader takes what follows `#` for a fragment. URIs are now percent-encoded; messages still show the path as it is.
 
 - **Files over `--max-size` or `--max-lines` were left out without a word.** The default `--max-size` is 1 MB, so two copies of a 1.1 MB file next to a small one gave `Found 0 clones`, and nothing said that two files were not scanned. `--help` and the docs also called `--max-lines` a limit per block, while it skips every file with more lines, and `docs/rust.md` said `--max-size` has no limit. A scan now prints a warning on stderr for each limit, with the number of files and the first five names: `Warning: jscpd skipped 2 files larger than --max-size 1mb: big1.js, big2.js`. A file without a known format, a file `--ignore` leaves out and a file under `--min-lines` are not counted. `--help`, the Action and the docs now describe both options as they work, fixed by [@jayspyroyale](https://github.com/jayspyroyale). ([#1351](https://github.com/kucherenko/jscpd/issues/1351), [#1388](https://github.com/kucherenko/jscpd/pull/1388))
 

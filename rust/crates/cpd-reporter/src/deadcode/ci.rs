@@ -2,16 +2,17 @@
 //! Xcode diagnostics, and the exit-code gate.
 
 use super::structured::escape_xml;
-use super::{DeadCodeContext, DeadCodeReporter, reasons_clause, severity};
+use super::{DeadCodeContext, DeadCodeReporter, path_from_base, reasons_clause, severity};
 use crate::reporter::{ReporterError, ReporterOptions};
 use crate::shared::{Style, uri_path, write_report_file};
 use cpd_core::deadcode::{Category, Finding};
 use serde_json::{Value, json};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// SARIF 2.1.0, which GitHub code scanning reads directly.
 pub struct SarifReporter {
     style: Style,
+    base: Option<PathBuf>,
     tool_version: String,
 }
 
@@ -19,6 +20,7 @@ impl SarifReporter {
     pub fn new(options: &ReporterOptions) -> Self {
         Self {
             style: Style::new(options.no_colors),
+            base: options.sarif_root.clone(),
             tool_version: options.tool_version.clone(),
         }
     }
@@ -32,7 +34,7 @@ impl DeadCodeReporter for SarifReporter {
     fn report(
         &self,
         findings: &[Finding],
-        _ctx: &DeadCodeContext<'_>,
+        ctx: &DeadCodeContext<'_>,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
         // Every category is declared as a rule whether or not it fired, so a
@@ -61,7 +63,7 @@ impl DeadCodeReporter for SarifReporter {
                     "message": { "text": finding.message },
                     "locations": [{
                         "physicalLocation": {
-                            "artifactLocation": { "uri": uri_path(&finding.path) },
+                            "artifactLocation": { "uri": uri_path(&path_from_base(&finding.path, ctx, self.base.as_deref())) },
                             "region": {
                                 "startLine": finding.start.line.max(1),
                                 "startColumn": finding.start.column + 1,
@@ -128,12 +130,14 @@ fn rule_description(category: Category) -> &'static str {
 /// Code Climate / GitLab Code Quality JSON.
 pub struct CodeClimateReporter {
     style: Style,
+    base: Option<PathBuf>,
 }
 
 impl CodeClimateReporter {
     pub fn new(options: &ReporterOptions) -> Self {
         Self {
             style: Style::new(options.no_colors),
+            base: options.sarif_root.clone(),
         }
     }
 }
@@ -146,7 +150,7 @@ impl DeadCodeReporter for CodeClimateReporter {
     fn report(
         &self,
         findings: &[Finding],
-        _ctx: &DeadCodeContext<'_>,
+        ctx: &DeadCodeContext<'_>,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
         let issues: Vec<Value> = findings
@@ -160,7 +164,7 @@ impl DeadCodeReporter for CodeClimateReporter {
                     "fingerprint": finding.fingerprint(),
                     "severity": severity(finding).codeclimate(),
                     "location": {
-                        "path": finding.path,
+                        "path": path_from_base(&finding.path, ctx, self.base.as_deref()),
                         "lines": {
                             "begin": finding.start.line.max(1),
                             "end": finding.end.line.max(finding.start.line).max(1)
@@ -465,18 +469,23 @@ mod tests {
 
     #[test]
     fn sarif_artifact_uris_are_percent_encoded() {
-        let finding = fixtures::finding(Category::UnusedFile, "my dir/a#1.ts", "", 95);
+        let findings = ["my dir/a#1.ts", "c:d/b.ts"]
+            .map(|path| fixtures::finding(Category::UnusedFile, path, "", 95));
         let dir = fixtures::unique_dir("sarif-uri");
         let stats = fixtures::stats();
         let ctx = DeadCodeContext::new(&stats, Duration::ZERO);
         SarifReporter::new(&options())
-            .report(&[finding], &ctx, &dir)
+            .report(&findings, &ctx, &dir)
             .unwrap();
         let value: Value =
             serde_json::from_str(&std::fs::read_to_string(dir.join("basta-report.sarif")).unwrap())
                 .unwrap();
-        let location = &value["runs"][0]["results"][0]["locations"][0]["physicalLocation"];
-        assert_eq!(location["artifactLocation"]["uri"], "my%20dir/a%231.ts");
+        let uri = |result: usize| {
+            &value["runs"][0]["results"][result]["locations"][0]["physicalLocation"]["artifactLocation"]
+                ["uri"]
+        };
+        assert_eq!(uri(0), "my%20dir/a%231.ts");
+        assert_eq!(uri(1), "c%3Ad/b.ts");
         std::fs::remove_dir_all(&dir).ok();
     }
 

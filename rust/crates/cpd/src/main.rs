@@ -970,24 +970,10 @@ fn canonical_roots(paths: &[PathBuf]) -> Vec<PathBuf> {
             }
         })
         .collect();
-    match common_ancestor(&roots) {
+    match cpd_core::paths::common_ancestor(&roots) {
         Some(common) => vec![common],
         None => roots,
     }
-}
-
-/// The deepest folder that holds every root; none for roots on two drives.
-fn common_ancestor(roots: &[PathBuf]) -> Option<PathBuf> {
-    let (first, rest) = roots.split_first()?;
-    let mut common = first.clone();
-    for root in rest {
-        while !root.starts_with(&common) {
-            if !common.pop() {
-                return None;
-            }
-        }
-    }
-    Some(common)
 }
 
 /// Make source ids scan-root-relative for display and SARIF, keeping the scan
@@ -1237,7 +1223,7 @@ fn working_tree_point(
     opts: &Options,
     health: Option<&history::HealthScan>,
     dead_code: Option<&cpd_core::deadcode::Report>,
-    sources: &[cpd_core::models::SourceFile],
+    sources: &[cpd_core::models::SourceStats],
     clones: &[CpdClone],
     statistics: &Statistics,
     canonical_roots: &[PathBuf],
@@ -1566,29 +1552,33 @@ fn relativize_to_scan_root(
     fragment.source_id = strip_dot_prefix(&fragment.source_id);
 }
 
-/// The folder SARIF file paths start from when a scan path lies inside it
-/// (#1353): the working directory, or with --git-root the root of the
+/// The folder SARIF and CodeClimate file paths start from when a scan path
+/// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
-/// `packages/app/src/a.ts` where GitHub code scanning looks for it.
+/// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
+/// None when a scan path is above that folder or all are outside it.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .ok()?;
-    if !opts.git_root {
-        return Some(cwd);
-    }
-    match find_vcs_root(&cwd) {
-        Some((root, _)) => Some(root),
+    let base = match find_vcs_root(&cwd).filter(|_| opts.git_root) {
+        Some((root, _)) => root,
+        None if !opts.git_root => cwd,
         None => {
-            if opts.reporters.iter().any(|r| r == "sarif") {
+            if opts
+                .reporters
+                .iter()
+                .any(|r| matches!(r.as_str(), "sarif" | "codeclimate" | "gitlab"))
+            {
                 eprintln!(
-                    "Warning: --git-root: {} is not in a git repository, SARIF paths start there",
+                    "Warning: --git-root: {} is not in a git repository, report paths start there",
                     cwd.display()
                 );
             }
-            Some(cwd)
+            cwd
         }
-    }
+    };
+    cpd_core::paths::report_base(base, &opts.paths)
 }
 
 /// What the nearest version control folder above a path belongs to.
@@ -1776,17 +1766,6 @@ mod tests {
         relativize_to_scan_root(&mut frag, &roots);
         assert_eq!(frag.source_id, "frontend/src/foo.rs");
         assert_eq!(frag.source_root.as_deref(), Some("/project"));
-    }
-
-    #[test]
-    fn several_roots_show_paths_from_the_folder_that_holds_them() {
-        let roots =
-            |paths: &[&str]| common_ancestor(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
-        assert_eq!(roots(&["/p/dir-a", "/p/dir-b"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p", "/p/src"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p/src"]), Some(PathBuf::from("/p/src")));
-        assert_eq!(roots(&["/a/x", "/b/y"]), Some(PathBuf::from("/")));
-        assert_eq!(roots(&[]), None);
     }
 
     #[test]

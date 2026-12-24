@@ -3,6 +3,9 @@
 use cpd_core::models::{CloneKind, CpdClone, Fragment, SimilarityMethod, StatRow, Statistics};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
+use std::path::Path;
 
 /// ANSI terminal styling that respects `--no-colors`.
 pub struct Style {
@@ -263,6 +266,40 @@ fn print_row(cells: &[String; 7], widths: &[usize], header: bool, style: &Style,
 // Canonical implementations live in cpd-core so cpd-finder (blame) resolves
 // paths identically; re-exported here to keep the reporter-facing API stable.
 pub use cpd_core::paths::{clean_source_id, resolve_fragment_path};
+
+/// The folder a fragment's file path starts from and the path itself, for the
+/// reports a code host reads: `base` and the path from it when the file lies
+/// inside `base`; the scan path and the file's path otherwise.
+pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, String) {
+    let file = clean_source_id(&frag.source_id).to_string();
+    let Some(root) = &frag.source_root else {
+        return (None, file);
+    };
+    match join_from_base(base, Path::new(root), &file) {
+        Some(path) => (base.map(|b| b.to_string_lossy().into_owned()), path),
+        // From the root itself: only the separators change.
+        None => {
+            let path = join_from_base(Some(Path::new(root)), Path::new(root), &file);
+            (Some(root.clone()), path.unwrap_or(file))
+        }
+    }
+}
+
+/// `file` of the folder `root` as a path from `base`, with `/` separators;
+/// none when the file is outside `base`. The root itself may be above `base`:
+/// that of a scan of `.` and `../b` is the parent of the working directory.
+pub fn join_from_base(base: Option<&Path>, root: &Path, file: &str) -> Option<String> {
+    let path = root.join(file);
+    // Windows file paths come with backslashes, elsewhere a backslash
+    // is part of the name: components() splits only at separators.
+    let parts: Vec<_> = path
+        .strip_prefix(base?)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    Some(parts.join("/"))
+}
 
 /// Read the text lines from `content` between `[start_line, end_line]` (1-indexed, inclusive).
 pub fn extract_lines(content: &str, start_line: u32, end_line: u32) -> String {
@@ -720,9 +757,26 @@ pub fn write_report_file<C: AsRef<[u8]>>(
     style: &Style,
     label: &str,
 ) -> Result<std::path::PathBuf, std::io::Error> {
+    write_report_file_with(output_dir, filename, style, label, |out| {
+        out.write_all(content.as_ref())
+    })
+}
+
+/// [`write_report_file`] for a report too large to hold in memory: `write`
+/// writes the content piece by piece.
+pub fn write_report_file_with(
+    output_dir: &std::path::Path,
+    filename: &str,
+    style: &Style,
+    label: &str,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, std::io::Error> {
     std::fs::create_dir_all(output_dir)?;
     let path = output_dir.join(filename);
-    std::fs::write(&path, content)?;
+    let mut out = BufWriter::new(File::create(&path)?);
+    write(&mut out)?;
+    // Dropping the writer would hide the error of the last write.
+    out.flush()?;
     print_saved_report(style, label, &path);
     Ok(path)
 }
@@ -743,7 +797,8 @@ pub fn print_appendices(ctx: &crate::context::ReportContext, style: &Style) {
 }
 
 /// A path as SARIF's `artifactLocation.uri`: the bytes a URI cannot carry as
-/// they are (RFC 3986), `#`, `?` and `%` among them, are percent-encoded.
+/// they are (RFC 3986), `#`, `?` and `%` among them, are percent-encoded. So
+/// is `:`, since what comes before it in `c:d.ts` reads as a scheme.
 pub(crate) fn uri_path(path: &str) -> String {
     let path = if cfg!(windows) {
         path.replace('\\', "/")
@@ -752,7 +807,7 @@ pub(crate) fn uri_path(path: &str) -> String {
     };
     let mut uri = String::with_capacity(path.len());
     for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@/".contains(&byte) {
+        if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=@/".contains(&byte) {
             uri.push(char::from(byte));
         } else {
             uri.push_str(&format!("%{byte:02X}"));
@@ -1000,6 +1055,57 @@ pub mod fixtures {
             blame: None,
         };
         CpdClone::exact("javascript".to_string(), frag_a, frag_b, token_count)
+    }
+}
+
+#[cfg(test)]
+mod path_tests {
+    use super::*;
+    use cpd_core::models::Location;
+
+    fn path_in_src(source_id: &str) -> String {
+        let at = Location::new(1, 0, 0);
+        let mut frag = Fragment::new(source_id, at.clone(), at, [0, 0]);
+        frag.source_root = Some("/repo/src".to_string());
+        path_from_base(Some(Path::new("/repo")), &frag).1
+    }
+
+    #[test]
+    fn path_from_base_joins_with_slashes_only() {
+        // join() puts a backslash here on Windows.
+        let file = Path::new("sub").join("a.ts");
+        assert_eq!(path_in_src(&file.to_string_lossy()), "src/sub/a.ts");
+    }
+
+    #[test]
+    fn path_from_base_outside_the_base_has_slashes_only() {
+        let at = cpd_core::models::Location {
+            line: 1,
+            column: 0,
+            offset: 0,
+        };
+        let file = Path::new("sub").join("a.ts");
+        let mut frag = Fragment::new(&*file.to_string_lossy(), at.clone(), at, [0, 0]);
+        frag.source_root = Some("/repo/src".to_string());
+        let (root, path) = path_from_base(None, &frag);
+        assert_eq!(
+            (root.as_deref(), path.as_str()),
+            (Some("/repo/src"), "sub/a.ts")
+        );
+    }
+
+    #[test]
+    fn join_from_base_takes_a_root_above_the_base() {
+        let from = |file| join_from_base(Some(Path::new("/repo/a")), Path::new("/repo"), file);
+        assert_eq!(from("a/src/x.ts").as_deref(), Some("src/x.ts"));
+        assert_eq!(from("b/src/x.ts"), None);
+        assert_eq!(from("ab/x.ts"), None);
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn path_from_base_keeps_a_backslash_in_a_file_name() {
+        assert_eq!(path_in_src(r"sub/a\b.ts"), r"src/sub/a\b.ts");
     }
 }
 

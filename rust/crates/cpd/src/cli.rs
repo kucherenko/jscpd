@@ -497,7 +497,7 @@ pub struct Cli {
     #[arg(long, short = 'a')]
     pub absolute: bool,
 
-    /// Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning finds the files. Outside a repository the paths start at the working directory
+    /// Start the file paths of the SARIF and CodeClimate reports at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning and GitLab find the files. Outside a repository the paths start at the working directory
     #[arg(long)]
     pub git_root: bool,
 
