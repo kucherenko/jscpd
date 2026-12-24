@@ -37,6 +37,7 @@ pub fn run(cli: &Cli, opts: &Options, paths: &[PathBuf]) -> i32 {
             .or(opts.dead_code_section.threshold)
             .or(opts.threshold),
         exit_code: opts.exit_code,
+        sarif_root: crate::sarif_root(opts),
         tool_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let outcome = run_and_report(&config, &output);

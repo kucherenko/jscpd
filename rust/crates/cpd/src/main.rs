@@ -970,24 +970,10 @@ fn canonical_roots(paths: &[PathBuf]) -> Vec<PathBuf> {
             }
         })
         .collect();
-    match common_ancestor(&roots) {
+    match cpd_core::paths::common_ancestor(&roots) {
         Some(common) => vec![common],
         None => roots,
     }
-}
-
-/// The deepest folder that holds every root; none for roots on two drives.
-fn common_ancestor(roots: &[PathBuf]) -> Option<PathBuf> {
-    let (first, rest) = roots.split_first()?;
-    let mut common = first.clone();
-    for root in rest {
-        while !root.starts_with(&common) {
-            if !common.pop() {
-                return None;
-            }
-        }
-    }
-    Some(common)
 }
 
 /// Make source ids scan-root-relative for display and SARIF, keeping the scan
@@ -1570,15 +1556,14 @@ fn relativize_to_scan_root(
 /// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
 /// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
+/// None when a scan path is above that folder or all are outside it.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .ok()?;
-    if !opts.git_root {
-        return Some(cwd);
-    }
-    match find_vcs_root(&cwd) {
-        Some((root, _)) => Some(root),
+    let base = match find_vcs_root(&cwd).filter(|_| opts.git_root) {
+        Some((root, _)) => root,
+        None if !opts.git_root => cwd,
         None => {
             if opts
                 .reporters
@@ -1590,9 +1575,10 @@ fn sarif_root(opts: &Options) -> Option<PathBuf> {
                     cwd.display()
                 );
             }
-            Some(cwd)
+            cwd
         }
-    }
+    };
+    cpd_core::paths::report_base(base, &opts.paths)
 }
 
 /// What the nearest version control folder above a path belongs to.
@@ -1780,17 +1766,6 @@ mod tests {
         relativize_to_scan_root(&mut frag, &roots);
         assert_eq!(frag.source_id, "frontend/src/foo.rs");
         assert_eq!(frag.source_root.as_deref(), Some("/project"));
-    }
-
-    #[test]
-    fn several_roots_show_paths_from_the_folder_that_holds_them() {
-        let roots =
-            |paths: &[&str]| common_ancestor(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
-        assert_eq!(roots(&["/p/dir-a", "/p/dir-b"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p", "/p/src"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p/src"]), Some(PathBuf::from("/p/src")));
-        assert_eq!(roots(&["/a/x", "/b/y"]), Some(PathBuf::from("/")));
-        assert_eq!(roots(&[]), None);
     }
 
     #[test]

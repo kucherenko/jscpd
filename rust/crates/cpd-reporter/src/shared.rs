@@ -268,28 +268,37 @@ fn print_row(cells: &[String; 7], widths: &[usize], header: bool, style: &Style,
 pub use cpd_core::paths::{clean_source_id, resolve_fragment_path};
 
 /// The folder a fragment's file path starts from and the path itself, for the
-/// reports a code host reads: the scan path's folder under `base` followed by
-/// the file's path, when the scan path lies inside `base`; the scan path and
-/// the file's path otherwise.
+/// reports a code host reads: `base` and the path from it when the file lies
+/// inside `base`; the scan path and the file's path otherwise.
 pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, String) {
     let file = clean_source_id(&frag.source_id).to_string();
     let Some(root) = &frag.source_root else {
         return (None, file);
     };
-    let inside = base.and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
-    match inside {
-        Some((base, folder)) => {
-            // Windows file paths come with backslashes, elsewhere a backslash
-            // is part of the name: components() splits only at separators.
-            let parts: Vec<_> = folder
-                .components()
-                .chain(Path::new(&file).components())
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect();
-            (Some(base.to_string_lossy().into_owned()), parts.join("/"))
+    match join_from_base(base, Path::new(root), &file) {
+        Some(path) => (base.map(|b| b.to_string_lossy().into_owned()), path),
+        // From the root itself: only the separators change.
+        None => {
+            let path = join_from_base(Some(Path::new(root)), Path::new(root), &file);
+            (Some(root.clone()), path.unwrap_or(file))
         }
-        None => (Some(root.clone()), file),
     }
+}
+
+/// `file` of the folder `root` as a path from `base`, with `/` separators;
+/// none when the file is outside `base`. The root itself may be above `base`:
+/// that of a scan of `.` and `../b` is the parent of the working directory.
+pub fn join_from_base(base: Option<&Path>, root: &Path, file: &str) -> Option<String> {
+    let path = root.join(file);
+    // Windows file paths come with backslashes, elsewhere a backslash
+    // is part of the name: components() splits only at separators.
+    let parts: Vec<_> = path
+        .strip_prefix(base?)
+        .ok()?
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    Some(parts.join("/"))
 }
 
 /// Read the text lines from `content` between `[start_line, end_line]` (1-indexed, inclusive).
@@ -1046,6 +1055,31 @@ mod path_tests {
         // join() puts a backslash here on Windows.
         let file = Path::new("sub").join("a.ts");
         assert_eq!(path_in_src(&file.to_string_lossy()), "src/sub/a.ts");
+    }
+
+    #[test]
+    fn path_from_base_outside_the_base_has_slashes_only() {
+        let at = cpd_core::models::Location {
+            line: 1,
+            column: 0,
+            offset: 0,
+        };
+        let file = Path::new("sub").join("a.ts");
+        let mut frag = Fragment::new(&*file.to_string_lossy(), at.clone(), at, [0, 0]);
+        frag.source_root = Some("/repo/src".to_string());
+        let (root, path) = path_from_base(None, &frag);
+        assert_eq!(
+            (root.as_deref(), path.as_str()),
+            (Some("/repo/src"), "sub/a.ts")
+        );
+    }
+
+    #[test]
+    fn join_from_base_takes_a_root_above_the_base() {
+        let from = |file| join_from_base(Some(Path::new("/repo/a")), Path::new("/repo"), file);
+        assert_eq!(from("a/src/x.ts").as_deref(), Some("src/x.ts"));
+        assert_eq!(from("b/src/x.ts"), None);
+        assert_eq!(from("ab/x.ts"), None);
     }
 
     #[cfg(not(windows))]

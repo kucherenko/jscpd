@@ -301,7 +301,7 @@ fn finding_of(
     if !roots.is_empty() && !roots.iter().any(|root| absolute.starts_with(root)) {
         return None;
     }
-    let path = roots
+    let path = crate::analyze::report_roots(roots)
         .iter()
         .find_map(|root| absolute.strip_prefix(root).ok())
         .unwrap_or(&absolute)
