@@ -221,7 +221,7 @@ impl Reporter for SarifReporter {
             }
             loc
         };
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let mut file_cache = HashMap::new();
 
         let results: Vec<Value> = clones.iter().map(|clone| {
             let loc_a = make_artifact_loc(&clone.fragment_a, &mut seen_artifacts, &mut root_to_base_id);

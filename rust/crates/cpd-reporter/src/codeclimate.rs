@@ -131,7 +131,7 @@ impl Reporter for CodeClimateReporter {
             .is_some_and(|t| ctx.stats.total.percentage > t);
 
         let base = self.base.as_deref();
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let mut file_cache = HashMap::new();
         let issues: Vec<Value> = clones
             .iter()
             .flat_map(|clone| {
