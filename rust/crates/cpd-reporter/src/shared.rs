@@ -277,7 +277,11 @@ pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, 
     };
     match join_from_base(base, Path::new(root), &file) {
         Some(path) => (base.map(|b| b.to_string_lossy().into_owned()), path),
-        None => (Some(root.clone()), file),
+        // From the root itself: only the separators change.
+        None => {
+            let path = join_from_base(Some(Path::new(root)), Path::new(root), &file);
+            (Some(root.clone()), path.unwrap_or(file))
+        }
     }
 }
 
@@ -1051,6 +1055,23 @@ mod path_tests {
         // join() puts a backslash here on Windows.
         let file = Path::new("sub").join("a.ts");
         assert_eq!(path_in_src(&file.to_string_lossy()), "src/sub/a.ts");
+    }
+
+    #[test]
+    fn path_from_base_outside_the_base_has_slashes_only() {
+        let at = cpd_core::models::Location {
+            line: 1,
+            column: 0,
+            offset: 0,
+        };
+        let file = Path::new("sub").join("a.ts");
+        let mut frag = Fragment::new(&*file.to_string_lossy(), at.clone(), at, [0, 0]);
+        frag.source_root = Some("/repo/src".to_string());
+        let (root, path) = path_from_base(None, &frag);
+        assert_eq!(
+            (root.as_deref(), path.as_str()),
+            (Some("/repo/src"), "sub/a.ts")
+        );
     }
 
     #[test]

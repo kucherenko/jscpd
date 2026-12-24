@@ -72,12 +72,16 @@ pub fn common_ancestor(roots: &[PathBuf]) -> Option<PathBuf> {
 /// `base` when report paths can start there: a scan path lies inside it and
 /// none is a folder above it. A scan of `..` has files on both sides of the
 /// working directory, and `tools/src/a.ts` cut to `src/a.ts` would read as
-/// the `src/a.ts` next to `tools`.
+/// the `src/a.ts` next to `tools`. No scan paths mean the working directory.
 pub fn report_base(base: PathBuf, scan_paths: &[PathBuf]) -> Option<PathBuf> {
-    let paths: Vec<PathBuf> = scan_paths
-        .iter()
-        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
-        .collect();
+    let default = [PathBuf::from(".")];
+    let paths: Vec<PathBuf> = match scan_paths {
+        [] => &default,
+        _ => scan_paths,
+    }
+    .iter()
+    .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+    .collect();
     let above = |p: &PathBuf| *p != base && base.starts_with(p);
     (paths.iter().any(|p| p.starts_with(&base)) && !paths.iter().any(above)).then_some(base)
 }

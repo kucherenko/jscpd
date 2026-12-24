@@ -495,6 +495,9 @@ fn ci_reports_name_files_from_the_working_directory_or_the_git_root() {
         (root, vec!["packages/a/src"], "packages/a/src/util.ts"),
         (package, vec!["src"], "src/util.ts"),
         (package, vec!["src", "--git-root"], "packages/a/src/util.ts"),
+        // No path is the working directory.
+        (package, vec![], "src/util.ts"),
+        (package, vec!["--git-root"], "packages/a/src/util.ts"),
         // Outside the working directory: the path from the scan root.
         (package, vec!["../b"], "src/util.ts"),
     ] {
@@ -502,7 +505,7 @@ fn ci_reports_name_files_from_the_working_directory_or_the_git_root() {
         assert_eq!(climate, [expected], "{args:?}");
         assert_eq!(sarif, [expected], "{args:?}");
         // The alerts a code host already has stay the same alerts.
-        let path = if args[0] == "../b" {
+        let path = if args.iter().all(|a| *a != "src" && *a != "packages/a/src") {
             "src/util.ts"
         } else {
             "util.ts"
