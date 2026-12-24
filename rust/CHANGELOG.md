@@ -24,6 +24,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
 
+- **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1409](https://github.com/kucherenko/jscpd/pull/1409))
+
 ## 5.4.4
 
 ### New Features

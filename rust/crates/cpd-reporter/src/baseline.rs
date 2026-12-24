@@ -191,7 +191,7 @@ pub fn matching_fingerprints(
     if baseline.version >= BASELINE_VERSION {
         return current.to_vec();
     }
-    let mut file_cache: HashMap<String, String> = HashMap::new();
+    let mut file_cache = HashMap::new();
     clones
         .iter()
         .map(|clone| {

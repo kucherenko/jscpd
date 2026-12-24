@@ -311,22 +311,50 @@ pub fn extract_lines(content: &str, start_line: u32, end_line: u32) -> String {
         .join("\n")
 }
 
+/// A file's text and where its lines start, so that a fragment is found
+/// without walking the lines before it.
+#[derive(Clone)]
+pub struct SourceText {
+    pub(crate) text: String,
+    /// Line `n` starts at `line_starts[n - 1]`.
+    pub(crate) line_starts: Vec<usize>,
+}
+
+impl SourceText {
+    pub fn new(text: String) -> Self {
+        let line_starts = std::iter::once(0)
+            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
+            .collect();
+        Self { text, line_starts }
+    }
+
+    /// Lines `start..=end`, as [`extract_lines`] reads them from the whole
+    /// text.
+    pub fn lines(&self, start: u32, end: u32) -> String {
+        let from = self
+            .line_starts
+            .get(start.saturating_sub(1) as usize)
+            .map_or(self.text.len(), |&at| at);
+        let count = end.saturating_sub(start.saturating_sub(1));
+        extract_lines(&self.text[from..], 1, count)
+    }
+}
+
 /// Load file contents once per resolved path. Returns the cached entry when available.
 pub fn read_file_cached<'a>(
-    cache: &'a mut HashMap<String, String>,
+    cache: &'a mut HashMap<String, SourceText>,
     fragment: &Fragment,
-) -> &'a str {
-    let resolved = resolve_fragment_path(fragment);
+) -> &'a SourceText {
     cache
-        .entry(resolved.clone())
-        .or_insert_with(|| std::fs::read_to_string(&resolved).unwrap_or_default())
-        .as_str()
+        .entry(resolve_fragment_path(fragment))
+        .or_insert_with_key(|path| {
+            SourceText::new(std::fs::read_to_string(path).unwrap_or_default())
+        })
 }
 
 /// Read the source text for a fragment from disk, if available.
-pub fn fragment_text(cache: &mut HashMap<String, String>, fragment: &Fragment) -> String {
-    let content = read_file_cached(cache, fragment).to_string();
-    extract_lines(&content, fragment.start.line, fragment.end.line)
+pub fn fragment_text(cache: &mut HashMap<String, SourceText>, fragment: &Fragment) -> String {
+    read_file_cached(cache, fragment).lines(fragment.start.line, fragment.end.line)
 }
 
 /// Byte offset where 1-indexed `line` begins in `content`, matching
@@ -393,7 +421,7 @@ pub fn fragment_byte_span(content: &str, fragment: &Fragment) -> Option<(usize, 
 /// The texts a clone is known by, in SARIF and in a baseline: its two
 /// snippets. None when neither snippet can be read from disk.
 pub fn identity_texts(
-    cache: &mut HashMap<String, String>,
+    cache: &mut HashMap<String, SourceText>,
     clone: &CpdClone,
 ) -> Option<(String, String)> {
     let snippet_a = fragment_text(cache, &clone.fragment_a);
@@ -549,7 +577,10 @@ impl FingerprintCache {
 /// of the texts it is known by ([`identity_texts`]), insensitive to fragment
 /// order. This is the same identity used by SARIF `partialFingerprints` and
 /// the baseline file. None when neither snippet can be read from disk.
-pub fn clone_pair_hash(cache: &mut HashMap<String, String>, clone: &CpdClone) -> Option<String> {
+pub fn clone_pair_hash(
+    cache: &mut HashMap<String, SourceText>,
+    clone: &CpdClone,
+) -> Option<String> {
     let (a, b) = identity_texts(cache, clone)?;
     Some(format!(
         "{:016x}",
@@ -1112,6 +1143,29 @@ mod path_tests {
 #[cfg(test)]
 mod label_tests {
     use super::*;
+
+    #[test]
+    fn source_text_reads_the_lines_extract_lines_does() {
+        for text in [
+            "",
+            "\n",
+            "a",
+            "a\n",
+            "a\r\nb\rc\n\n\u{e9}\nlast",
+            "a\n\nb\n",
+        ] {
+            let source = SourceText::new(text.to_string());
+            for start in 0..8 {
+                for end in 0..8 {
+                    assert_eq!(
+                        source.lines(start, end),
+                        extract_lines(text, start, end),
+                        "lines {start}..={end} of {text:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn clone_label_shows_kind_method_and_score() {

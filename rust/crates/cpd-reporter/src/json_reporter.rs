@@ -1,7 +1,8 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::shared::{
-    Style, extract_lines, read_file_cached, resolve_fragment_path, write_report_file_with,
+    SourceText, Style, fragment_text, read_file_cached, resolve_fragment_path,
+    write_report_file_with,
 };
 use cpd_core::models::CpdClone;
 use cpd_finder::orchestrate::host_file;
@@ -43,7 +44,7 @@ fn location_to_json(loc: &cpd_core::models::Location) -> serde_json::Value {
 pub fn clone_to_dup(
     clone: &CpdClone,
     include_blame: bool,
-    file_cache: &mut HashMap<String, String>,
+    file_cache: &mut HashMap<String, SourceText>,
 ) -> serde_json::Value {
     let lines = clone
         .fragment_a
@@ -52,12 +53,7 @@ pub fn clone_to_dup(
         .saturating_sub(clone.fragment_a.start.line)
         + 1;
 
-    let frag_a = read_file_cached(file_cache, &clone.fragment_a);
-    let fragment = extract_lines(
-        frag_a,
-        clone.fragment_a.start.line,
-        clone.fragment_a.end.line,
-    );
+    let fragment = fragment_text(file_cache, &clone.fragment_a);
 
     let mut first_file = json!({
         "name": host_file(&clone.fragment_a.source_id),
@@ -140,7 +136,7 @@ struct Duplicates<'a> {
     clones: &'a [CpdClone],
     blame: bool,
     /// What [`overwritten_sources`] found.
-    overwritten: HashMap<String, String>,
+    overwritten: HashMap<String, SourceText>,
 }
 
 impl Serialize for Duplicates<'_> {
@@ -166,7 +162,7 @@ impl Serialize for Duplicates<'_> {
 /// The text of the report an earlier run left at `report`, if that file was
 /// scanned and holds a clone: writing the new report empties it before its
 /// fragments are read.
-fn overwritten_sources(clones: &[CpdClone], report: &Path) -> HashMap<String, String> {
+fn overwritten_sources(clones: &[CpdClone], report: &Path) -> HashMap<String, SourceText> {
     let mut texts = HashMap::new();
     let Ok(report) = report.canonicalize() else {
         return texts;

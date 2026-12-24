@@ -84,7 +84,7 @@ impl Reporter for XmlReporter {
         _ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let mut file_cache = HashMap::new();
 
         let mut writer = Writer::new_with_indent(Cursor::new(Vec::new()), b' ', 2);
 
