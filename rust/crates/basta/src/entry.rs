@@ -346,7 +346,11 @@ pub(crate) fn config_directories<'a>(
         let project = root
             .ancestors()
             .find(|dir| dir.join(".git").exists() || dir.join(".jj").exists())
-            .or_else(|| cwd.as_deref().filter(|cwd| root.starts_with(cwd)))
+            // Every path is inside `/`, which says nothing about the project.
+            .or_else(|| {
+                cwd.as_deref()
+                    .filter(|cwd| cwd.parent().is_some() && root.starts_with(cwd))
+            })
             .unwrap_or(root);
         directories.extend(root.ancestors().take_while(|dir| dir.starts_with(project)));
     }
