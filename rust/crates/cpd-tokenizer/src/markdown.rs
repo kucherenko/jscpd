@@ -363,7 +363,14 @@ pub fn tokenize_markdown_maps(source: &str, options: &TokenizeOptions) -> Vec<To
     let line_index = LineIndex::new(source.as_bytes());
 
     let body_tokens = crate::generic::tokenize_generic(&sanitized, "markdown");
-    let mut markdown_detection = tokens_to_detection(body_tokens, options, NameRules::default());
+    // Prose has words, not code identifiers. Keep their values while still
+    // applying the original normalization options to the embedded languages.
+    let prose_options = TokenizeOptions {
+        ignore_identifiers: false,
+        ..options.clone()
+    };
+    let mut markdown_detection =
+        tokens_to_detection(body_tokens, &prose_options, NameRules::default());
     markdown_detection.retain(|t| t.range[0] < t.range[1]);
 
     let mut maps = Vec::new();
