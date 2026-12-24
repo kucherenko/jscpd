@@ -7,7 +7,7 @@
 mod common;
 
 use common::repo_root;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn cpd_bin() -> PathBuf {
@@ -55,6 +55,69 @@ fn dead_code_reports_every_category_on_the_typescript_demo() {
         text.contains("Found 4 dead code findings"),
         "the demo is pinned at four findings:\n{text}"
     );
+}
+
+#[test]
+fn subfolder_scans_use_project_manifests_and_framework_configs() {
+    let tree = TempDir::new("subfolders");
+    let root = tree.path();
+    std::fs::create_dir_all(root.join("src/content")).unwrap();
+    std::fs::create_dir_all(root.join("src/plugins")).unwrap();
+    std::fs::create_dir_all(root.join("scripts")).unwrap();
+    std::fs::write(
+        root.join("package.json"),
+        r#"{"scripts":{"check":"tsx scripts/check.ts"}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("astro.config.mjs"),
+        "import plugin from './src/plugins/remark.mjs';\nexport default { markdown: { remarkPlugins: [plugin] } };\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("src/plugins/remark.mjs"),
+        "export default function plugin() { return () => {}; }\n",
+    )
+    .unwrap();
+    for file in ["scripts/check.ts", "src/content/config.ts", "src/orphan.ts"] {
+        std::fs::write(root.join(file), "export function run() { return 42; }\n").unwrap();
+    }
+
+    let scan = |cwd: &Path, paths: &[&str]| {
+        let out = Command::new(cpd_bin())
+            .current_dir(cwd)
+            .args([
+                "--dead-code",
+                "--dead-code-categories",
+                "unused-file",
+                "--no-colors",
+                "--no-tips",
+            ])
+            .args(paths)
+            .output()
+            .expect("failed to run cpd");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout(&out)
+    };
+    let whole = scan(root, &["."]);
+    let from_project = scan(root, &["src", "scripts"]);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    let from_subfolder = scan(&root.join("src"), &[".", "../scripts"]);
+
+    for text in [whole, from_project, from_subfolder] {
+        assert!(text.contains("orphan.ts"), "{text}");
+        assert!(!text.contains("check.ts"), "{text}");
+        assert!(
+            text.contains("Frameworks") && text.contains("astro"),
+            "{text}"
+        );
+        assert!(!text.contains("content/config.ts"), "{text}");
+        assert!(!text.contains("plugins/remark.mjs"), "{text}");
+    }
 }
 
 #[test]
@@ -601,4 +664,242 @@ fn clone_reports_of_a_folder_above_the_working_directory_start_there() {
         std::fs::read_to_string(out_dir.path().join("gl-code-quality-report.json")).unwrap();
     assert!(report.contains("\"tools/src/a.ts\""), "{report}");
     assert!(report.contains("\"src/a.ts\""), "{report}");
+}
+
+/// The findings of a run in `cwd`: category, file name and declaration, the
+/// same whichever folder the paths start from. Also the files counted.
+fn findings_of(cwd: &Path, args: &[&str]) -> (Vec<String>, u64) {
+    let out_dir = TempDir::new("findings");
+    let out = Command::new(cpd_bin())
+        .current_dir(cwd)
+        .args(["--dead-code", "--silent", "--no-tips", "-r", "json", "-o"])
+        .arg(out_dir.path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let json = std::fs::read_to_string(out_dir.path().join("basta-report.json")).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let mut found: Vec<String> = json["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            let file = f["path"].as_str().unwrap().rsplit('/').next().unwrap();
+            format!("{} {file} {}", f["category"].as_str().unwrap(), f["name"])
+        })
+        .collect();
+    found.sort();
+    (found, json["statistics"]["files"].as_u64().unwrap())
+}
+
+#[test]
+fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
+    const PLUGIN: &str = "export default function plugin() { return 1; }\n";
+    const NAMED: &str = "export function used() { return 1; }\n";
+    const ASTRO: &str = "import plugin from './src/used.mjs';\nexport default { plugin };\n";
+    // What the config is, the files around `src`, and the ones in it.
+    type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
+    let cases: [Case; 14] = [
+        (
+            "only the imported name is used",
+            &[
+                (
+                    "vite.config.ts",
+                    "import { used } from './src/used';\nused();\n",
+                ),
+                (
+                    "src/used.ts",
+                    "export function used() { return 1; }\nexport function dead() { return 2; }\n",
+                ),
+            ],
+            &["src"],
+        ),
+        (
+            "a path without ./",
+            &[
+                (
+                    "vitest.config.ts",
+                    "export default { setupFiles: ['src/support/used.ts'] };\n",
+                ),
+                ("src/support/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "a file next to the folder",
+            &[
+                ("astro.config.mjs", ASTRO),
+                ("src/used.mjs", PLUGIN),
+                ("cli.ts", "console.log(1);\n"),
+            ],
+            &["src", "cli.ts"],
+        ),
+        (
+            "a config left out of the scan",
+            &[("astro.config.mjs", ASTRO), ("src/used.mjs", PLUGIN)],
+            &[".", "--ignore", "**/*.config.*"],
+        ),
+        (
+            "a second config of a framework",
+            &[
+                (".storybook/main.ts", "export default {};\n"),
+                (
+                    ".storybook/preview.ts",
+                    "import { used } from '../src/theme/used';\nused();\n",
+                ),
+                ("src/theme/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "through a file outside the scan",
+            &[
+                (
+                    "astro.config.mjs",
+                    "import m from './config/m.mjs';\nexport default { m };\n",
+                ),
+                (
+                    "config/m.mjs",
+                    "import plugin from '../src/used.mjs';\nexport default { plugin };\n",
+                ),
+                ("src/used.mjs", PLUGIN),
+            ],
+            &["src"],
+        ),
+        (
+            "a path without an extension",
+            &[
+                (
+                    "vitest.config.ts",
+                    "export default { setupFiles: ['./src/used'] };\n",
+                ),
+                ("src/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "a story next to the folder is a test",
+            &[
+                (".storybook/main.ts", "export default {};\n"),
+                (
+                    "a.stories.ts",
+                    "import { used } from './src/used';\nused();\n",
+                ),
+                ("src/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "a file outside the scan with a namesake in it",
+            &[
+                ("astro.config.mjs", "import './shared/task.mjs';\n"),
+                ("shared/task.mjs", "console.log(1);\n"),
+                ("src/shared/task.mjs", "console.log(2);\n"),
+            ],
+            &["src"],
+        ),
+        (
+            "a pattern over the scanned folder",
+            &[
+                (
+                    "astro.config.mjs",
+                    "const load = (name) => import(`./src/${name}.mjs`);\nexport default { load };\n",
+                ),
+                ("src/used.mjs", PLUGIN),
+            ],
+            &["src"],
+        ),
+        (
+            "a helper named by an alias and one named from the project",
+            &[
+                (
+                    "tsconfig.json",
+                    r#"{"compilerOptions":{"paths":{"@cfg/*":["./config/*"]}}}"#,
+                ),
+                ("vite.config.ts", "import '@cfg/a';\nimport 'config/b';\n"),
+                ("config/a.ts", "import '../src/used';\n"),
+                ("config/b.ts", "import '../src/also';\n"),
+                ("src/used.ts", "console.log(1);\n"),
+                ("src/also.ts", "console.log(1);\n"),
+            ],
+            &["src"],
+        ),
+        (
+            "a config that does not parse",
+            &[("vite.config.ts", "export default {{{ ;\n")],
+            &["src"],
+        ),
+        (
+            "a config folder without framework detection",
+            &[
+                (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
+                (
+                    ".storybook/main.ts",
+                    "import { used } from '../src/theme/used';\nused();\n",
+                ),
+                ("src/theme/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "no framework detection",
+            &[
+                (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
+                ("astro.config.mjs", ASTRO),
+                ("src/used.mjs", PLUGIN),
+            ],
+            &["src"],
+        ),
+    ];
+    for (case, files, args) in cases {
+        let tree = TempDir::new("external");
+        std::fs::create_dir(tree.path().join(".git")).unwrap();
+        for (path, text) in files.iter().chain(&[
+            ("package.json", "{}"),
+            ("src/index.ts", "console.log(1);\n"),
+            ("src/orphan.ts", "export const orphan = 1;\n"),
+        ]) {
+            let path = tree.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let (whole, _) = findings_of(tree.path(), &["."]);
+        let (part, counted) = findings_of(tree.path(), args);
+        assert_eq!(part, whole, "{case}");
+        assert!(part.iter().any(|f| f.contains("orphan.ts")), "{case}");
+        let has_dead = files.iter().any(|(_, text)| text.contains("function dead"));
+        assert_eq!(part.iter().any(|f| f.contains("dead")), has_dead, "{case}");
+        let scanned = files.iter().filter(|(path, _)| {
+            path.starts_with("src/") || (args.contains(path) && !path.contains("config"))
+        });
+        assert_eq!(
+            counted,
+            scanned.count() as u64 + 2,
+            "{case}: configs are not counted"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_around_a_config_do_not_multiply_the_files_read() {
+    let tree = TempDir::new("links");
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    for folder in [".git", "src"] {
+        std::fs::create_dir(tree.path().join(folder)).unwrap();
+    }
+    for link in ["a", "b"] {
+        std::os::unix::fs::symlink(".", tree.path().join(link)).unwrap();
+    }
+    write(
+        "vite.config.ts",
+        "import './a/vite.config';\nimport './b/vite.config';\nimport './src/used';\n",
+    );
+    write("src/used.ts", "console.log(1);\n");
+    write("src/orphan.ts", "export const orphan = 1;\n");
+    for args in [&["src"][..], &["src", "--follow-symlinks"]] {
+        let (found, _) = findings_of(tree.path(), args);
+        assert_eq!(found, ["unused-file orphan.ts \"\""], "{args:?}");
+    }
 }

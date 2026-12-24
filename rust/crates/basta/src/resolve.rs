@@ -137,6 +137,16 @@ impl ModuleIndex {
         self.by_path.keys().map(PathBuf::as_path)
     }
 
+    /// Add project folders above the scan, tried after the scan roots: a config
+    /// there writes `src/setup.ts` from its own folder.
+    pub fn add_roots(&mut self, roots: impl IntoIterator<Item = PathBuf>) {
+        for root in roots {
+            if !self.roots.contains(&root) {
+                self.roots.push(root);
+            }
+        }
+    }
+
     /// Install the project's path aliases, most specific first.
     pub fn set_aliases(&mut self, mut aliases: Vec<PathAlias>) {
         aliases.sort_by_key(|alias| std::cmp::Reverse(alias.specificity()));
