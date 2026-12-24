@@ -14,7 +14,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use cpd_core::repeats::RepeatedResponse;
-use cpd_finder::walker::{Rules, WalkConfig};
+use cpd_finder::walker::{Rules, WalkConfig, is_vcs_dir};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -278,16 +278,17 @@ impl Kind {
 
 /// `name`, with `extension` added when a walk would give it another format
 /// or none without it: a dev server sends `App.tsx` compiled to JavaScript,
-/// `/users` may be JSON, and the walk does not know `APP.JS`.
+/// `/users` may be JSON, and the walk does not know `APP.JS`. A mapping of
+/// the extension (`--formats-exts typescript:js`) holds here as on files.
 fn with_extension(
     name: String,
     extension: &str,
     format: impl Fn(&str) -> Option<String>,
 ) -> String {
-    let extended = format!("{name}.{extension}");
-    match format(&name) == format(&extended) {
+    // No response is named `?.js`, so no mapping of a name gets in the way.
+    match format(&name) == format(&format!("?.{extension}")) {
         true => name,
-        false => extended,
+        false => format!("{name}.{extension}"),
     }
 }
 
@@ -340,6 +341,9 @@ fn file_part(part: &str) -> String {
     if is_device(&name) {
         name.insert(0, '_');
     }
+    if steers_walk(&name) {
+        name.replace_range(..1, "_");
+    }
     if name.len() <= LONGEST_PART {
         return name;
     }
@@ -350,6 +354,13 @@ fn file_part(part: &str) -> String {
     };
     let start: String = stem.chars().take(20).collect();
     format!("{start}-{}{extension}", digest(&name))
+}
+
+/// Names that would keep other responses out of the walk: the ignore files
+/// it reads and the folders of a version control system it leaves out.
+fn steers_walk(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name == ".ignore" || name == ".gitignore" || is_vcs_dir(name.as_ref())
 }
 
 /// Names Windows keeps for devices, with any extension.
@@ -398,10 +409,16 @@ impl Names {
         let end = flat.rfind('.').filter(|dot| *dot > start);
         let (stem, extension) = flat.split_at(end.unwrap_or(flat.len()));
 
-        let numbers_fit = alike(&format!("{stem}-2{extension}"));
-        let numbered = (2..).map(|n| match numbers_fit {
-            true => format!("{stem}-{n}{extension}"),
-            false => format!("{host}/{n}/{file}"),
+        let numbered = (2..).filter_map(|n| {
+            let name = format!("{stem}-{n}{extension}");
+            // Asked first: it is cheap, and a page may poll one URL all day.
+            if !self.free(&name) {
+                return None;
+            }
+            Some(match alike(&name) {
+                true => name,
+                false => format!("{host}/{n}/{file}"),
+            })
         });
         let name = std::iter::once(flat.clone())
             .filter(|flat| alike(flat))

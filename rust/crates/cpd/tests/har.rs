@@ -252,6 +252,75 @@ fn an_extension_in_capitals_is_scanned_by_its_mime_type() {
 }
 
 #[test]
+fn a_mapping_of_the_name_with_an_extension_added_changes_nothing() {
+    let entries = [entry(
+        "https://a.example/app.js",
+        "text/javascript",
+        SHARED,
+        1,
+    )];
+    let args = [
+        "--formats-names",
+        "python:app.js.js",
+        "--format",
+        "javascript",
+    ];
+    assert_eq!(scanned("added", &entries, &args), json!({"javascript": 1}));
+}
+
+#[test]
+fn a_mapping_of_an_extension_holds_for_the_mime_type_too() {
+    let entries = [
+        entry("https://a.example/app.js", "text/javascript", SHARED, 1),
+        entry("https://a.example/loader", "text/javascript", SHARED, 1),
+    ];
+    let args = ["--formats-exts", "typescript:js"];
+    assert_eq!(
+        scanned("remapped", &entries, &args),
+        json!({"typescript": 2})
+    );
+}
+
+#[test]
+fn every_numbered_name_keeps_the_format() {
+    let bodies = [SHARED.to_string(), SHARED.repeat(2), SHARED.repeat(3)];
+    let entries = bodies
+        .each_ref()
+        .map(|body| entry("https://a.example/loader", "text/plain", body, 1));
+    let args = [
+        "--formats-names",
+        "javascript:loader,loader-2",
+        "--format",
+        "javascript",
+    ];
+    assert_eq!(
+        scanned("numbered", &entries, &args),
+        json!({"javascript": 3})
+    );
+}
+
+#[test]
+fn a_response_cannot_hide_the_others_from_the_walk() {
+    // A shebang gives a file without an extension its format.
+    let ignore = format!("#!/bin/sh\n*.js\n{}", "folder/\n".repeat(60));
+    let entries = [
+        entry("https://a.example/.ignore", "text/plain", &ignore, 1),
+        entry("https://a.example/.gitignore", "text/plain", &ignore, 1),
+        entry("https://a.example/app.js", "text/javascript", SHARED, 1),
+        entry(
+            "https://a.example/.git/hook.js",
+            "text/javascript",
+            SHARED,
+            1,
+        ),
+    ];
+    assert_eq!(
+        scanned("hidden", &entries, &[]),
+        json!({"bash": 2, "javascript": 2})
+    );
+}
+
+#[test]
 fn a_long_path_below_a_file_is_scanned() {
     let long = format!("https://a.example/app.js/{}chunk.js", "folder/".repeat(50));
     let entries = [
