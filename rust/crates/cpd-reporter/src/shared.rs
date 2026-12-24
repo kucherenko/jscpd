@@ -3,6 +3,8 @@
 use cpd_core::models::{CloneKind, CpdClone, Fragment, SimilarityMethod, StatRow, Statistics};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
+use std::fs::File;
+use std::io::{BufWriter, Write};
 
 /// ANSI terminal styling that respects `--no-colors`.
 pub struct Style {
@@ -720,9 +722,26 @@ pub fn write_report_file<C: AsRef<[u8]>>(
     style: &Style,
     label: &str,
 ) -> Result<std::path::PathBuf, std::io::Error> {
+    write_report_file_with(output_dir, filename, style, label, |out| {
+        out.write_all(content.as_ref())
+    })
+}
+
+/// [`write_report_file`] for a report too large to hold in memory: `write`
+/// writes the content piece by piece.
+pub fn write_report_file_with(
+    output_dir: &std::path::Path,
+    filename: &str,
+    style: &Style,
+    label: &str,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> Result<std::path::PathBuf, std::io::Error> {
     std::fs::create_dir_all(output_dir)?;
     let path = output_dir.join(filename);
-    std::fs::write(&path, content)?;
+    let mut out = BufWriter::new(File::create(&path)?);
+    write(&mut out)?;
+    // Dropping the writer would hide the error of the last write.
+    out.flush()?;
     print_saved_report(style, label, &path);
     Ok(path)
 }
