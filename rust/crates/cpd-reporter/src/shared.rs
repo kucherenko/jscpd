@@ -276,20 +276,24 @@ pub fn path_from_base(base: Option<&Path>, frag: &Fragment) -> (Option<String>, 
     let Some(root) = &frag.source_root else {
         return (None, file);
     };
-    let inside = base.and_then(|base| Some((base, Path::new(root).strip_prefix(base).ok()?)));
-    match inside {
-        Some((base, folder)) => {
-            // Windows file paths come with backslashes, elsewhere a backslash
-            // is part of the name: components() splits only at separators.
-            let parts: Vec<_> = folder
-                .components()
-                .chain(Path::new(&file).components())
-                .map(|c| c.as_os_str().to_string_lossy())
-                .collect();
-            (Some(base.to_string_lossy().into_owned()), parts.join("/"))
-        }
+    match join_from_base(base, Path::new(root), &file) {
+        Some(path) => (base.map(|b| b.to_string_lossy().into_owned()), path),
         None => (Some(root.clone()), file),
     }
+}
+
+/// `file` of the folder `root` as a path from `base`, with `/` separators;
+/// none when `root` is outside `base`.
+pub fn join_from_base(base: Option<&Path>, root: &Path, file: &str) -> Option<String> {
+    let folder = root.strip_prefix(base?).ok()?;
+    // Windows file paths come with backslashes, elsewhere a backslash
+    // is part of the name: components() splits only at separators.
+    let parts: Vec<_> = folder
+        .components()
+        .chain(Path::new(file).components())
+        .map(|c| c.as_os_str().to_string_lossy())
+        .collect();
+    Some(parts.join("/"))
 }
 
 /// Read the text lines from `content` between `[start_line, end_line]` (1-indexed, inclusive).

@@ -45,18 +45,31 @@ impl<'a> DeadCodeContext<'a> {
     }
 }
 
-/// Resolve a finding's display path to a file on disk, trying the path as
-/// written and then each scan root. Returns `None` when the file has moved or
+/// Resolve a finding's display path to a file on disk, trying each scan root
+/// and then the path as written. Returns `None` when the file has moved or
 /// the report is being read on another machine.
 pub fn resolve_path(path: &str, roots: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
-    let direct = std::path::Path::new(path);
-    if direct.is_file() {
-        return Some(direct.to_path_buf());
-    }
     roots
         .iter()
         .map(|root| root.join(path))
+        .chain([std::path::PathBuf::from(path)])
         .find(|candidate| candidate.is_file())
+}
+
+/// A finding's path as a code host reads it: from `base` when the scan root
+/// that holds the file lies inside it, the finding's own path otherwise.
+fn path_from_base(path: &str, ctx: &DeadCodeContext<'_>, base: Option<&Path>) -> String {
+    // A symlink led out of every root.
+    if Path::new(path).is_absolute() {
+        return path.to_string();
+    }
+    let root = match ctx.roots {
+        [only] => Some(only),
+        // Roots on two drives: the one the file is in.
+        many => many.iter().find(|root| root.join(path).is_file()),
+    };
+    root.and_then(|root| crate::shared::join_from_base(base, root, path))
+        .unwrap_or_else(|| path.to_string())
 }
 
 /// Core dead-code reporter trait. Object-safe, mirroring [`crate::Reporter`].
