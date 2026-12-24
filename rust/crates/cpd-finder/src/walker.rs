@@ -50,6 +50,23 @@ pub struct DiscoveredFile {
     // regardless of vm.max_map_count.
 }
 
+/// What a walk found: the files it takes, and the files it leaves out only
+/// because they are over `--max-size`, which a scan names in a warning
+/// (issue #1351). Both are anchored at the canonical scan root.
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub files: Vec<DiscoveredFile>,
+    pub too_big: Vec<PathBuf>,
+}
+
+/// What a walk makes of one path.
+enum Verdict<T> {
+    Take(T),
+    /// Every rule but the size limit takes it: the path, anchored.
+    TooBig(PathBuf),
+    Skip,
+}
+
 /// Build a GlobSet for the positive `--pattern` filter.
 ///
 /// Relative patterns (those not starting with `/` or a Windows drive letter)
@@ -111,12 +128,19 @@ pub fn walk(config: &WalkConfig) -> Vec<DiscoveredFile> {
     walk_excluding(config, &[])
 }
 
+/// [`walk_all`], the files only.
+pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<DiscoveredFile> {
+    walk_all(config, exclude_dirs).files
+}
+
 /// [`walk`], leaving out the folders `exclude_dirs` whole: `--lsp` gives each
 /// nested project a scan of its own. The folders are absolute paths,
-/// compared with the walked paths of an absolute root.
-pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<DiscoveredFile> {
+/// compared with the walked paths of an absolute root. The files left out
+/// for `--max-size` alone come back in [`Walk::too_big`].
+pub fn walk_all(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Walk {
     let rules = Rules::new(config);
     let mut results = Vec::new();
+    let mut too_big = Vec::new();
     for (i, given) in config.paths.iter().enumerate() {
         let root = Root::new(given, config.match_as.get(i));
         // A file root is taken as the walker would take it: the walker hands
@@ -125,15 +149,28 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
         // made a list of 3,000 files a hundred times slower than their
         // folder (issue #1306).
         if given.is_file() {
-            results.extend(rules.take(given, &root));
+            match rules.take(given, &root) {
+                Verdict::Take(file) => results.push(file),
+                Verdict::TooBig(path) => too_big.push(path),
+                Verdict::Skip => {}
+            }
         } else {
-            walk_dir(&root, &rules, exclude_dirs, &mut results);
+            walk_dir(&root, &rules, exclude_dirs, &mut results, &mut too_big);
         }
     }
     if config.follow_symlinks || config.paths.len() > 1 {
         dedup_by_real_path(&mut results);
+    } else {
+        // Keep parallel walk output deterministic across runs regardless of
+        // channel arrival order.
+        results.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.format.cmp(&b.format)));
     }
-    results
+    too_big.sort();
+    too_big.dedup();
+    Walk {
+        files: results,
+        too_big,
+    }
 }
 
 /// One file can be reached through several paths: from two scan roots when
@@ -145,7 +182,13 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
 /// between links the lexicographically first walked path wins, so the result
 /// does not depend on the parallel walk order.
 fn dedup_by_real_path(results: &mut Vec<DiscoveredFile>) {
-    results.sort_by(|a, b| (a.path != a.real_path, &a.path).cmp(&(b.path != b.real_path, &b.path)));
+    results.sort_by(|a, b| {
+        (a.path != a.real_path, &a.path, &a.format).cmp(&(
+            b.path != b.real_path,
+            &b.path,
+            &b.format,
+        ))
+    });
     let mut seen: HashSet<PathBuf> = HashSet::with_capacity(results.len());
     results.retain(|f| seen.insert(f.real_path.clone()));
 }
@@ -231,31 +274,33 @@ impl<'a> Rules<'a> {
             .is_some_and(|max| std::fs::metadata(path).is_ok_and(|meta| meta.len() > max))
     }
 
-    fn format(&self, path: &Path) -> Option<String> {
+    /// The format of `path`; a file without a known name or extension is
+    /// read for its shebang only when `read` allows it.
+    fn format(&self, path: &Path, read: bool) -> Option<String> {
         detect_format(
             path,
             &self.config.extensions,
             &self.config.formats_exts,
             &self.config.formats_names,
+            read,
         )
     }
 
     /// The file a walk of `root` found at `path`, if the walk takes it. The
     /// ignore files are the walker's to apply, before it gets here.
-    fn take(&self, path: &Path, root: &Root) -> Option<DiscoveredFile> {
+    fn take(&self, path: &Path, root: &Root) -> Verdict<DiscoveredFile> {
         if !path.is_file() {
-            return None;
+            return Verdict::Skip;
         }
         let follow_symlinks = self.config.follow_symlinks;
         if !follow_symlinks
             && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
         {
-            return None;
+            return Verdict::Skip;
         }
-        // Metadata only, before the format detection may read the file.
-        if self.too_big(path) {
-            return None;
-        }
+        // Metadata only: the format detection does not read a file over the
+        // limit.
+        let too_big = self.too_big(path);
         // The path the patterns match, and the root it is relative to: the
         // file's place in the tree the root stands for, if any.
         let (matched, matched_root) = match &root.stand_in {
@@ -269,11 +314,16 @@ impl<'a> Rules<'a> {
             None => (path.to_path_buf(), &root.canon),
         };
         if !self.pattern_allows(&matched, matched_root) {
-            return None;
+            return Verdict::Skip;
         }
-        let format = self.format(path)?;
+        let Some(format) = self.format(path, !too_big) else {
+            return Verdict::Skip;
+        };
         if self.ignored(&matched) {
-            return None;
+            return Verdict::Skip;
+        }
+        if too_big {
+            return Verdict::TooBig(anchor_at_root(path, &root.given, &root.canon));
         }
         // Only a walk that follows links can reach a file by a name that is
         // not its own; keep the default walk free of the extra syscall.
@@ -283,26 +333,30 @@ impl<'a> Rules<'a> {
         };
         let path = anchor_at_root(path, &root.given, &root.canon);
         let real_path = real_path.unwrap_or_else(|| path.clone());
-        Some(DiscoveredFile {
+        Verdict::Take(DiscoveredFile {
             path,
             format,
             real_path,
         })
     }
 
-    /// [`accepts`] with these rules.
-    fn accepts(&self, path: &Path, root: &Path) -> Option<String> {
+    /// [`accepts`] with these rules, telling a file over the size limit
+    /// apart.
+    fn accepts(&self, path: &Path, root: &Path) -> Verdict<String> {
         if in_vcs_dir(path, root) || !self.pattern_allows(path, root) {
-            return None;
+            return Verdict::Skip;
         }
-        let format = self.format(path)?;
-        if self.ignored(path)
-            || self.too_big(path)
-            || ignored_by_files(path, root, false, self.config.no_gitignore)
-        {
-            return None;
+        let too_big = self.too_big(path);
+        let Some(format) = self.format(path, !too_big) else {
+            return Verdict::Skip;
+        };
+        if self.ignored(path) || ignored_by_files(path, root, false, self.config.no_gitignore) {
+            return Verdict::Skip;
         }
-        Some(format)
+        match too_big {
+            true => Verdict::TooBig(path.to_path_buf()),
+            false => Verdict::Take(format),
+        }
     }
 }
 
@@ -312,6 +366,7 @@ fn walk_dir(
     rules: &Rules,
     exclude_dirs: &[PathBuf],
     results: &mut Vec<DiscoveredFile>,
+    too_big: &mut Vec<PathBuf>,
 ) {
     let config = rules.config;
     let mut builder = WalkBuilder::new(&root.given);
@@ -326,14 +381,17 @@ fn walk_dir(
     });
 
     // Use mpsc::channel for collection — cheaper than Arc<Mutex<Vec>> under parallelism.
-    let (tx, rx) = mpsc::channel::<DiscoveredFile>();
+    let (tx, rx) = mpsc::channel::<Verdict<DiscoveredFile>>();
     builder.build_parallel().run(|| {
         let tx = tx.clone();
         Box::new(move |entry| {
-            if let Ok(entry) = entry
-                && let Some(file) = rules.take(entry.path(), root)
-            {
-                let _ = tx.send(file);
+            if let Ok(entry) = entry {
+                match rules.take(entry.path(), root) {
+                    Verdict::Skip => {}
+                    verdict => {
+                        let _ = tx.send(verdict);
+                    }
+                }
             }
             ignore::WalkState::Continue
         })
@@ -341,7 +399,13 @@ fn walk_dir(
     drop(tx);
 
     // Drain the channel.
-    results.extend(rx);
+    for verdict in rx {
+        match verdict {
+            Verdict::Take(file) => results.push(file),
+            Verdict::TooBig(path) => too_big.push(path),
+            Verdict::Skip => {}
+        }
+    }
 }
 
 /// The files of `files`, canonical paths, that a walk with `config` would
@@ -351,26 +415,38 @@ pub fn take_files<'a>(
     files: impl IntoIterator<Item = &'a PathBuf>,
     config: &WalkConfig,
 ) -> Vec<DiscoveredFile> {
+    take_all_files(files, config).files
+}
+
+/// [`take_files`], with the files over `--max-size` (see [`Walk`]).
+pub fn take_all_files<'a>(
+    files: impl IntoIterator<Item = &'a PathBuf>,
+    config: &WalkConfig,
+) -> Walk {
     let rules = Rules::new(config);
     let roots: Vec<PathBuf> = config
         .paths
         .iter()
         .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
         .collect();
-    let mut taken: Vec<DiscoveredFile> = files
-        .into_iter()
-        .filter_map(|file| {
-            let root = roots.iter().find(|root| file.starts_with(root))?;
-            let format = rules.accepts(file, root)?;
-            Some(DiscoveredFile {
+    let mut walk = Walk::default();
+    for file in files {
+        let Some(root) = roots.iter().find(|root| file.starts_with(root)) else {
+            continue;
+        };
+        match rules.accepts(file, root) {
+            Verdict::Take(format) => walk.files.push(DiscoveredFile {
                 path: file.clone(),
                 format,
                 real_path: file.clone(),
-            })
-        })
-        .collect();
-    taken.sort_by(|a, b| a.path.cmp(&b.path));
-    taken
+            }),
+            Verdict::TooBig(path) => walk.too_big.push(path),
+            Verdict::Skip => {}
+        }
+    }
+    walk.files.sort_by(|a, b| a.path.cmp(&b.path));
+    walk.too_big.sort();
+    walk
 }
 
 /// Whether `name` is the folder of a version control system's own files:
@@ -397,7 +473,10 @@ fn in_vcs_dir(path: &Path, root: &Path) -> bool {
 /// has open, which may not be on disk yet, and about files that appear
 /// while it runs.
 pub fn accepts(path: &Path, root: &Path, config: &WalkConfig) -> Option<String> {
-    Rules::new(config).accepts(path, root)
+    match Rules::new(config).accepts(path, root) {
+        Verdict::Take(format) => Some(format),
+        Verdict::TooBig(_) | Verdict::Skip => None,
+    }
 }
 
 /// Whether the ignore files leave `path` out of a walk from `root`, as they
@@ -477,6 +556,7 @@ fn detect_format(
     filter: &[String],
     formats_exts: &HashMap<String, Vec<String>>,
     formats_names: &HashMap<String, Vec<String>>,
+    read: bool,
 ) -> Option<String> {
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -502,6 +582,9 @@ fn detect_format(
     let fmt = cpd_tokenizer::formats::get_format_by_file_name(file_name)
         .or_else(|| cpd_tokenizer::formats::get_format_by_extension(ext))
         .or_else(|| {
+            if !read {
+                return None;
+            }
             let file = std::fs::File::open(path).ok()?;
             let reader = std::io::BufReader::new(file);
             let line = reader.lines().next()?.ok()?;
@@ -893,7 +976,7 @@ mod tests {
                 let rules = Rules::new(&config);
                 let root = Root::new(file, config.match_as.first());
                 let mut walked = Vec::new();
-                walk_dir(&root, &rules, &[], &mut walked);
+                walk_dir(&root, &rules, &[], &mut walked, &mut Vec::new());
                 (taken, cases) = (taken + walked.len(), cases + 1);
                 assert_eq!(
                     found(&walk(&config)),
@@ -965,7 +1048,13 @@ mod tests {
                 let rules = Rules::new(&config);
                 let mut walked = Vec::new();
                 for given in &paths {
-                    walk_dir(&Root::new(given, None), &rules, &[], &mut walked);
+                    walk_dir(
+                        &Root::new(given, None),
+                        &rules,
+                        &[],
+                        &mut walked,
+                        &mut Vec::new(),
+                    );
                 }
                 dedup_by_real_path(&mut walked);
                 let found_now = found(&walk(&config));
@@ -1027,6 +1116,40 @@ mod tests {
             "exactly at the limit"
         );
         assert_eq!(names(&config(None)), ["large.js", "small.js"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_over_max_size_is_named_when_nothing_else_leaves_it_out() {
+        let dir = temp_dir("max-size-named");
+        let big = "let x = 1;\n".repeat(100);
+        write(&dir, "small.js", "a;\n");
+        write(&dir, "large.js", &big);
+        write(&dir, "ignored.js", &big);
+        write(&dir, "data.bin", &big);
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            max_size: Some(100),
+            ignore_patterns: vec!["**/ignored.js".to_string()],
+            ..Default::default()
+        };
+        let named = |walk: Walk| -> Vec<String> {
+            walk.too_big
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        // No format and `--ignore` leave a file out whatever its size.
+        assert_eq!(named(walk_all(&config, &[])), ["large.js"]);
+        let canon = std::fs::canonicalize(&dir).unwrap();
+        let files = [
+            canon.join("small.js"),
+            canon.join("large.js"),
+            canon.join("ignored.js"),
+        ];
+        let taken = take_all_files(&files, &config);
+        assert_eq!(taken.files.len(), 1);
+        assert_eq!(named(taken), ["large.js"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1307,6 +1430,31 @@ mod tests {
             ["b.js"],
             "--pattern too"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_is_deterministic_across_repeated_runs() {
+        let dir = temp_dir("deterministic-walk");
+        for i in 0..24 {
+            let sub = match i % 3 {
+                0 => "a",
+                1 => "b",
+                _ => "c",
+            };
+            write(&dir, &format!("{sub}/file_{i:02}.py"), "def f(): pass\n");
+        }
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            ..Default::default()
+        };
+        let baseline: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+        assert_eq!(baseline.len(), 24);
+        assert!(baseline.windows(2).all(|w| w[0] <= w[1]));
+        for run in 0..20 {
+            let current: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+            assert_eq!(current, baseline, "walk order drifted on run {run}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -174,8 +174,11 @@ impl Changed {
         let was = match stored {
             // The user's file: --update-baseline wrote it, or it's committed.
             Some(file) if file.head.is_none() => return Ok(file),
+            // A version 1 file is built again, with the fingerprints of now.
             Some(file)
-                if file.head.as_ref() == Some(head) && file.scan.as_deref() == Some(scan_key) =>
+                if file.head.as_ref() == Some(head)
+                    && file.scan.as_deref() == Some(scan_key)
+                    && file.version == baseline::BASELINE_VERSION =>
             {
                 return Ok(file);
             }

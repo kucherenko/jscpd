@@ -22,7 +22,7 @@ inputs:
     required: false
     default: "5"
   max-lines:
-    description: "Maximum lines per block to consider"
+    description: "Skip files with more than N lines"
     required: false
     default: ""
   mode:

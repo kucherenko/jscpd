@@ -86,6 +86,7 @@ struct MergedConfig {
     update_baseline: bool,
     fail_on_new_clones: Option<u64>,
     fail_on_empty: bool,
+    new_only: bool,
     baseline_from_ref: Option<String>,
     changed: bool,
     changed_only: bool,
@@ -152,6 +153,7 @@ impl MergedConfig {
             update_baseline: opts.update_baseline,
             fail_on_new_clones: opts.fail_on_new_clones,
             fail_on_empty: opts.fail_on_empty,
+            new_only: opts.new_only,
             baseline_from_ref: opts.baseline_from_ref.clone(),
             changed: opts.changed,
             changed_only: opts.changed_only,
@@ -539,6 +541,8 @@ fn validate_baseline_flags(opts: &Options) -> Result<(), Exit> {
         Some(
             "--fail-on-new-clones requires --baseline <file>, --baseline-from-ref <ref> or --changed",
         )
+    } else if opts.new_only && !has_file && !has_ref {
+        Some("--new-only requires --baseline <file>, --baseline-from-ref <ref> or --changed")
     } else {
         None
     };
@@ -925,10 +929,20 @@ fn detect_and_report(
         .with_history(history.as_ref())
         .with_similar(&similar)
         .with_boundaries(boundary_report.as_ref());
-    let outcome = run_reporters(&plan, &reporter_opts, &clones, &ctx, &opts.output_dir);
+    // The totals, the threshold and the exit code stay those of every clone.
+    let new_clones: Vec<CpdClone>;
+    let listed = match opts.new_only {
+        true => {
+            new_clones = clones.iter().filter(|c| c.is_new).cloned().collect();
+            &new_clones
+        }
+        false => &clones,
+    };
+    let outcome = run_reporters(&plan, &reporter_opts, listed, &ctx, &opts.output_dir);
     if !plan.silent {
         print_time_and_tips(opts, elapsed);
     }
+    warn_skipped(opts, &run_result.skipped, &canonical_roots);
     exit_status(
         opts,
         &statistics,
@@ -956,24 +970,10 @@ fn canonical_roots(paths: &[PathBuf]) -> Vec<PathBuf> {
             }
         })
         .collect();
-    match common_ancestor(&roots) {
+    match cpd_core::paths::common_ancestor(&roots) {
         Some(common) => vec![common],
         None => roots,
     }
-}
-
-/// The deepest folder that holds every root; none for roots on two drives.
-fn common_ancestor(roots: &[PathBuf]) -> Option<PathBuf> {
-    let (first, rest) = roots.split_first()?;
-    let mut common = first.clone();
-    for root in rest {
-        while !root.starts_with(&common) {
-            if !common.pop() {
-                return None;
-            }
-        }
-    }
-    Some(common)
 }
 
 /// Make source ids scan-root-relative for display and SARIF, keeping the scan
@@ -1023,6 +1023,12 @@ fn apply_baseline(
         if let Some(update) = outcome.update {
             print_baseline_update(baseline_path, &update);
         }
+        if outcome.old_format && !opts.silent {
+            eprintln!(
+                "Baseline {} has the fingerprints of jscpd 5.4.3 and older, rewrite it with --update-baseline once, then edits of whitespace, comments and code next to a clone keep it known",
+                baseline_path.display()
+            );
+        }
     } else if let Some(base_ref) = &opts.baseline_from_ref {
         // Stateless variant: scan the base ref's tree with the same
         // configuration and compare against that ephemeral baseline.
@@ -1061,7 +1067,8 @@ fn apply_changed_baseline(
         changed.baseline(run_config, &key, own).map_err(fatal)?
     };
     let first = changed.touching(clones);
-    baseline::mark_new_first(clones, &fingerprints, &base, &first);
+    let matching = baseline::matching_fingerprints(clones, &base, &fingerprints);
+    baseline::mark_new_first(clones, &matching, &base, &first);
     baseline::apply_to_stats(clones, statistics);
     if opts.update_baseline {
         // The user's baseline: no commit in it, so it is kept as it is.
@@ -1069,7 +1076,7 @@ fn apply_changed_baseline(
         baseline::save(path, &rebuilt).map_err(fatal)?;
         print_baseline_update(
             changed::from_working_dir(path),
-            &baseline::diff(&base, &rebuilt),
+            &baseline::diff(&base, &baseline::build(&matching)),
         );
     }
     Ok(())
@@ -1099,6 +1106,7 @@ fn scan_options(opts: &Options) -> serde_json::Value {
         "update_baseline",
         "fail_on_new_clones",
         "fail_on_empty",
+        "new_only",
         "baseline_from_ref",
         "changed",
         "changed_only",
@@ -1215,7 +1223,7 @@ fn working_tree_point(
     opts: &Options,
     health: Option<&history::HealthScan>,
     dead_code: Option<&cpd_core::deadcode::Report>,
-    sources: &[cpd_core::models::SourceFile],
+    sources: &[cpd_core::models::SourceStats],
     clones: &[CpdClone],
     statistics: &Statistics,
     canonical_roots: &[PathBuf],
@@ -1352,6 +1360,65 @@ fn print_time_and_tips(opts: &Options, elapsed: std::time::Duration) {
     );
 }
 
+/// Names the files the scan left out for `--max-size` and `--max-lines`,
+/// on stderr: nothing in the reports says they were not scanned (#1351).
+fn warn_skipped(
+    opts: &Options,
+    skipped: &cpd_finder::orchestrate::Skipped,
+    canonical_roots: &[PathBuf],
+) {
+    let limit = |bytes: u64| match bytes {
+        b if b >= 1 << 20 && b % (1 << 20) == 0 => format!("{}mb", b >> 20),
+        b if b >= 1 << 10 && b % (1 << 10) == 0 => format!("{}kb", b >> 10),
+        b => format!("{b} bytes"),
+    };
+    let warnings = [
+        (
+            &skipped.too_big,
+            format!(
+                "larger than --max-size {}",
+                limit(opts.max_size.unwrap_or_default())
+            ),
+        ),
+        (
+            &skipped.too_long,
+            format!(
+                "with more than --max-lines {} lines",
+                opts.max_lines.unwrap_or_default()
+            ),
+        ),
+    ];
+    for (ids, why) in warnings {
+        if !ids.is_empty() {
+            let names: Vec<String> = ids
+                .iter()
+                .map(|id| display_source_path(id, opts.absolute, canonical_roots))
+                .collect();
+            eprintln!("{}", skipped_warning(&names, &why));
+        }
+    }
+}
+
+/// One warning line for the files `names` skipped for `why`: the first few
+/// names, and how many more.
+fn skipped_warning(names: &[String], why: &str) -> String {
+    const SHOWN: usize = 5;
+    let count = match names.len() {
+        1 => "1 file".to_string(),
+        n => format!("{n} files"),
+    };
+    let mut listed = names
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if names.len() > SHOWN {
+        listed.push_str(&format!(" and {} more", names.len() - SHOWN));
+    }
+    format!("Warning: jscpd skipped {count} {why}: {listed}")
+}
+
 /// How a completed run exits, after its reports were written.
 fn exit_status(
     opts: &Options,
@@ -1485,29 +1552,33 @@ fn relativize_to_scan_root(
     fragment.source_id = strip_dot_prefix(&fragment.source_id);
 }
 
-/// The folder SARIF file paths start from when a scan path lies inside it
-/// (#1353): the working directory, or with --git-root the root of the
+/// The folder SARIF and CodeClimate file paths start from when a scan path
+/// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
-/// `packages/app/src/a.ts` where GitHub code scanning looks for it.
+/// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
+/// None when a scan path is above that folder or all are outside it.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .ok()?;
-    if !opts.git_root {
-        return Some(cwd);
-    }
-    match find_vcs_root(&cwd) {
-        Some((root, _)) => Some(root),
+    let base = match find_vcs_root(&cwd).filter(|_| opts.git_root) {
+        Some((root, _)) => root,
+        None if !opts.git_root => cwd,
         None => {
-            if opts.reporters.iter().any(|r| r == "sarif") {
+            if opts
+                .reporters
+                .iter()
+                .any(|r| matches!(r.as_str(), "sarif" | "codeclimate" | "gitlab"))
+            {
                 eprintln!(
-                    "Warning: --git-root: {} is not in a git repository, SARIF paths start there",
+                    "Warning: --git-root: {} is not in a git repository, report paths start there",
                     cwd.display()
                 );
             }
-            Some(cwd)
+            cwd
         }
-    }
+    };
+    cpd_core::paths::report_base(base, &opts.paths)
 }
 
 /// What the nearest version control folder above a path belongs to.
@@ -1695,17 +1766,6 @@ mod tests {
         relativize_to_scan_root(&mut frag, &roots);
         assert_eq!(frag.source_id, "frontend/src/foo.rs");
         assert_eq!(frag.source_root.as_deref(), Some("/project"));
-    }
-
-    #[test]
-    fn several_roots_show_paths_from_the_folder_that_holds_them() {
-        let roots =
-            |paths: &[&str]| common_ancestor(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
-        assert_eq!(roots(&["/p/dir-a", "/p/dir-b"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p", "/p/src"]), Some(PathBuf::from("/p")));
-        assert_eq!(roots(&["/p/src"]), Some(PathBuf::from("/p/src")));
-        assert_eq!(roots(&["/a/x", "/b/y"]), Some(PathBuf::from("/")));
-        assert_eq!(roots(&[]), None);
     }
 
     #[test]

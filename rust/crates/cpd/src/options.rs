@@ -63,6 +63,8 @@ pub struct Options {
     pub update_baseline: bool,
     pub fail_on_new_clones: Option<u64>,
     pub fail_on_empty: bool,
+    /// `--new-only`: the reports list the new clones only.
+    pub new_only: bool,
     pub baseline_from_ref: Option<String>,
     /// `--changed`, also on when `--changed-only` is.
     pub changed: bool,
@@ -74,7 +76,7 @@ pub struct Options {
     pub workers: Option<usize>,
     pub no_colors: bool,
     pub absolute: bool,
-    /// SARIF paths start at the repository root, not the working directory.
+    /// SARIF and CodeClimate paths start at the repository root, not the working directory.
     pub git_root: bool,
     pub ignore_case: bool,
     pub ignore_identifiers: bool,
@@ -319,6 +321,7 @@ impl Options {
             update_baseline: cli.update_baseline,
             fail_on_new_clones: cli.fail_on_new_clones.or(config.fail_on_new_clones),
             fail_on_empty: cli.fail_on_empty || config.fail_on_empty.unwrap_or(false),
+            new_only: cli.new_only || config.new_only.unwrap_or(false),
             baseline_from_ref: cli
                 .baseline_from_ref
                 .clone()
@@ -331,7 +334,7 @@ impl Options {
             no_gitignore: cli.no_gitignore || config.no_gitignore.unwrap_or(false),
             follow_symlinks: cli.follow_symlinks || config.follow_symlinks.unwrap_or(false),
             max_size,
-            workers: cli.workers,
+            workers: cli.workers.filter(|&n| n > 0),
             no_colors: cli.no_colors
                 || config.no_colors.unwrap_or(false)
                 || env_disables_colors(

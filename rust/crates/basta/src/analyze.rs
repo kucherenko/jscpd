@@ -32,6 +32,9 @@ pub struct RunResult {
     /// Each directory is relative to its scan root, empty for the root itself,
     /// or absolute when the framework is outside the scan.
     pub frameworks: Vec<DetectedFramework>,
+    /// The folders the finding paths start from: the scan root, or the folder
+    /// that holds them all when there are several.
+    pub roots: Vec<PathBuf>,
 }
 
 /// Run dead-code detection over the configured paths.
@@ -50,6 +53,7 @@ pub fn run_also_without_rust(config: &BastaConfig) -> (RunResult, Option<Report>
 /// [`run`], keeping the report before the Rust findings when `keep` says so.
 fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) {
     let roots = canonical_roots(&config.paths);
+    let report_roots = report_roots(&roots);
     let discovered = discover(config);
 
     // Read every file in parallel. A file that is not valid UTF-8 is kept as
@@ -76,6 +80,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
                     analyzer,
                     source,
                     format: file.format,
+                    report_path: display_path(&file.path, &report_roots),
                     display,
                     real_path: file.real_path,
                 })
@@ -88,7 +93,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
     let mut analyzed = analyzed;
     analyzed.sort_by(|a, b| a.display.cmp(&b.display));
 
-    let modules: Vec<Module> = analyzed
+    let mut modules: Vec<Module> = analyzed
         .iter()
         .enumerate()
         .map(|(index, file)| Module {
@@ -165,6 +170,12 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
         }
     }
 
+    // Entry globs and frameworks are matched from each scan root; a report
+    // needs names that tell the `src/util.ts` of two roots apart.
+    for (module, file) in modules.iter_mut().zip(&analyzed) {
+        module.path.clone_from(&file.report_path);
+    }
+
     let total_lines: u32 = modules.iter().map(|m| m.lines).sum();
     let inputs: Vec<ModuleInput> = modules
         .into_iter()
@@ -214,6 +225,7 @@ fn run_keeping(config: &BastaConfig, keep: bool) -> (RunResult, Option<Report>) 
                 directory: PathBuf::from(display_path(&framework.directory, &roots)),
             })
             .collect(),
+        roots: report_roots,
     };
     (result, without_rust)
 }
@@ -224,7 +236,10 @@ struct Analyzed {
     /// analyzed.
     source: Option<String>,
     format: String,
+    /// The path from the file's own scan root, for matching globs.
     display: String,
+    /// The path findings carry.
+    report_path: String,
     real_path: PathBuf,
     analyzer: &'static dyn Analyzer,
     traits: crate::model::ModuleTraits,
@@ -285,7 +300,16 @@ fn canonical_roots(paths: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// The scan-root-relative path a report shows, with `/` separators so a
+/// Several roots give way to the folder that holds them all, as in a clone
+/// report; roots on two drives have none and stay as they are.
+pub(crate) fn report_roots(roots: &[PathBuf]) -> Vec<PathBuf> {
+    match cpd_core::paths::common_ancestor(roots) {
+        Some(common) => vec![common],
+        None => roots.to_vec(),
+    }
+}
+
+/// The root-relative path a report shows, with `/` separators so a
 /// report reads the same on every platform.
 fn display_path(path: &Path, roots: &[PathBuf]) -> String {
     let relative = roots

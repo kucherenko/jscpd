@@ -477,3 +477,192 @@ fn a_format_dead_code_cannot_analyze_is_refused_rather_than_scanning_nothing() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("selected no format"), "{stderr}");
 }
+
+/// An empty folder in the temporary directory, removed when dropped.
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("basta-cli-{name}-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// Two packages, each with a dead export in its own `src/util.ts`.
+fn two_packages(test: &str) -> TempDir {
+    let tree = TempDir::new(test);
+    std::fs::create_dir(tree.path().join(".git")).unwrap();
+    for package in ["a", "b"] {
+        let src = tree.path().join("packages").join(package).join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("index.ts"), "import './util';\n").unwrap();
+        std::fs::write(
+            src.join("util.ts"),
+            format!("export function dead() {{\n  return '{package}';\n}}\n"),
+        )
+        .unwrap();
+    }
+    tree
+}
+
+/// The file paths and fingerprints of the CodeClimate report, and the file
+/// paths of the SARIF one, for a run in `cwd`.
+fn ci_reports(cwd: &std::path::Path, args: &[&str]) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let out_dir = TempDir(cwd.join("report"));
+    let out = Command::new(cpd_bin())
+        .current_dir(cwd)
+        .args(["--dead-code", "--no-tips", "-r", "codeclimate,sarif", "-o"])
+        .arg(out_dir.path())
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let read = |name: &str| -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(out_dir.path().join(name)).unwrap()).unwrap()
+    };
+    let strings = |values: &serde_json::Value, pointer: &str| -> Vec<String> {
+        let values = values.as_array().unwrap().iter();
+        values
+            .map(|v| v.pointer(pointer).unwrap().as_str().unwrap().to_string())
+            .collect()
+    };
+    let climate = read("basta-codeclimate.json");
+    let sarif = read("basta-report.sarif");
+    (
+        strings(&climate, "/location/path"),
+        strings(&climate, "/fingerprint"),
+        strings(
+            &sarif["runs"][0]["results"],
+            "/locations/0/physicalLocation/artifactLocation/uri",
+        ),
+    )
+}
+
+#[test]
+fn ci_reports_name_files_from_the_working_directory_or_the_git_root() {
+    let tree = two_packages("roots");
+    let root = tree.path();
+    let package = &root.join("packages/a");
+    for (cwd, args, expected) in [
+        (root, vec!["packages/a/src"], "packages/a/src/util.ts"),
+        (package, vec!["src"], "src/util.ts"),
+        (package, vec!["src", "--git-root"], "packages/a/src/util.ts"),
+        // No path is the working directory.
+        (package, vec![], "src/util.ts"),
+        (package, vec!["--git-root"], "packages/a/src/util.ts"),
+        // Outside the working directory: the path from the scan root.
+        (package, vec!["../b"], "src/util.ts"),
+    ] {
+        let (climate, fingerprints, sarif) = ci_reports(cwd, &args);
+        assert_eq!(climate, [expected], "{args:?}");
+        assert_eq!(sarif, [expected], "{args:?}");
+        // The alerts a code host already has stay the same alerts.
+        let path = if args.iter().all(|a| *a != "src" && *a != "packages/a/src") {
+            "src/util.ts"
+        } else {
+            "util.ts"
+        };
+        assert_eq!(fingerprints, [format!("unused-export:{path}::dead")]);
+    }
+}
+
+#[test]
+fn findings_of_several_paths_are_told_apart() {
+    let tree = two_packages("paths");
+    let paths: [&str; 2] = ["packages/a/src", "packages/b/src"];
+    let (climate, fingerprints, sarif) = ci_reports(tree.path(), &paths);
+    let expected = ["packages/a/src/util.ts", "packages/b/src/util.ts"];
+    assert_eq!(climate, expected);
+    assert_eq!(sarif, expected);
+    assert_ne!(fingerprints[0], fingerprints[1]);
+
+    // The source shown is that of the finding's own file, also when the
+    // working directory has a file at the same relative path.
+    std::fs::create_dir_all(tree.path().join("a/src")).unwrap();
+    std::fs::write(tree.path().join("a/src/util.ts"), "// decoy\n\n\n").unwrap();
+    let out = Command::new(cpd_bin())
+        .current_dir(tree.path())
+        .args([
+            "--dead-code",
+            "--no-tips",
+            "--no-colors",
+            "-r",
+            "console-full",
+        ])
+        .args(paths)
+        .output()
+        .unwrap();
+    let text = stdout(&out);
+    let (_, a) = text.split_once("a/src/util.ts").expect(&text);
+    let (a, b) = a.split_once("b/src/util.ts").expect(&text);
+    assert!(
+        a.contains("return 'a'") && !a.contains("return 'b'"),
+        "{text}"
+    );
+    assert!(
+        b.contains("return 'b'") && !b.contains("return 'a'"),
+        "{text}"
+    );
+
+    // One of the folders outside the working directory.
+    let package = tree.path().join("packages/a");
+    let (climate, _, sarif) = ci_reports(&package, &[".", "../b"]);
+    assert_eq!(climate, ["src/util.ts", "b/src/util.ts"]);
+    assert_eq!(sarif, climate);
+    // A folder above it: every path starts at that folder.
+    let above = ["a/src/util.ts", "b/src/util.ts"];
+    for args in [vec![".."], vec!["..", "."]] {
+        let (climate, _, sarif) = ci_reports(&package, &args);
+        assert_eq!(climate, above, "{args:?}");
+        assert_eq!(sarif, above, "{args:?}");
+    }
+    let (climate, _, sarif) = ci_reports(&package, &[".", "../b", "--git-root"]);
+    assert_eq!(climate, expected);
+    assert_eq!(sarif, expected);
+}
+
+#[test]
+fn an_entry_glob_still_matches_from_each_path() {
+    let tree = two_packages("entry");
+    let (climate, _, _) = ci_reports(
+        tree.path(),
+        &["packages/a/src", "packages/b/src", "--entry", "util.ts"],
+    );
+    assert!(climate.is_empty(), "{climate:?}");
+}
+
+#[test]
+fn clone_reports_of_a_folder_above_the_working_directory_start_there() {
+    let tree = TempDir::new("above");
+    let body: String = (0..40)
+        .map(|i| format!("export const value{i} = compute({i}, 'name{i}');\n"))
+        .collect();
+    for folder in ["src", "tools/src"] {
+        std::fs::create_dir_all(tree.path().join(folder)).unwrap();
+        std::fs::write(tree.path().join(folder).join("a.ts"), &body).unwrap();
+    }
+    let out_dir = TempDir::new("above-report");
+    let out = Command::new(cpd_bin())
+        .current_dir(tree.path().join("tools"))
+        .args(["..", "--no-tips", "-r", "codeclimate", "-o"])
+        .arg(out_dir.path())
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report =
+        std::fs::read_to_string(out_dir.path().join("gl-code-quality-report.json")).unwrap();
+    assert!(report.contains("\"tools/src/a.ts\""), "{report}");
+    assert!(report.contains("\"src/a.ts\""), "{report}");
+}

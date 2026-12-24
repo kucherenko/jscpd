@@ -7,6 +7,7 @@
 // filesystem path; cpd-finder (blame) and cpd-reporter both rely on them.
 
 use crate::models::Fragment;
+use std::path::PathBuf;
 
 /// Strip a `:format` suffix from a source id so it can be used as a real path.
 ///
@@ -54,10 +55,52 @@ pub fn resolve_fragment_path(fragment: &Fragment) -> String {
     }
 }
 
+/// The deepest folder that holds every root; none for roots on two drives.
+pub fn common_ancestor(roots: &[PathBuf]) -> Option<PathBuf> {
+    let (first, rest) = roots.split_first()?;
+    let mut common = first.clone();
+    for root in rest {
+        while !root.starts_with(&common) {
+            if !common.pop() {
+                return None;
+            }
+        }
+    }
+    Some(common)
+}
+
+/// `base` when report paths can start there: a scan path lies inside it and
+/// none is a folder above it. A scan of `..` has files on both sides of the
+/// working directory, and `tools/src/a.ts` cut to `src/a.ts` would read as
+/// the `src/a.ts` next to `tools`. No scan paths mean the working directory.
+pub fn report_base(base: PathBuf, scan_paths: &[PathBuf]) -> Option<PathBuf> {
+    let default = [PathBuf::from(".")];
+    let paths: Vec<PathBuf> = match scan_paths {
+        [] => &default,
+        _ => scan_paths,
+    }
+    .iter()
+    .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+    .collect();
+    let above = |p: &PathBuf| *p != base && base.starts_with(p);
+    (paths.iter().any(|p| p.starts_with(&base)) && !paths.iter().any(above)).then_some(base)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::models::Location;
+
+    #[test]
+    fn several_roots_show_paths_from_the_folder_that_holds_them() {
+        let roots =
+            |paths: &[&str]| common_ancestor(&paths.iter().map(PathBuf::from).collect::<Vec<_>>());
+        assert_eq!(roots(&["/p/dir-a", "/p/dir-b"]), Some(PathBuf::from("/p")));
+        assert_eq!(roots(&["/p", "/p/src"]), Some(PathBuf::from("/p")));
+        assert_eq!(roots(&["/p/src"]), Some(PathBuf::from("/p/src")));
+        assert_eq!(roots(&["/a/x", "/b/y"]), Some(PathBuf::from("/")));
+        assert_eq!(roots(&[]), None);
+    }
 
     fn frag(source_id: &str, source_root: Option<&str>) -> Fragment {
         let loc = Location {

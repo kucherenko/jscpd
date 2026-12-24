@@ -256,7 +256,7 @@ pub struct Cli {
     #[arg(long, short = 'l')]
     pub min_lines: Option<usize>,
 
-    /// Maximum number of lines per block to consider
+    /// Skip files with more than MAX_LINES lines
     #[arg(long, short = 'x')]
     pub max_lines: Option<usize>,
 
@@ -443,6 +443,12 @@ pub struct Cli {
     #[arg(long)]
     pub fail_on_empty: bool,
 
+    /// List only the new clones in the reports of a run with --baseline,
+    /// --baseline-from-ref or --changed; the totals, --threshold and the
+    /// exit code still count every clone
+    #[arg(long)]
+    pub new_only: bool,
+
     /// Compare against an ephemeral baseline built from a git ref's tree
     /// (e.g. origin/main): the base ref is scanned with the same
     /// configuration and clones absent from it are reported as new
@@ -479,7 +485,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -491,7 +497,7 @@ pub struct Cli {
     #[arg(long, short = 'a')]
     pub absolute: bool,
 
-    /// Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning finds the files. Outside a repository the paths start at the working directory
+    /// Start the file paths of the SARIF and CodeClimate reports at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning and GitLab find the files. Outside a repository the paths start at the working directory
     #[arg(long)]
     pub git_root: bool,
 
@@ -768,6 +774,8 @@ pub struct ConfigFile {
     pub fail_on_new_clones: Option<u64>,
     #[serde(alias = "fail-on-empty")]
     pub fail_on_empty: Option<bool>,
+    #[serde(alias = "new-only")]
+    pub new_only: Option<bool>,
     #[serde(alias = "baseline-from-ref")]
     pub baseline_from_ref: Option<String>,
     pub blame: Option<bool>,
@@ -1199,6 +1207,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "baseline",
     "failOnNewClones",
     "failOnEmpty",
+    "newOnly",
     "baselineFromRef",
     "blame",
     "noGitignore",
@@ -1245,6 +1254,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
+    "new-only",
     "baseline-from-ref",
     "history",
     "historySince",
@@ -4231,5 +4241,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
+    #[test]
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }

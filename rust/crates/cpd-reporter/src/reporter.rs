@@ -23,9 +23,9 @@ pub struct ReporterOptions {
     /// extension. Aggregators that run several linters into one directory need
     /// this to avoid clobbering each other's `jscpd-report.json` (#1015).
     pub report_name: String,
-    /// The folder the file paths of the SARIF report start from when a scan
-    /// path lies inside it: the working directory, or with --git-root the
-    /// root of its repository. None starts them at each scan path.
+    /// The folder the file paths of the SARIF and CodeClimate reports start
+    /// from when a scan path lies inside it: the working directory, or with
+    /// --git-root the root of its repository. None starts them at each scan path.
     pub sarif_root: Option<PathBuf>,
 }
 
