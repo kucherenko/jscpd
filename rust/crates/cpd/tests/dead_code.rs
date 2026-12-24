@@ -701,7 +701,7 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
     const ASTRO: &str = "import plugin from './src/used.mjs';\nexport default { plugin };\n";
     // What the config is, the files around `src`, and the ones in it.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
-    let cases: [Case; 9] = [
+    let cases: [Case; 11] = [
         (
             "only the imported name is used",
             &[
@@ -788,6 +788,26 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
                     "import { used } from './src/used';\nused();\n",
                 ),
                 ("src/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "a file outside the scan with a namesake in it",
+            &[
+                ("astro.config.mjs", "import './shared/task.mjs';\n"),
+                ("shared/task.mjs", "console.log(1);\n"),
+                ("src/shared/task.mjs", "console.log(2);\n"),
+            ],
+            &["src"],
+        ),
+        (
+            "a pattern over the scanned folder",
+            &[
+                (
+                    "astro.config.mjs",
+                    "const load = (name) => import(`./src/${name}.mjs`);\nexport default { load };\n",
+                ),
+                ("src/used.mjs", PLUGIN),
             ],
             &["src"],
         ),

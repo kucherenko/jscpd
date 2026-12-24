@@ -106,9 +106,10 @@ impl Analyzer for JsAnalyzer {
             return Vec::new();
         };
         let directory = normalize(&from_dir.join(directory));
-        // A glob that resolved to a scan root would make the whole project an
-        // edge of one import; a bundler would refuse it too.
-        if index.roots().iter().any(|root| root == &directory) {
+        // A glob that resolved to the scan root around the importer would make
+        // the whole project an edge of one import; a bundler would refuse it
+        // too. A config above the root names one folder of its project.
+        if importer.starts_with(&directory) && index.roots().contains(&directory) {
             return Vec::new();
         }
         // `*` stays within one path segment, as it does for the bundler, so
