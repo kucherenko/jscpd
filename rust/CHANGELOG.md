@@ -22,6 +22,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--ignore` with the name of a folder left nothing out.** `jscpd src --ignore node_modules`, `--ignore src/gen` and `--ignore './src/gen/**'` skipped the folder in 4.x, while 5.x scanned it without a word: a glob was only compared with whole file paths, and a leading `./` never matched. A glob now also leaves out the files of a folder it matches below the scan path. A folder given as the scan path is still scanned, as in 4.x. An empty glob, as in `--ignore "$UNSET"` or after a trailing comma, no longer leaves out every file. An absolute glob matches a relative scan path too: `jscpd src --ignore "$PWD/src/gen"`. ([#1416](https://github.com/kucherenko/jscpd/pull/1416), [#1426](https://github.com/kucherenko/jscpd/pull/1426), thanks [@arturict](https://github.com/arturict))
 
+- **The XML report counted one line too few per clone.** A clone of lines 2 to 5 was written as `<duplication lines="3">`, while the console and JSON reports say 4. The XML report now uses the same count as the console, so lines inside a clone that do not match are left out as well.
+
 ### Other
 
 - **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))

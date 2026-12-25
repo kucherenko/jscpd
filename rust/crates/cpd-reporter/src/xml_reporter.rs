@@ -98,13 +98,8 @@ impl Reporter for XmlReporter {
             .map_err(|e| ReporterError::Format(e.to_string()))?;
 
         for clone in clones {
-            let lines = clone
-                .fragment_a
-                .end
-                .line
-                .saturating_sub(clone.fragment_a.start.line);
             let mut dup = BytesStart::new("duplication");
-            dup.push_attribute(("lines", lines.to_string().as_str()));
+            dup.push_attribute(("lines", clone.matched_lines().to_string().as_str()));
             writer
                 .write_event(Event::Start(dup))
                 .map_err(|e| ReporterError::Format(e.to_string()))?;
@@ -224,6 +219,20 @@ mod tests {
             "XML must not contain endline attribute (TS compat)"
         );
         parse_report(&content);
+    }
+
+    #[test]
+    fn lines_counts_both_ends_and_leaves_out_unmatched_lines() {
+        let dir = tmp_dir("xml-lines");
+        let text = "one\ntwo\nthree\nfour\nfive\n";
+        let frag_a = file_fragment(&dir, "a.js", text, 2, 5);
+        let frag_b = file_fragment(&dir, "b.js", text, 2, 5);
+        let exact = CpdClone::exact("javascript", frag_a, frag_b, 50);
+        let mut gapped = exact.clone();
+        gapped.unmatched_lines[0] = 1;
+        let content = report_xml(&dir, &[exact, gapped]);
+        assert!(content.contains(r#"<duplication lines="4">"#), "{content}");
+        assert!(content.contains(r#"<duplication lines="3">"#), "{content}");
     }
 
     #[test]
