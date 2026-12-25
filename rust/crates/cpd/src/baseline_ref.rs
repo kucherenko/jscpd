@@ -21,33 +21,182 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 /// Build an in-memory baseline from the clones present in `git_ref`'s tree,
 /// scanned with the same configuration as the current run.
 pub fn baseline_from_ref(git_ref: &str, run_config: &RunConfig) -> Result<BaselineFile, String> {
-    let repo_root = repo_of(&run_config.paths, "--baseline-from-ref")?;
+    let repo = repo_of(&run_config.paths, "--baseline-from-ref")?;
+    baseline_from_repo_ref(&repo, git_ref, run_config)
+}
 
+/// [`baseline_from_ref`] when the repository is already resolved.
+pub(crate) fn baseline_from_repo_ref(
+    repo: &Repo,
+    git_ref: &str,
+    run_config: &RunConfig,
+) -> Result<BaselineFile, String> {
     check_revision("--baseline-from-ref", git_ref)?;
-    verify_ref(&repo_root, git_ref)?;
+    let resolved = repo.resolve_commit(git_ref, "--baseline-from-ref")?;
 
-    let worktree = Worktree::add(&repo_root, git_ref)?;
-    scan_base_tree(run_config, &repo_root, worktree.path())
+    let worktree = Worktree::add(&repo.git_dir, &resolved)?;
+    scan_base_tree(run_config, &repo.root, worktree.path())
 }
 
 pub(crate) fn git(repo_root: &Path) -> Command {
     cpd_finder::git::command(repo_root)
 }
 
-/// The git repository of the first scan path. `flag` names the option in
-/// error messages. A jj workspace counts when it is colocated with git: the
-/// git commands behind these options need its `.git`.
-pub(crate) fn repo_of(paths: &[PathBuf], flag: &str) -> Result<PathBuf, String> {
+/// The repository of a scan: its working tree root and the git directory
+/// `git -C` operates on. For a git checkout (including a colocated jj
+/// workspace) both are the same folder; for a non-colocated jj workspace
+/// `root` holds `.jj` and `git_dir` is its bare internal git store.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Repo {
+    pub(crate) root: PathBuf,
+    pub(crate) git_dir: PathBuf,
+    pub(crate) kind: crate::Vcs,
+}
+
+impl Repo {
+    pub(crate) fn git(&self) -> Command {
+        git(&self.git_dir)
+    }
+
+    /// The commit `HEAD` (or `first_parent(@)` in a non-colocated jj
+    /// workspace) points at; `None` before the first commit.
+    pub(crate) fn head_commit(
+        &self,
+        ignore_working_copy: bool,
+        flag: &str,
+    ) -> Result<Option<String>, String> {
+        match self.kind {
+            crate::Vcs::Git => Ok(git_rev_parse_commit(&self.git_dir, "HEAD")),
+            crate::Vcs::Jj => cpd_finder::jj::head_commit(&self.root, ignore_working_copy, flag),
+        }
+    }
+
+    /// Resolve a single revision reference to a commit ref/hash valid in
+    /// `self.git_dir`.
+    pub(crate) fn resolve_commit(&self, rev: &str, flag: &str) -> Result<String, String> {
+        match self.kind {
+            crate::Vcs::Git => {
+                verify_ref(&self.git_dir, rev, flag)?;
+                Ok(rev.to_string())
+            }
+            crate::Vcs::Jj => self.resolve_jj_commit(rev, false, flag),
+        }
+    }
+
+    /// Resolve a revision or `A..B` / `A...B` range for `git log` in
+    /// `self.git_dir`.
+    pub(crate) fn resolve_range(&self, range: &str, flag: &str) -> Result<String, String> {
+        match self.kind {
+            crate::Vcs::Git => Ok(range.to_string()),
+            crate::Vcs::Jj => match split_range(range) {
+                Some((left, sep, right)) => {
+                    let left_rev = if left.is_empty() { "HEAD" } else { left };
+                    let right_rev = if right.is_empty() { "HEAD" } else { right };
+                    check_revision(flag, left_rev)?;
+                    check_revision(flag, right_rev)?;
+                    let left_sha = self.resolve_jj_commit(left_rev, false, flag)?;
+                    // Only skip snapshotting on the right endpoint when the
+                    // left endpoint actually ran `jj` (a full hex hash takes
+                    // the git fast path without snapshotting `@`).
+                    let right_ignore_wc = !is_full_hex_hash(left_rev);
+                    let right_sha = self.resolve_jj_commit(right_rev, right_ignore_wc, flag)?;
+                    Ok(format!("{left_sha}{sep}{right_sha}"))
+                }
+                None => self.resolve_jj_commit(range, false, flag),
+            },
+        }
+    }
+
+    fn resolve_jj_commit(
+        &self,
+        rev: &str,
+        ignore_working_copy: bool,
+        flag: &str,
+    ) -> Result<String, String> {
+        // Fast path: full commit hash already present in the bare git store
+        // (e.g. `Changed::scan_head` passing the resolved `@-` commit id).
+        if is_full_hex_hash(rev)
+            && !rev.bytes().all(|b| b == b'0')
+            && let Some(commit) = git_rev_parse_commit(&self.git_dir, rev)
+        {
+            return Ok(commit);
+        }
+
+        // `HEAD` maps to `first_parent(@)` in a non-colocated jj workspace,
+        // where `.jj/repo/store/git/HEAD` does not track the working copy's parent.
+        if rev == "HEAD" {
+            return cpd_finder::jj::head_commit(&self.root, ignore_working_copy, flag)?.ok_or_else(
+                || {
+                    format!(
+                        "{flag}: jj workspace {} has no parent commit yet",
+                        self.root.display()
+                    )
+                },
+            );
+        }
+
+        // Git ancestry suffixes (`HEAD~1`, `main~2`, `feature^1`) must be split
+        // before calling `jj`: in jj revsets `x~y` is set difference, so
+        // `feature~1` would otherwise be parsed as `feature ~ 1` instead of
+        // `feature`'s parent.
+        if let Some((base, suffix)) = split_git_ancestry_suffix(rev) {
+            let base_sha = self.resolve_jj_commit(base, ignore_working_copy, flag)?;
+            let expr = format!("{base_sha}{suffix}");
+            return git_rev_parse_commit(&self.git_dir, &expr).ok_or_else(|| {
+                format!(
+                    "{flag}: revision '{rev}' not found in {}",
+                    self.root.display()
+                )
+            });
+        }
+
+        match cpd_finder::jj::resolve_revset_single(&self.root, rev, ignore_working_copy, flag) {
+            cpd_finder::jj::ResolveCommit::Found(sha) => git_rev_parse_commit(&self.git_dir, &sha)
+                .ok_or_else(|| {
+                    format!(
+                        "{flag}: jj commit '{rev}' ({sha}) not found in git store {}",
+                        self.git_dir.display()
+                    )
+                }),
+            cpd_finder::jj::ResolveCommit::Ambiguous => Err(format!(
+                "{flag}: jj revset '{rev}' matched multiple commits in {}",
+                self.root.display()
+            )),
+            cpd_finder::jj::ResolveCommit::Unavailable(err) => Err(err),
+            cpd_finder::jj::ResolveCommit::Missing(_) => {
+                if let Some(commit) = git_rev_parse_commit(&self.git_dir, rev) {
+                    return Ok(commit);
+                }
+                Err(format!(
+                    "{flag}: revision '{rev}' not found in {}",
+                    self.root.display()
+                ))
+            }
+        }
+    }
+}
+
+/// The repository of the first scan path. `flag` names the option in error
+/// messages. Works for git checkouts (including colocated jj workspaces) and
+/// non-colocated git-backed jj workspaces (including secondary workspaces).
+pub(crate) fn repo_of(paths: &[PathBuf], flag: &str) -> Result<Repo, String> {
     let first = paths
         .first()
         .ok_or_else(|| format!("{flag}: no scan paths given"))?;
     match crate::find_vcs_root(first) {
-        Some((root, crate::Vcs::Git)) => Ok(root),
-        Some((_, crate::Vcs::Jj)) => Err(format!(
-            "{flag}: {} is a jj workspace that is not colocated with git; {flag} needs a .git \
-             checkout (`jj git colocation enable`)",
-            first.display()
-        )),
+        Some((root, crate::Vcs::Git)) => Ok(Repo {
+            git_dir: root.clone(),
+            root,
+            kind: crate::Vcs::Git,
+        }),
+        Some((root, crate::Vcs::Jj)) => {
+            let git_dir = cpd_finder::jj::git_store(&root).map_err(|e| format!("{flag}: {e}"))?;
+            Ok(Repo {
+                root,
+                git_dir,
+                kind: crate::Vcs::Jj,
+            })
+        }
         None => Err(format!(
             "{flag}: {} is not inside a git repository",
             first.display()
@@ -80,22 +229,113 @@ pub(crate) fn check_revision(flag: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_ref(repo_root: &Path, git_ref: &str) -> Result<(), String> {
-    let output = git(repo_root)
+fn verify_ref(git_dir: &Path, git_ref: &str, flag: &str) -> Result<(), String> {
+    let output = git(git_dir)
         .args(["rev-parse", "--verify", "--quiet"])
         .arg(format!("{}^{{commit}}", git_ref))
         .output()
-        .map_err(|e| format!("--baseline-from-ref: failed to run git: {}", e))?;
+        .map_err(|e| format!("{flag}: failed to run git: {}", e))?;
     if !output.status.success() {
         return Err(format!(
-            "--baseline-from-ref: git ref '{}' not found in {} — in shallow CI checkouts fetch \
+            "{flag}: git ref '{}' not found in {} — in shallow CI checkouts fetch \
              the base ref first (e.g. `git fetch origin main`, or actions/checkout with \
              `fetch-depth: 0`)",
             git_ref,
-            repo_root.display()
+            git_dir.display()
         ));
     }
     Ok(())
+}
+
+fn git_rev_parse_commit(git_dir: &Path, rev: &str) -> Option<String> {
+    if cpd_finder::git::looks_like_option(rev) {
+        return None;
+    }
+    let output = git(git_dir)
+        .args(["rev-parse", "--verify", "--quiet"])
+        .arg(format!("{rev}^{{commit}}"))
+        .output()
+        .ok()?;
+    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    (output.status.success() && !commit.is_empty()).then_some(commit)
+}
+
+fn is_full_hex_hash(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Split a trailing Git ancestry chain (`~`, `~N`, `^`, `^N`, e.g. `main~2`,
+/// `feature~1^1`) from its base revision. Requires no whitespace before `~`/`^`
+/// so `jj` set-difference revsets like `a ~ b` are left untouched.
+fn split_git_ancestry_suffix(rev: &str) -> Option<(&str, &str)> {
+    let bytes = rev.as_bytes();
+    let mut end = bytes.len();
+    let mut split = end;
+    while end > 0 {
+        let mut i = end;
+        while i > 0 && bytes[i - 1].is_ascii_digit() {
+            i -= 1;
+        }
+        if i > 1 && matches!(bytes[i - 1], b'~' | b'^') && !bytes[i - 2].is_ascii_whitespace() {
+            split = i - 1;
+            end = split;
+        } else {
+            break;
+        }
+    }
+    (split < bytes.len() && split > 0).then(|| rev.split_at(split))
+}
+
+/// Split a `A..B` or `A...B` revision range only at top-level (outside
+/// parentheses and double quotes) so jj revsets like `roots(main..@)` stay
+/// intact while `roots(main..@)..@` splits at the outer `..`. Bare `..` or
+/// `...` returns `None`.
+fn split_range(range: &str) -> Option<(&str, &str, &str)> {
+    let bytes = range.as_bytes();
+    let mut depth = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if in_quotes {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                in_quotes = false;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' => in_quotes = true,
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'.' if depth == 0 => {
+                let sep_len = if bytes[i..].starts_with(b"...") {
+                    3
+                } else if bytes[i..].starts_with(b"..") {
+                    2
+                } else {
+                    0
+                };
+                if sep_len > 0 {
+                    let left = &range[..i];
+                    let sep = &range[i..i + sep_len];
+                    let right = &range[i + sep_len..];
+                    if left.is_empty() && right.is_empty() {
+                        return None;
+                    }
+                    return Some((left, sep, right));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// A commit checked out in a temporary worktree, removed again when this
@@ -542,5 +782,83 @@ mod tests {
             [listed(&root), listed(&users)],
             "the user's worktree is gone"
         );
+    }
+
+    #[test]
+    fn split_range_and_git_suffix_parse_expected_forms() {
+        assert_eq!(split_range("v1..HEAD"), Some(("v1", "..", "HEAD")));
+        assert_eq!(split_range("a...b"), Some(("a", "...", "b")));
+        assert_eq!(split_range("v1.."), Some(("v1", "..", "")));
+        assert_eq!(split_range("..HEAD"), Some(("", "..", "HEAD")));
+        assert_eq!(split_range("HEAD"), None);
+        assert_eq!(split_range(".."), None);
+        assert_eq!(split_range("..."), None);
+        assert_eq!(split_range("roots(main..@)"), None);
+        assert_eq!(
+            split_range("roots(main..@)..@"),
+            Some(("roots(main..@)", "..", "@"))
+        );
+        assert_eq!(
+            split_range(r#""a..b"..HEAD"#),
+            Some((r#""a..b""#, "..", "HEAD"))
+        );
+
+        assert_eq!(split_git_ancestry_suffix("main~2"), Some(("main", "~2")));
+        assert_eq!(split_git_ancestry_suffix("v1.0^1"), Some(("v1.0", "^1")));
+        assert_eq!(
+            split_git_ancestry_suffix("feature~1^1"),
+            Some(("feature", "~1^1"))
+        );
+        assert_eq!(split_git_ancestry_suffix("main~"), Some(("main", "~")));
+        assert_eq!(split_git_ancestry_suffix("main"), None);
+        assert_eq!(split_git_ancestry_suffix("~root()"), None);
+        assert_eq!(split_git_ancestry_suffix("a ~ 1"), None);
+        assert_eq!(split_git_ancestry_suffix("~1"), None);
+    }
+
+    #[test]
+    fn a_worktree_can_be_checked_out_from_a_bare_jj_git_store_and_secondary_workspace() {
+        // Build a real commit in a scratch git repo and mirror it into a bare
+        // store under `.jj/repo/store/git` (works without `jj` installed).
+        let src = repo();
+        let sha = git_ok(&src, &["rev-parse", "HEAD"]).trim().to_string();
+
+        let parent = project(&[]);
+        let main_ws = parent.join("main");
+        let bare = main_ws.join(".jj/repo/store/git");
+        std::fs::create_dir_all(&bare).unwrap();
+        std::fs::write(main_ws.join(".jj/repo/store/type"), "git").unwrap();
+        std::fs::write(main_ws.join(".jj/repo/store/git_target"), "git").unwrap();
+        git_ok(&bare, &["init", "--bare", "-q"]);
+        git_ok(
+            &src,
+            &["push", "-q", bare.to_str().unwrap(), "HEAD:refs/heads/main"],
+        );
+        std::fs::create_dir_all(main_ws.join("src")).unwrap();
+
+        let ws2 = parent.join("ws2");
+        std::fs::create_dir_all(ws2.join(".jj")).unwrap();
+        std::fs::write(ws2.join(".jj/repo"), "../../main/.jj/repo").unwrap();
+        std::fs::create_dir_all(ws2.join("src")).unwrap();
+
+        for ws in [&main_ws, &ws2] {
+            let discovered = repo_of(&[ws.join("src")], "--baseline-from-ref").unwrap();
+            assert_eq!(discovered.kind, crate::Vcs::Jj);
+            assert_eq!(discovered.root, std::fs::canonicalize(ws).unwrap());
+            let resolved = discovered
+                .resolve_commit(&sha, "--baseline-from-ref")
+                .unwrap();
+            assert_eq!(resolved, sha);
+
+            let wt = Worktree::add(&discovered.git_dir, &resolved).unwrap();
+            let wt_path = wt.path().to_path_buf();
+            assert!(wt_path.join("src/a.js").is_file());
+            drop(wt);
+            assert!(!wt_path.exists());
+            assert_eq!(worktrees(&discovered.git_dir).len(), 1);
+        }
+
+        std::fs::remove_dir_all(&src).ok();
+        std::fs::remove_dir_all(&parent).ok();
     }
 }

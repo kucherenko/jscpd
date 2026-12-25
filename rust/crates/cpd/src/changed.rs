@@ -17,6 +17,7 @@
 // baseline file that names no commit, such as one `--update-baseline` wrote,
 // is used as it is.
 
+use crate::baseline_ref::Repo;
 use cpd_core::models::{CpdClone, Fragment};
 use cpd_finder::orchestrate::RunConfig;
 use cpd_reporter::baseline::{self, BaselineError, BaselineFile, build};
@@ -32,15 +33,16 @@ pub const DEFAULT_BASELINE: &str = ".jscpd-baseline.json";
 
 /// The changed files of the repository the scan paths are in.
 pub struct Changed {
-    repo_root: PathBuf,
+    repo: Repo,
     /// The scan paths as git pathspecs, relative to the repository root.
     pathspecs: Vec<OsString>,
     /// Canonical paths of the changed files that exist.
     files: Arc<HashSet<PathBuf>>,
-    /// Whether `git status` listed nothing under the scan paths: there the
-    /// working tree is HEAD.
+    /// Whether no files under the scan paths changed: there the working tree
+    /// matches `HEAD` / `@-`.
     clean: bool,
-    /// The commit HEAD points at; `None` before the first commit.
+    /// The commit `HEAD` (or `first_parent(@)` in jj) points at; `None`
+    /// before the first commit.
     head: Option<String>,
     /// The baseline file, absolute: the one `--baseline` names, or the
     /// default. It never counts as a changed file.
@@ -48,43 +50,66 @@ pub struct Changed {
 }
 
 impl Changed {
-    /// Ask git which files under `paths` changed. `baseline` is the file
-    /// `--baseline` names.
+    /// Ask git (or jj in a non-colocated jj workspace) which files under
+    /// `paths` changed. `baseline` is the file `--baseline` names.
     pub fn list(paths: &[PathBuf], baseline: Option<&Path>) -> Result<Self, String> {
-        let repo_root = crate::baseline_ref::repo_of(paths, "--changed")?;
+        let repo = crate::baseline_ref::repo_of(paths, "--changed")?;
         let pathspecs = paths
             .iter()
-            .map(|path| pathspec(&repo_root, path))
+            .map(|path| pathspec(&repo.root, path))
             .collect::<Result<Vec<_>, _>>()?;
         let baseline_path = normalized(&match baseline {
             Some(path) => std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()),
-            None => repo_root.join(DEFAULT_BASELINE),
+            None => repo.root.join(DEFAULT_BASELINE),
         });
-        let status = git_list(
-            &repo_root,
-            &[
-                "status",
-                "--porcelain",
-                "-z",
-                "--no-renames",
-                "--untracked-files=all",
-            ],
-            &pathspecs,
-        )?;
-        let listed: Vec<PathBuf> = entries(&status)
-            .filter(|entry| entry.len() > 3)
-            .map(|entry| normalized(&repo_root.join(path_from_bytes(&entry[3..]))))
-            .filter(|path| *path != baseline_path)
-            .collect();
+        let (listed, head): (Vec<PathBuf>, Option<String>) = match repo.kind {
+            crate::Vcs::Git => {
+                let status = git_list(
+                    &repo.git_dir,
+                    &[
+                        "status",
+                        "--porcelain",
+                        "-z",
+                        "--no-renames",
+                        "--untracked-files=all",
+                    ],
+                    &pathspecs,
+                )?;
+                let listed = entries(&status)
+                    .filter(|entry| entry.len() > 3)
+                    .map(|entry| normalized(&repo.root.join(path_from_bytes(&entry[3..]))))
+                    .filter(|path| *path != baseline_path)
+                    .collect();
+                let head = repo.head_commit(false, "--changed")?;
+                (listed, head)
+            }
+            crate::Vcs::Jj => {
+                let scan_roots: Vec<PathBuf> = paths
+                    .iter()
+                    .map(|path| std::fs::canonicalize(path).unwrap_or_else(|_| normalized(path)))
+                    .collect();
+                let changed = cpd_finder::jj::changed_paths(&repo.root, "--changed")?;
+                let listed = changed
+                    .into_iter()
+                    .map(|rel| normalized(&repo.root.join(rel)))
+                    .filter(|path| {
+                        *path != baseline_path
+                            && scan_roots.iter().any(|root| path.starts_with(root))
+                    })
+                    .collect();
+                // `changed_paths` just snapshotted the working copy.
+                let head = repo.head_commit(true, "--changed")?;
+                (listed, head)
+            }
+        };
         let clean = listed.is_empty();
         let files = listed
             .into_iter()
             .filter(|path| path.is_file())
             .filter_map(|path| std::fs::canonicalize(path).ok())
             .collect();
-        let head = head_commit(&repo_root);
         Ok(Self {
-            repo_root,
+            repo,
             pathspecs,
             files: Arc::new(files),
             clean,
@@ -222,17 +247,24 @@ impl Changed {
         own: Option<(&[CpdClone], &[String])>,
     ) -> Result<Option<BaselineFile>, String> {
         if !self.clean {
-            return crate::baseline_ref::baseline_from_ref(head, config)
+            return crate::baseline_ref::baseline_from_repo_ref(&self.repo, head, config)
                 .map(Some)
                 .map_err(|e| e.replace("--baseline-from-ref", "--changed"));
         }
         let Some((clones, fingerprints)) = own else {
             return Ok(None);
         };
-        let listing = git_list(&self.repo_root, &["ls-files", "-z"], &self.pathspecs)?;
+        let listing = match self.repo.kind {
+            crate::Vcs::Git => git_list(&self.repo.git_dir, &["ls-files", "-z"], &self.pathspecs)?,
+            crate::Vcs::Jj => git_list(
+                &self.repo.git_dir,
+                &["ls-tree", "-r", "-z", "--name-only", head],
+                &self.pathspecs,
+            )?,
+        };
         let tracked: HashSet<PathBuf> = entries(&listing)
             .filter_map(|entry| {
-                std::fs::canonicalize(self.repo_root.join(path_from_bytes(entry))).ok()
+                std::fs::canonicalize(self.repo.root.join(path_from_bytes(entry))).ok()
             })
             .collect();
         let mut resolved = Resolved::default();
@@ -357,16 +389,6 @@ fn path_from_bytes(bytes: &[u8]) -> PathBuf {
 #[cfg(not(unix))]
 fn path_from_bytes(bytes: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(bytes).into_owned())
-}
-
-/// The commit HEAD points at, `None` in a repository without commits.
-fn head_commit(repo_root: &Path) -> Option<String> {
-    let output = crate::baseline_ref::git(repo_root)
-        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
-        .output()
-        .ok()?;
-    let commit = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (output.status.success() && !commit.is_empty()).then_some(commit)
 }
 
 #[cfg(test)]
@@ -517,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_jj_workspace_without_git_is_refused_by_name() {
+    fn a_jj_workspace_without_a_git_store_is_refused_by_name() {
         // The nearest version control folder decides, so an enclosing
         // repository of the machine does not get in the way here.
         let root = project(&[("a.js", "export const a = 1;\n")]);
@@ -526,9 +548,9 @@ mod tests {
             Err(message) => {
                 assert!(message.starts_with("--changed: "), "{message}");
                 assert!(message.contains("jj workspace"), "{message}");
-                assert!(message.contains("jj git colocation enable"), "{message}");
+                assert!(message.contains("without a git store"), "{message}");
             }
-            Ok(_) => panic!("a jj workspace without .git has no git to ask"),
+            Ok(_) => panic!("a jj workspace without a git store cannot run git"),
         }
     }
 

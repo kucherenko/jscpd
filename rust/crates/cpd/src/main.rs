@@ -1136,7 +1136,7 @@ fn scan_options(opts: &Options) -> serde_json::Value {
     options
 }
 
-/// Git blame for every fragment, when --blame asks for it.
+/// Git (or jj) blame for every fragment, when --blame asks for it.
 fn blame(opts: &Options, paths: &[PathBuf], clones: &mut [CpdClone]) -> BlameMap {
     if !opts.blame {
         return BlameMap::new();
@@ -1144,18 +1144,27 @@ fn blame(opts: &Options, paths: &[PathBuf], clones: &mut [CpdClone]) -> BlameMap
     let Some(first) = paths.first() else {
         return BlameMap::new();
     };
-    let repo_root = match find_vcs_root(first) {
-        Some((root, Vcs::Git)) => root,
-        Some((_, Vcs::Jj)) => {
-            eprintln!(
-                "Warning: --blame: {} is a jj workspace that is not colocated with git, the report gets no blame",
-                first.display()
-            );
-            return BlameMap::new();
-        }
-        None => PathBuf::from("."),
-    };
-    cpd_finder::blame::enrich(clones, &repo_root)
+    match find_vcs_root(first) {
+        Some((root, Vcs::Git)) => cpd_finder::blame::enrich(clones, &root),
+        Some((root, Vcs::Jj)) => match cpd_finder::blame::enrich_jj(clones, &root) {
+            Ok(map) => map,
+            Err(err) => {
+                if err.kind() == std::io::ErrorKind::NotFound {
+                    eprintln!(
+                        "Warning: --blame: {} is a non-colocated jj workspace and jj is not installed (install jj or run `jj git colocation enable`), the report gets no blame",
+                        first.display()
+                    );
+                } else {
+                    eprintln!(
+                        "Warning: --blame: {} is a non-colocated jj workspace and jj failed ({err}), the report gets no blame",
+                        first.display()
+                    );
+                }
+                BlameMap::new()
+            }
+        },
+        None => cpd_finder::blame::enrich(clones, Path::new(".")),
+    }
 }
 
 /// The duplication and health trend over git history (#1002): one scan per
@@ -1588,7 +1597,7 @@ pub(crate) enum Vcs {
     /// with git among them.
     Git,
     /// A `.jj` directory without `.git`: a jj workspace that is not
-    /// colocated, its git store inside `.jj` and of no use to `git`.
+    /// colocated, backed by an internal bare git store under `.jj/repo/store/git`.
     Jj,
 }
 

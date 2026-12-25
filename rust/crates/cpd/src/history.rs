@@ -15,7 +15,7 @@
 // already parallel across files, and parallel worktrees would only compete
 // for the same cores.
 
-use crate::baseline_ref::{Worktree, git, worktree_config};
+use crate::baseline_ref::{Repo, Worktree, git, worktree_config};
 use crate::dashboard::full_summary;
 use crate::options::Options;
 use basta::config::BastaConfig;
@@ -100,9 +100,21 @@ pub struct Commit {
 
 /// List the commits `git log` yields for the spec, oldest first: the first
 /// parents only, the states the branch itself went through.
-pub fn list_commits(repo_root: &Path, spec: &HistorySpec) -> Result<Vec<Commit>, String> {
+pub(crate) fn list_commits(repo: &Repo, spec: &HistorySpec) -> Result<Vec<Commit>, String> {
     crate::baseline_ref::check_revision("--history", &spec.range)?;
-    let mut cmd = git(repo_root);
+    let resolved_range = match repo.resolve_range(&spec.range, "--history") {
+        Ok(range) => range,
+        Err(mut message) => {
+            if Path::new(&spec.range).exists() {
+                message.push_str(&format!(
+                    "\n'{0}' is a path, not a git revision: write the paths before the flag (jscpd {0} --history), or a range with an equals sign (jscpd --history=v5.0.0..HEAD {0})",
+                    spec.range
+                ));
+            }
+            return Err(message);
+        }
+    };
+    let mut cmd = repo.git();
     // `log.showSignature` would print each signed commit's signature check
     // on stdout, among the commit lines (#1195).
     cmd.args([
@@ -119,7 +131,7 @@ pub fn list_commits(repo_root: &Path, spec: &HistorySpec) -> Result<Vec<Commit>,
     if let Some(count) = spec.max_count() {
         cmd.arg(format!("--max-count={count}"));
     }
-    cmd.arg(&spec.range).arg("--");
+    cmd.arg(&resolved_range).arg("--");
     let output = cmd
         .output()
         .map_err(|e| format!("--history: failed to run git: {e}"))?;
@@ -144,7 +156,7 @@ pub fn list_commits(repo_root: &Path, spec: &HistorySpec) -> Result<Vec<Commit>,
         return Err(format!(
             "--history: no commits match {} in {}",
             spec.label(),
-            repo_root.display()
+            repo.root.display()
         ));
     }
     Ok(commits)
@@ -197,7 +209,7 @@ fn shallow_edge<'a>(repo_root: &Path, listed: &'a [Commit]) -> Option<&'a Commit
 /// The commits of a series, chosen before anything is scanned.
 #[derive(Debug)]
 pub struct Selection {
-    repo_root: PathBuf,
+    repo: Repo,
     /// Oldest first.
     commits: Vec<Commit>,
     /// What was walked, for display: [`HistorySpec::label`], or for the
@@ -211,8 +223,8 @@ pub struct Selection {
 /// List the commits of `spec` in the repository of the scan `paths`, say so
 /// when a shallow clone cut the walk short, and sample them.
 pub fn select(spec: &HistorySpec, paths: &[PathBuf]) -> Result<Selection, String> {
-    let repo_root = crate::baseline_ref::repo_of(paths, "--history")?;
-    let listed = list_commits(&repo_root, spec)?;
+    let repo = crate::baseline_ref::repo_of(paths, "--history")?;
+    let listed = list_commits(&repo, spec)?;
     // `jscpd --history docs` walks a branch named docs, which the reader
     // may not have meant.
     if spec.range != DEFAULT_RANGE && Path::new(&spec.range).exists() {
@@ -225,7 +237,7 @@ pub fn select(spec: &HistorySpec, paths: &[PathBuf]) -> Result<Selection, String
     // history, wherever a shallow clone ends.
     let full = spec.max_count().filter(|count| listed.len() >= *count);
     if full.is_none()
-        && let Some(edge) = shallow_edge(&repo_root, &listed)
+        && let Some(edge) = shallow_edge(&repo.git_dir, &listed)
     {
         eprintln!(
             "Warning: --history: the repository is a shallow clone and the walk stops at {} ({}), the oldest commit fetched, so the series may miss older commits; fetch them first (git fetch --unshallow, or fetch-depth: 0 for actions/checkout)",
@@ -234,7 +246,9 @@ pub fn select(spec: &HistorySpec, paths: &[PathBuf]) -> Result<Selection, String
         );
     }
     let range = match full {
-        Some(count) if has_ancestor(&repo_root, count) => format!("HEAD~{count}..HEAD"),
+        Some(count) if has_ancestor(&repo, listed.last().map(|c| c.hash.as_str()), count) => {
+            format!("HEAD~{count}..HEAD")
+        }
         _ => spec.label(),
     };
     let commits = sample(&listed, spec.every, spec.limit);
@@ -242,16 +256,24 @@ pub fn select(spec: &HistorySpec, paths: &[PathBuf]) -> Result<Selection, String
         sampled_from: (commits.len() < listed.len()).then_some(listed.len()),
         commits,
         range,
-        repo_root,
+        repo,
     })
 }
 
-/// Whether `HEAD` has a first-parent ancestor `count` commits back: then
-/// `HEAD~count..HEAD` is the range of its newest `count` commits.
-fn has_ancestor(repo_root: &Path, count: usize) -> bool {
-    git(repo_root)
+/// Whether `HEAD` (or `first_parent(@)` in jj) has a first-parent ancestor
+/// `count` commits back: then `HEAD~count..HEAD` is the range of its newest
+/// `count` commits.
+fn has_ancestor(repo: &Repo, tip_hash: Option<&str>, count: usize) -> bool {
+    let base = match repo.kind {
+        crate::Vcs::Git => DEFAULT_RANGE,
+        crate::Vcs::Jj => match tip_hash {
+            Some(head) => head,
+            None => return false,
+        },
+    };
+    repo.git()
         .args(["rev-parse", "--verify", "--quiet"])
-        .arg(format!("{DEFAULT_RANGE}~{count}^{{commit}}"))
+        .arg(format!("{base}~{count}^{{commit}}"))
         .output()
         .is_ok_and(|output| output.status.success())
 }
@@ -371,10 +393,10 @@ pub fn collect_history(
     let mut points = Vec::with_capacity(selection.commits.len());
     for commit in &selection.commits {
         progress.next(commit);
-        let worktree = Worktree::add(&selection.repo_root, &commit.hash)
+        let worktree = Worktree::add(&selection.repo.git_dir, &commit.hash)
             .map_err(|e| e.replace("--baseline-from-ref", "--history"))?;
         let (stats, health) =
-            scan_commit(run_config, &selection.repo_root, worktree.path(), health)?;
+            scan_commit(run_config, &selection.repo.root, worktree.path(), health)?;
         drop(worktree);
         points.push(point_from_stats(
             commit.hash.clone(),
