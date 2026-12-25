@@ -141,9 +141,18 @@ fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         let glob = pattern.trim_end_matches(std::path::is_separator);
-        if Path::new(glob).is_absolute()
-            && let Ok(glob) = Glob::new(glob)
-        {
+        if !Path::new(glob).is_absolute() {
+            continue;
+        }
+        let mut globs = vec![glob.to_string()];
+        // A canonical Windows path has `\\?\` before the drive.
+        #[cfg(windows)]
+        globs.push(format!("**/{glob}"));
+        // The canonical path of a folder named through a link.
+        if let Ok(real) = std::fs::canonicalize(glob) {
+            globs.push(globset::escape(&real.to_string_lossy()));
+        }
+        for glob in globs.iter().filter_map(|glob| Glob::new(glob).ok()) {
             builder.add(glob);
         }
     }
@@ -325,15 +334,18 @@ impl<'a> Rules<'a> {
         let relative = anchored
             .strip_prefix(in_cwd.unwrap_or(root))
             .unwrap_or(anchored);
-        let any_folder = |path: &Path, globs: &GlobSet| {
+        // The file itself and its folders. An absolute glob sees the path as
+        // it was given and the canonical one, which a relative path has too.
+        let any = |path: &Path, globs: &GlobSet| {
             !globs.is_empty()
                 && path
                     .ancestors()
-                    .skip(1)
-                    .take(folders)
-                    .any(|dir| globs.is_match(dir))
+                    .take(folders + 1)
+                    .any(|entry| globs.is_match(entry))
         };
-        any_folder(relative, &self.ignore_set) || any_folder(path, &self.absolute_ignore_set)
+        any(relative, &self.ignore_set)
+            || any(path, &self.absolute_ignore_set)
+            || any(anchored, &self.absolute_ignore_set)
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -1373,6 +1385,50 @@ mod tests {
             };
             assert_eq!(names(&config), ["a.js"], "{glob:?}");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_absolute_ignore_glob_sees_a_relative_and_a_canonical_path() {
+        // Cargo runs the tests in the folder of the crate. On Windows its
+        // path is `C:\...`, and a canonical one `\\?\C:\...`.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/walker");
+        let root = PathBuf::from("tests/fixtures/walker");
+        let file = std::fs::canonicalize(root.join("subdir_a/file1.js")).unwrap();
+        for glob in ["subdir_a", "subdir_a/", "subdir_a/**", "*_a"] {
+            let config = WalkConfig {
+                paths: vec![root.clone()],
+                ignore_patterns: vec![here.join(glob).to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config), ["file3.py"], "{glob}");
+            // As `--changed-only` asks.
+            assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
+        }
+        // A folder scanned by name stays.
+        let config = WalkConfig {
+            paths: vec![root.join("subdir_a")],
+            ignore_patterns: vec![here.join("subdir_a").to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(take_files([&file], &config).len(), 1);
+        assert!(names(&config).contains(&"file1.js".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_ignore_glob_can_name_a_folder_through_a_link() {
+        // `$PWD` in a linked folder, as `/tmp` is on macOS.
+        let dir = temp_dir("ignored-absolute-link");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(env!("CARGO_MANIFEST_DIR"), &link).unwrap();
+        let glob = link.join("tests/fixtures/walker/subdir_a");
+        let config = WalkConfig {
+            paths: vec![PathBuf::from("tests/fixtures/walker")],
+            ignore_patterns: vec![glob.to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["file3.py"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
