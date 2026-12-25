@@ -149,7 +149,9 @@ fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
         #[cfg(windows)]
         globs.push(format!("**/{glob}"));
         // The canonical path of a folder named through a link.
-        if let Ok(real) = std::fs::canonicalize(glob) {
+        if globset::escape(glob) == glob
+            && let Ok(real) = std::fs::canonicalize(glob)
+        {
             globs.push(globset::escape(&real.to_string_lossy()));
         }
         for glob in globs.iter().filter_map(|glob| Glob::new(glob).ok()) {
@@ -334,8 +336,7 @@ impl<'a> Rules<'a> {
         let relative = anchored
             .strip_prefix(in_cwd.unwrap_or(root))
             .unwrap_or(anchored);
-        // The file itself and its folders. An absolute glob sees the path as
-        // it was given and the canonical one, which a relative path has too.
+        // The file itself and its folders.
         let any = |path: &Path, globs: &GlobSet| {
             !globs.is_empty()
                 && path
@@ -345,7 +346,31 @@ impl<'a> Rules<'a> {
         };
         any(relative, &self.ignore_set)
             || any(path, &self.absolute_ignore_set)
-            || any(anchored, &self.absolute_ignore_set)
+            || self.ignored_below(
+                anchored,
+                in_cwd.filter(|_| anchored == root).unwrap_or(root),
+            )
+    }
+
+    /// Whether an absolute glob leaves out the canonical path `anchored`, for
+    /// a scan path that was given in another form. A glob that takes in the
+    /// folder `base` itself, as `/tmp/**` does for a project in `/tmp`, is not
+    /// about what lies below it.
+    fn ignored_below(&self, anchored: &Path, base: &Path) -> bool {
+        let globs = &self.absolute_ignore_set;
+        if globs.is_empty() {
+            return false;
+        }
+        let whole = globs.matches(base);
+        anchored
+            .ancestors()
+            .take_while(|entry| *entry != base && entry.starts_with(base))
+            .any(|entry| {
+                globs
+                    .matches(entry)
+                    .iter()
+                    .any(|glob| !whole.contains(glob))
+            })
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -1405,6 +1430,13 @@ mod tests {
             // As `--changed-only` asks.
             assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
         }
+        // A glob over everything around the scan path is not about it.
+        let config = WalkConfig {
+            paths: vec![root.clone()],
+            ignore_patterns: vec![format!("{}/**", env!("CARGO_MANIFEST_DIR"))],
+            ..Default::default()
+        };
+        assert_eq!(names(&config).len(), 3);
         // A folder scanned by name stays.
         let config = WalkConfig {
             paths: vec![root.join("subdir_a")],
