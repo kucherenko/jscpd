@@ -26,7 +26,7 @@ impl Reporter for XcodeReporter {
         for clone in clones {
             let fa = &clone.fragment_a;
             let fb = &clone.fragment_b;
-            let line_count = fa.end.line.saturating_sub(fa.start.line) + 1;
+            let line_count = clone.matched_lines();
             println!(
                 "{}:{}:{}: warning: Found {} lines ({}-{}) duplicated on file {} ({}-{})",
                 host_file(&fa.source_id),

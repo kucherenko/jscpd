@@ -288,7 +288,9 @@ fn run_scenario(name: &str, dir: &Path) {
         }
         "xcode" => {
             let clone = clone_of(dir, (2, 5), (7, 10), 12);
-            run_clone_reporter("xcode", &options(true), &[clone], &stats(1, 0));
+            let mut gapped = clone.clone();
+            gapped.unmatched_lines = [1, 1];
+            run_clone_reporter("xcode", &options(true), &[clone, gapped], &stats(2, 0));
         }
         "xcode-block" => {
             // A Markdown fence is a source of its own, `guide.md:markup`.
@@ -630,7 +632,7 @@ fn console_full_blame_without_a_blame_map_leaves_authors_empty() {
 fn xcode_prints_one_warning_per_clone_in_xcode_syntax() {
     let out = capture("xcode");
     let lines = lines(&out);
-    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines.len(), 3, "{out}");
     let (location, message) = lines[0].split_once(": warning: ").expect(lines[0]);
     assert!(location.ends_with("a.js:2:0"), "{location}");
     assert!(
@@ -638,7 +640,11 @@ fn xcode_prints_one_warning_per_clone_in_xcode_syntax() {
             && message.ends_with("b.js (7-10)"),
         "{message}"
     );
-    assert_eq!(lines[1], "Found 1 clones.");
+    assert!(
+        lines[1].contains("Found 3 lines (2-5)"),
+        "a line that does not match is not counted: {out}"
+    );
+    assert_eq!(lines[2], "Found 2 clones.");
 }
 
 #[test]

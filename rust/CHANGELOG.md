@@ -18,7 +18,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--dead-code` over a subfolder reported used files as dead.** `jscpd --dead-code src scripts` read configs only inside the scanned folders, so a script named in `package.json` or a plugin imported by `astro.config.mjs` next to them was an unused file. The run now also reads the manifests and configs of the folders above, up to the root of the repository, or up to the working directory outside a repository, and a config that `--ignore` or `.gitignore` leaves out of the scan. What such a config imports or names by path counts as used, also through a helper file outside the scan, and the other exports of the same file are still reported. The configs themselves are neither reported nor counted. ([#1361](https://github.com/kucherenko/jscpd/issues/1361), [#1386](https://github.com/kucherenko/jscpd/pull/1386), thanks [@Manoj7ar](https://github.com/Manoj7ar))
 
-- **Xcode warnings counted one line too few.** `--reporters xcode` wrote `Found 14 lines (2-16)` for a clone that the console, JSON and other reports count as 15 lines. ([#1415](https://github.com/kucherenko/jscpd/pull/1415), thanks [@DaniilPak](https://github.com/DaniilPak))
+- **Xcode warnings counted one line too few.** `--reporters xcode` wrote `Found 14 lines (2-16)` for a clone that the console and the statistics count as 15 lines. ([#1415](https://github.com/kucherenko/jscpd/pull/1415), thanks [@DaniilPak](https://github.com/DaniilPak))
 
 ### Other
 
