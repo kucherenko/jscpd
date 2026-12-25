@@ -58,11 +58,43 @@ fn blame_file(file_path: &str, repo_root: &Path) -> Option<HashMap<u32, (String,
     Some(result)
 }
 
-/// Enrich clone fragments with git blame data.
-/// Uses `git blame --porcelain` to get per-line author info.
-/// Safe to call on non-git directories (returns empty BlameMap).
+fn blame_file_jj(
+    file_path: &str,
+    workspace_root: &Path,
+    canon_root: &Path,
+) -> Option<HashMap<u32, (String, String, i64)>> {
+    let absolute = std::path::Path::new(file_path).canonicalize().ok()?;
+    let relative = absolute.strip_prefix(canon_root).ok()?;
+    crate::jj::annotate_file(workspace_root, relative)
+}
+
+/// Enrich clone fragments using `jj file annotate` in a non-colocated `jj`
+/// workspace. Snapshots the working copy once before annotating files.
+pub fn enrich_jj(
+    clones: &mut [CpdClone],
+    workspace_root: &Path,
+) -> Result<BlameMap, std::io::Error> {
+    if clones.is_empty() {
+        return Ok(HashMap::new());
+    }
+    crate::jj::snapshot(workspace_root)?;
+    let canon_root = workspace_root
+        .canonicalize()
+        .unwrap_or_else(|_| workspace_root.to_path_buf());
+    Ok(enrich_with(clones, |resolved| {
+        blame_file_jj(resolved, workspace_root, &canon_root)
+    }))
+}
+
+/// Enrich clone fragments with git (or non-colocated jj) blame data.
+/// Uses `git blame --porcelain` for git repositories and `jj file annotate`
+/// for non-colocated jj workspaces.
+/// Safe to call on non-VCS directories (returns empty BlameMap).
 /// Returns a BlameMap with per-file per-line blame data for use by reporters.
 pub fn enrich(clones: &mut [CpdClone], repo_root: &Path) -> BlameMap {
+    if crate::jj::is_jj_only_root(repo_root) {
+        return enrich_jj(clones, repo_root).unwrap_or_default();
+    }
     if crate::git::command(repo_root)
         .arg("--version")
         .stdout(std::process::Stdio::null())
@@ -72,7 +104,13 @@ pub fn enrich(clones: &mut [CpdClone], repo_root: &Path) -> BlameMap {
     {
         return HashMap::new();
     }
+    enrich_with(clones, |resolved| blame_file(resolved, repo_root))
+}
 
+fn enrich_with(
+    clones: &mut [CpdClone],
+    mut blame_one: impl FnMut(&str) -> Option<HashMap<u32, (String, String, i64)>>,
+) -> BlameMap {
     let mut files_to_blame: BlameMap = HashMap::new();
 
     for clone in clones.iter() {
@@ -85,7 +123,7 @@ pub fn enrich(clones: &mut [CpdClone], repo_root: &Path) -> BlameMap {
             if files_to_blame.contains_key(&resolved) {
                 continue;
             }
-            let blame_data = blame_file(&resolved, repo_root).unwrap_or_default();
+            let blame_data = blame_one(&resolved).unwrap_or_default();
             files_to_blame.insert(resolved, blame_data);
         }
     }
