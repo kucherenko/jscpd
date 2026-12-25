@@ -432,6 +432,17 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
             "Warning: --semantic-rebuild-cache has no effect: the config file turns the cache off (\"cache\": false)"
         );
     }
+    // The walk skips a glob that fails to compile: the files --ignore was to
+    // leave out are scanned, and --pattern lets every file through.
+    let globs = opts.ignore.iter().map(|glob| ("--ignore", glob));
+    for (flag, glob) in globs.chain(opts.pattern.iter().map(|glob| ("--pattern", glob))) {
+        if let Err(e) = globset::Glob::new(glob) {
+            eprintln!(
+                "Warning: {flag}: invalid glob '{glob}' is skipped: {}",
+                e.kind()
+            );
+        }
+    }
     // The tokenizer skips an --ignore-pattern that fails to compile, so a
     // typo would otherwise disable the pattern with no feedback.
     for pattern in &opts.ignore_patterns {
