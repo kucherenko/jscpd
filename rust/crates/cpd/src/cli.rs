@@ -129,6 +129,43 @@ pub fn parse_cross_formats(input: &str) -> Vec<Vec<String>> {
     merged
 }
 
+/// Split comma-separated lists of globs. A comma inside braces, as in
+/// `**/*.{test,spec}.ts`, separates alternatives of one glob, not two globs.
+/// A brace that is never closed does not hold the commas after it.
+pub fn split_globs(lists: &[String]) -> Vec<String> {
+    let mut globs = Vec::new();
+    for list in lists {
+        let mut start = 0;
+        let mut depth = 0usize;
+        for (i, c) in list.char_indices() {
+            match c {
+                '{' if closes(&list[i..]) => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    globs.push(list[start..i].to_string());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+        globs.push(list[start..].to_string());
+    }
+    globs
+}
+
+/// Whether the brace `text` starts with has its closing one in `text`.
+fn closes(text: &str) -> bool {
+    let mut depth = 0usize;
+    text.chars().any(|c| {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        depth == 0
+    })
+}
+
 /// Parse a `--skip-isolated` value: comma-separated isolation groups of
 /// pipe-separated folders, e.g. "packages/a|packages/b,libs/a|libs/b".
 /// Matches the CLI syntax of jscpd PR #628. Groups that end up with fewer
@@ -366,7 +403,8 @@ pub struct Cli {
     pub format: Vec<String>,
 
     /// File-level glob patterns to ignore, e.g. "**/node_modules/**" (comma-separated)
-    #[arg(long, short = 'i', value_delimiter = ',')]
+    // Split by `split_globs`: a comma inside braces belongs to the glob.
+    #[arg(long, short = 'i')]
     pub ignore: Vec<String>,
 
     /// Code-level regex patterns to skip matching tokens during detection, e.g. "//\\s*cpd-disable" (comma-separated)
@@ -2072,6 +2110,19 @@ mod tests {
         assert_eq!(cli.ignore_pattern, vec!["function"]);
     }
 
+    #[test]
+    fn a_comma_inside_braces_does_not_split_an_ignore_glob() {
+        let split = |list: &str| split_globs(&[list.to_string()]);
+        assert_eq!(split("a/**,b/**"), ["a/**", "b/**"]);
+        assert_eq!(
+            split("**/*.{test,spec}.ts,dist/**"),
+            ["**/*.{test,spec}.ts", "dist/**"]
+        );
+        assert_eq!(split("{a,b/{c,d}}/*,e"), ["{a,b/{c,d}}/*", "e"]);
+        assert_eq!(split("a{b,c/**"), ["a{b", "c/**"], "never closed");
+        assert_eq!(split("a}b,c"), ["a}b", "c"], "never opened");
+    }
+
     // Equivalence tests: verify short aliases behave identically to long-form flags
     #[test]
     fn alias_k_equivalent_to_min_tokens() {
@@ -2134,7 +2185,7 @@ mod tests {
         let short = Cli::parse_from(["cpd", "-i", "*.test.js,*.spec.ts", "."]);
         let long = Cli::parse_from(["cpd", "--ignore", "*.test.js,*.spec.ts", "."]);
         assert_eq!(short.ignore, long.ignore);
-        assert_eq!(short.ignore, vec!["*.test.js", "*.spec.ts"]);
+        assert_eq!(split_globs(&short.ignore), ["*.test.js", "*.spec.ts"]);
     }
 
     #[test]
