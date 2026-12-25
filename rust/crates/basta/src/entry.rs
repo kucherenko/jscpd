@@ -453,7 +453,8 @@ pub(crate) fn external_modules(
         index.insert(path.clone(), id);
         index.insert(named.clone(), id);
         if is_entry {
-            index.add_roots(named.parent().map(Path::to_path_buf));
+            let folders = [named.parent(), path.parent()];
+            index.add_roots(folders.into_iter().flatten().map(Path::to_path_buf));
             // `.storybook/main.ts` writes paths from the project.
             let framework = entries
                 .rooted

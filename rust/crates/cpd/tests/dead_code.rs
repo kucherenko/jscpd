@@ -967,4 +967,11 @@ fn a_linked_config_is_read_by_the_name_of_the_link() {
         let (found, _) = findings_of(tree.path(), &[path, "--follow-symlinks"]);
         assert_eq!(found, ["unused-file orphan.ts \"\""], "{path}");
     }
+
+    // Paths in it may also start at the folder of the file itself.
+    std::fs::create_dir(tree.path().join("configs/support")).unwrap();
+    write("configs/vite", "import 'support/plugin';\n");
+    write("configs/support/plugin.ts", "import '../../src/used';\n");
+    let (found, _) = findings_of(tree.path(), &["src", "--follow-symlinks"]);
+    assert_eq!(found, ["unused-file orphan.ts \"\""]);
 }
