@@ -148,11 +148,14 @@ fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
         // A canonical Windows path has `\\?\` before the drive.
         #[cfg(windows)]
         globs.push(format!("**/{glob}"));
-        // The canonical path of a folder named through a link.
+        // The canonical path of a folder named through a link above it. A glob
+        // that names a link is about the link, not about what it points to.
         if globset::escape(glob) == glob
-            && let Ok(real) = std::fs::canonicalize(glob)
+            && let (Some(parent), Some(name)) =
+                (Path::new(glob).parent(), Path::new(glob).file_name())
+            && let Ok(real) = std::fs::canonicalize(parent)
         {
-            globs.push(globset::escape(&real.to_string_lossy()));
+            globs.push(globset::escape(&real.join(name).to_string_lossy()));
         }
         for glob in globs.iter().filter_map(|glob| Glob::new(glob).ok()) {
             builder.add(glob);
@@ -1461,6 +1464,27 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(names(&config), ["file3.py"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_ignore_glob_of_a_link_keeps_the_folder_it_points_to() {
+        let dir = temp_dir("ignored-absolute-link-itself");
+        write(&dir, "v3/a.js", "let a = 1;\n");
+        write(&dir, "b.js", "let b = 1;\n");
+        std::os::unix::fs::symlink(dir.join("v3"), dir.join("latest")).unwrap();
+        std::os::unix::fs::symlink(dir.join("b.js"), dir.join("c.js")).unwrap();
+        for link in ["latest", "c.js"] {
+            let config = WalkConfig {
+                paths: vec![dir.clone()],
+                ignore_patterns: vec![dir.join(link).to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            let mut found = names(&config);
+            found.sort();
+            assert_eq!(found, ["a.js", "b.js"], "{link}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
