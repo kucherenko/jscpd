@@ -634,7 +634,7 @@ fn xcode_prints_one_warning_per_clone_in_xcode_syntax() {
     let (location, message) = lines[0].split_once(": warning: ").expect(lines[0]);
     assert!(location.ends_with("a.js:2:0"), "{location}");
     assert!(
-        message.starts_with("Found 3 lines (2-5) duplicated on file ")
+        message.starts_with("Found 4 lines (2-5) duplicated on file ")
             && message.ends_with("b.js (7-10)"),
         "{message}"
     );
