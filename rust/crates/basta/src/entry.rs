@@ -390,6 +390,11 @@ pub(crate) fn external_modules(
         } else if let Some(path) = helpers_left.pop() {
             (path, false)
         } else if let Some((importer, analyzer, imports)) = imports_left.pop() {
+            // What a scanned config imports from the scanned folders and is not
+            // in the scan was left out of it on purpose.
+            let scanned = index
+                .get(&importer)
+                .is_some_and(|id| (id.0 as usize) < modules.len());
             for import in &imports {
                 let file = analyzer
                     .imported_files(&import.specifier, &importer, index)
@@ -397,6 +402,7 @@ pub(crate) fn external_modules(
                     .find(|file| index.contains(file) || file.is_file());
                 if let Some(file) = file
                     && !index.contains(&file)
+                    && !(scanned && index.in_scan(&file))
                     && !file.iter().any(|part| part == "node_modules")
                 {
                     helpers_left.push(file);
@@ -427,9 +433,12 @@ pub(crate) fn external_modules(
                 continue;
             }
         }
-        // By the name it is loaded by: a link may lead to a file without an
-        // extension.
-        let Some((format, analyzer)) = analyzer_of(&named) else {
+        // A link may lead to a file without an extension: then by its name.
+        let read_as = [&path, &named];
+        let read_as = read_as
+            .into_iter()
+            .find_map(|name| Some((name, analyzer_of(name)?)));
+        let Some((read_as, (format, analyzer))) = read_as else {
             continue;
         };
         if !languages.contains(analyzer.language()) {
@@ -439,7 +448,7 @@ pub(crate) fn external_modules(
             continue;
         };
         let id = known.unwrap_or(ModuleId((modules.len() + external.len()) as u32));
-        let shown = named.to_string_lossy().replace('\\', "/");
+        let shown = read_as.to_string_lossy().replace('\\', "/");
         let facts = analyzer.analyze(&AnalyzeInput {
             module: id,
             format,

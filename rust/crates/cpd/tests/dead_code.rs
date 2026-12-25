@@ -968,10 +968,45 @@ fn a_linked_config_is_read_by_the_name_of_the_link() {
         assert_eq!(found, ["unused-file orphan.ts \"\""], "{path}");
     }
 
+    // A file with an extension of its own is read by that one.
+    write(
+        "configs/build.ts",
+        "interface Options { a: string }\nexport const o = {} as Options;\nimport '../src/used';\n",
+    );
+    std::fs::remove_file(tree.path().join("vite.config.ts")).unwrap();
+    std::os::unix::fs::symlink("configs/build.ts", tree.path().join("vite.config.js")).unwrap();
+    let (found, _) = findings_of(tree.path(), &["src", "--follow-symlinks"]);
+    assert_eq!(found, ["unused-file orphan.ts \"\""]);
+    std::fs::remove_file(tree.path().join("vite.config.js")).unwrap();
+    std::os::unix::fs::symlink("configs/vite", tree.path().join("vite.config.ts")).unwrap();
+
     // Paths in it may also start at the folder of the file itself.
     std::fs::create_dir(tree.path().join("configs/support")).unwrap();
     write("configs/vite", "import 'support/plugin';\n");
     write("configs/support/plugin.ts", "import '../../src/used';\n");
     let (found, _) = findings_of(tree.path(), &["src", "--follow-symlinks"]);
     assert_eq!(found, ["unused-file orphan.ts \"\""]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_from_the_project_in_a_config_wins_over_a_file_left_out_of_the_scan() {
+    let tree = TempDir::new("context");
+    for folder in [".git", "config", "src"] {
+        std::fs::create_dir(tree.path().join(folder)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    write(
+        "config/webpack.config.js",
+        "module.exports = { entry: './src/start.ts' };\n",
+    );
+    write("src/start.ts", "console.log(1);\n");
+    std::os::unix::fs::symlink("../src", tree.path().join("config/src")).unwrap();
+    let args = [".", "--min-confidence", "0"];
+    assert_eq!(findings_of(tree.path(), &args).0, [""; 0]);
+    std::fs::remove_file(tree.path().join("config/src")).unwrap();
+    std::fs::create_dir(tree.path().join("config/src")).unwrap();
+    write("config/src/start.ts", "console.log(2);\n");
+    write(".gitignore", "config/src\n");
+    assert_eq!(findings_of(tree.path(), &args).0, [""; 0]);
 }

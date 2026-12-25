@@ -91,14 +91,16 @@ impl Analyzer for JsAnalyzer {
         {
             return;
         }
-        // Nor when it finds a file the scan left out, for its size say.
+        // A config outside the scan is not written from the scanned folder, so
+        // a file it finds, too big to read say, is the one it means.
         if index
             .against_roots(rest, |base| candidates(index, base))
             .is_some()
-            && !self
-                .imported_files(&import.specifier, importer, index)
-                .iter()
-                .any(|file| file.is_file())
+            && (index.in_scan(importer)
+                || !self
+                    .imported_files(&import.specifier, importer, index)
+                    .iter()
+                    .any(|file| file.is_file()))
         {
             import.specifier = format!("/{rest}");
         }
