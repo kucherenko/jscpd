@@ -110,7 +110,12 @@ fn is_windows_drive_path(p: &str) -> bool {
 fn build_ignore_glob_set(patterns: &[String]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
-        let p = pattern.trim_start_matches('/');
+        // Walked paths have no leading `./` and folders no trailing slash.
+        let p = pattern.trim_start_matches("./").trim_start_matches('/');
+        let p = p.strip_suffix('/').unwrap_or(p);
+        if p.is_empty() {
+            continue;
+        }
         // Try as-is first; also add a `**/prefix` variant so bare directory
         // names like "node_modules" match at any depth.
         if let Ok(g) = Glob::new(p) {
@@ -263,8 +268,22 @@ impl<'a> Rules<'a> {
         }
     }
 
-    fn ignored(&self, path: &Path) -> bool {
-        !self.ignore_set.is_empty() && self.ignore_set.is_match(path)
+    /// Whether `--ignore` leaves out `path`, found under `root`: a glob
+    /// matches the file or a folder it is in, so `node_modules` and `src/gen`
+    /// leave out what the folder holds, as in v4. Of an absolute path only
+    /// the folders below `root` count: a folder above it that happens to have
+    /// an ignored name must not empty the scan.
+    fn ignored(&self, path: &Path, root: &Path) -> bool {
+        if self.ignore_set.is_empty() {
+            return false;
+        }
+        let from_working_dir = path.is_relative() && !path.starts_with("..");
+        self.ignore_set.is_match(path)
+            || path
+                .ancestors()
+                .skip(1)
+                .take_while(|dir| from_working_dir || (*dir != root && dir.starts_with(root)))
+                .any(|dir| self.ignore_set.is_match(dir))
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -303,15 +322,16 @@ impl<'a> Rules<'a> {
         let too_big = self.too_big(path);
         // The path the patterns match, and the root it is relative to: the
         // file's place in the tree the root stands for, if any.
-        let (matched, matched_root) = match &root.stand_in {
+        let (matched, matched_root, matched_given) = match &root.stand_in {
             Some((tree, tree_canon)) => (
                 match path.strip_prefix(&root.given) {
                     Ok(rel) if !rel.as_os_str().is_empty() => tree.join(rel),
                     _ => tree.clone(),
                 },
                 tree_canon,
+                tree,
             ),
-            None => (path.to_path_buf(), &root.canon),
+            None => (path.to_path_buf(), &root.canon, &root.given),
         };
         if !self.pattern_allows(&matched, matched_root) {
             return Verdict::Skip;
@@ -319,7 +339,7 @@ impl<'a> Rules<'a> {
         let Some(format) = self.format(path, !too_big) else {
             return Verdict::Skip;
         };
-        if self.ignored(&matched) {
+        if self.ignored(&matched, matched_given) {
             return Verdict::Skip;
         }
         if too_big {
@@ -350,7 +370,8 @@ impl<'a> Rules<'a> {
         let Some(format) = self.format(path, !too_big) else {
             return Verdict::Skip;
         };
-        if self.ignored(path) || ignored_by_files(path, root, false, self.config.no_gitignore) {
+        if self.ignored(path, root) || ignored_by_files(path, root, false, self.config.no_gitignore)
+        {
             return Verdict::Skip;
         }
         match too_big {
@@ -1182,6 +1203,59 @@ mod tests {
             ..config
         };
         assert_eq!(names(&config), ["file3.py"]);
+    }
+
+    #[test]
+    fn an_ignore_glob_that_names_a_folder_leaves_out_its_files() {
+        // Cargo runs the tests in the folder of the crate.
+        let relative = PathBuf::from("tests/fixtures/walker");
+        for root in [relative, std::fs::canonicalize(fixtures()).unwrap()] {
+            for glob in [
+                "subdir_a",
+                "subdir_a/",
+                "**/subdir_a",
+                "tests/fixtures/walker/subdir_a",
+                "./tests/fixtures/walker/subdir_a/**",
+            ] {
+                let config = WalkConfig {
+                    paths: vec![root.clone()],
+                    ignore_patterns: vec![glob.to_string()],
+                    ..Default::default()
+                };
+                assert_eq!(names(&config), ["file3.py"], "{glob} in {root:?}");
+                let file = std::fs::canonicalize(&root)
+                    .unwrap()
+                    .join("subdir_a/file1.js");
+                assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_ignore_glob_leaves_out_nothing() {
+        for glob in ["", "/", "./"] {
+            let config = WalkConfig {
+                paths: vec![PathBuf::from("tests/fixtures/walker")],
+                ignore_patterns: vec![glob.to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config).len(), 3, "{glob:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_above_the_scan_root_is_not_an_ignored_folder() {
+        let dir = temp_dir("ignored-name-above-root");
+        let root = dir.join("build/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "build/b.js", "let b = 1;\n");
+        let config = WalkConfig {
+            paths: vec![root],
+            ignore_patterns: vec!["build".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["a.js"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
