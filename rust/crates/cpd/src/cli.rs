@@ -129,41 +129,26 @@ pub fn parse_cross_formats(input: &str) -> Vec<Vec<String>> {
     merged
 }
 
-/// Split comma-separated lists of globs. A comma inside braces, as in
-/// `**/*.{test,spec}.ts`, separates alternatives of one glob, not two globs.
-/// A brace that is never closed does not hold the commas after it.
+/// Split comma-separated lists of globs. A comma can belong to a glob, as in
+/// `**/*.{test,spec}.ts`: a piece that is no valid glob takes in the pieces
+/// after it until it is one. When it never is, it stays alone, so the globs
+/// after it still count.
 pub fn split_globs(lists: &[String]) -> Vec<String> {
     let mut globs = Vec::new();
     for list in lists {
-        let mut start = 0;
-        let mut depth = 0usize;
-        for (i, c) in list.char_indices() {
-            match c {
-                '{' if closes(&list[i..]) => depth += 1,
-                '}' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    globs.push(list[start..i].to_string());
-                    start = i + 1;
-                }
-                _ => {}
-            }
+        let mut rest = Some(list.as_str());
+        while let Some(text) = rest {
+            let end = text
+                .match_indices(',')
+                .map(|(comma, _)| comma)
+                .chain([text.len()])
+                .find(|&end| globset::Glob::new(&text[..end]).is_ok())
+                .unwrap_or_else(|| text.find(',').unwrap_or(text.len()));
+            globs.push(text[..end].to_string());
+            rest = text.get(end + 1..);
         }
-        globs.push(list[start..].to_string());
     }
     globs
-}
-
-/// Whether the brace `text` starts with has its closing one in `text`.
-fn closes(text: &str) -> bool {
-    let mut depth = 0usize;
-    text.chars().any(|c| {
-        match c {
-            '{' => depth += 1,
-            '}' => depth = depth.saturating_sub(1),
-            _ => {}
-        }
-        depth == 0
-    })
 }
 
 /// Parse a `--skip-isolated` value: comma-separated isolation groups of
@@ -2121,6 +2106,10 @@ mod tests {
         assert_eq!(split("{a,b/{c,d}}/*,e"), ["{a,b/{c,d}}/*", "e"]);
         assert_eq!(split("a{b,c/**"), ["a{b", "c/**"], "never closed");
         assert_eq!(split("a}b,c"), ["a}b", "c"], "never opened");
+        // Braces that are plain characters do not hold a comma.
+        assert_eq!(split("**/[{]/**,**/[}]/**"), ["**/[{]/**", "**/[}]/**"]);
+        #[cfg(unix)]
+        assert_eq!(split(r"**/\{/**,**/\}/**"), [r"**/\{/**", r"**/\}/**"]);
     }
 
     // Equivalence tests: verify short aliases behave identically to long-form flags
