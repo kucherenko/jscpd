@@ -135,6 +135,21 @@ fn build_ignore_glob_set(patterns: &[String]) -> GlobSet {
     builder.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
+/// The absolute globs of `patterns`. A relative one must not see the folders
+/// above the working directory, so they are kept apart.
+fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        let glob = pattern.trim_end_matches(std::path::is_separator);
+        if Path::new(glob).is_absolute()
+            && let Ok(glob) = Glob::new(glob)
+        {
+            builder.add(glob);
+        }
+    }
+    builder.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
 pub fn walk(config: &WalkConfig) -> Vec<DiscoveredFile> {
     walk_excluding(config, &[])
 }
@@ -223,6 +238,8 @@ fn anchor_at_root(path: &Path, root: &Path, root_canon: &Path) -> PathBuf {
 struct Rules<'a> {
     config: &'a WalkConfig,
     ignore_set: GlobSet,
+    /// The absolute `--ignore` globs, for the folders of an absolute path.
+    absolute_ignore_set: GlobSet,
     /// The canonical working directory.
     cwd: Option<PathBuf>,
     /// The positive `--pattern` filter, if set. In v4, `pattern` (e.g.
@@ -259,6 +276,7 @@ impl<'a> Rules<'a> {
         Self {
             config,
             ignore_set: build_ignore_glob_set(&config.ignore_patterns),
+            absolute_ignore_set: build_absolute_glob_set(&config.ignore_patterns),
             cwd: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
             pattern_set: config.pattern.as_deref().map(build_positive_glob_set),
         }
@@ -281,23 +299,41 @@ impl<'a> Rules<'a> {
     /// folder it is in, so `node_modules` and `src/gen` leave out what the
     /// folder holds, as in v4. `anchored` is the path below the canonical
     /// scan root `root`, so the folders are the same however the path was
-    /// written. A folder is matched by its path from the working directory, or
-    /// from `root` when it is outside: a folder further up that happens to
-    /// have an ignored name must not empty the scan.
+    /// written. Only the folders below the scan root count: one that is
+    /// scanned by name, or lies further up, must not empty the scan. A file
+    /// given by name, as a pre-commit hook does, has its folders below the
+    /// working directory checked.
     fn ignored(&self, path: &Path, anchored: &Path, root: &Path) -> bool {
         if self.ignore_set.is_empty() {
             return false;
         }
-        let below = self
-            .cwd
-            .as_ref()
-            .and_then(|cwd| anchored.strip_prefix(cwd).ok())
-            .or_else(|| anchored.strip_prefix(root).ok());
-        self.ignore_set.is_match(path)
-            || below
-                .into_iter()
-                .flat_map(|below| below.ancestors().skip(1))
-                .any(|dir| !dir.as_os_str().is_empty() && self.ignore_set.is_match(dir))
+        if self.ignore_set.is_match(path) {
+            return true;
+        }
+        let depth = |base: &Path| {
+            let below = anchored.strip_prefix(base).ok()?;
+            Some(below.components().count().saturating_sub(1))
+        };
+        let in_cwd = self.cwd.as_deref().filter(|cwd| anchored.starts_with(cwd));
+        let folders = match in_cwd {
+            Some(cwd) if anchored == root => depth(cwd),
+            _ => depth(root),
+        }
+        .unwrap_or(0);
+        // The path of a folder starts at the working directory, or at the
+        // scan root outside it.
+        let relative = anchored
+            .strip_prefix(in_cwd.unwrap_or(root))
+            .unwrap_or(anchored);
+        let any_folder = |path: &Path, globs: &GlobSet| {
+            !globs.is_empty()
+                && path
+                    .ancestors()
+                    .skip(1)
+                    .take(folders)
+                    .any(|dir| globs.is_match(dir))
+        };
+        any_folder(relative, &self.ignore_set) || any_folder(path, &self.absolute_ignore_set)
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -468,10 +504,15 @@ pub fn take_all_files<'a>(
         .collect();
     let mut walk = Walk::default();
     for file in files {
-        let Some(root) = roots.iter().find(|root| file.starts_with(root)) else {
-            continue;
-        };
-        match rules.accepts(file, root) {
+        // With one scan path inside another, a file one of them leaves out
+        // can be taken from the other, as in a walk of both.
+        let verdict = roots
+            .iter()
+            .filter(|root| file.starts_with(root))
+            .map(|root| rules.accepts(file, root))
+            .find(|verdict| !matches!(verdict, Verdict::Skip))
+            .unwrap_or(Verdict::Skip);
+        match verdict {
             Verdict::Take(format) => walk.files.push(DiscoveredFile {
                 path: file.clone(),
                 format,
@@ -1285,11 +1326,53 @@ mod tests {
         let link = dir.join("link");
         std::os::unix::fs::symlink(env!("CARGO_MANIFEST_DIR"), &link).unwrap();
         let config = WalkConfig {
-            paths: vec![link.join("tests/fixtures/walker/subdir_a")],
+            paths: vec![link.join("tests/fixtures/walker/subdir_a/file1.js")],
             ignore_patterns: vec!["fixtures".to_string()],
             ..Default::default()
         };
         assert!(names(&config).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_scanned_by_name_is_not_an_ignored_folder() {
+        let folder = PathBuf::from("tests/fixtures/walker/subdir_a");
+        let parent = PathBuf::from("tests/fixtures/walker");
+        let absolute = std::fs::canonicalize(&folder).unwrap();
+        let file = absolute.join("file1.js");
+        for (paths, glob) in [
+            (vec![folder.clone()], "subdir_a"),
+            (vec![folder.clone()], "fixtures"),
+            (vec![absolute.clone()], "subdir_a"),
+            (vec![absolute.clone()], "tests/fixtures/walker/subdir_a"),
+            // The folder is left out below its parent, and scanned by name.
+            (vec![parent, folder], "subdir_a"),
+        ] {
+            let config = WalkConfig {
+                paths,
+                ignore_patterns: vec![glob.to_string()],
+                ..Default::default()
+            };
+            let names = names(&config);
+            assert!(names.contains(&"file1.js".to_string()), "{config:?}");
+            // As `--changed-only` asks.
+            assert_eq!(take_files([&file], &config).len(), 1, "{config:?}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_ignore_glob_that_names_a_folder_leaves_out_its_files() {
+        let dir = temp_dir("ignored-absolute-folder");
+        write(&dir, "a.js", "let a = 1;\n");
+        write(&dir, "gen/b.js", "let b = 1;\n");
+        for glob in [dir.join("gen"), dir.join("gen/")] {
+            let config = WalkConfig {
+                paths: vec![dir.clone()],
+                ignore_patterns: vec![glob.to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config), ["a.js"], "{glob:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
