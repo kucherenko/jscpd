@@ -277,27 +277,27 @@ impl<'a> Rules<'a> {
         }
     }
 
-    /// Whether `--ignore` leaves out `path`, found under `root`: a glob
-    /// matches the file or a folder it is in, so `node_modules` and `src/gen`
-    /// leave out what the folder holds, as in v4. The folders below the
-    /// working directory count, whether the path is relative or absolute, and
-    /// outside it those below `root`: a folder further up that happens to
+    /// Whether `--ignore` leaves out `path`: a glob matches the file or a
+    /// folder it is in, so `node_modules` and `src/gen` leave out what the
+    /// folder holds, as in v4. `anchored` is the path below the canonical
+    /// scan root `root`, so the folders are the same however the path was
+    /// written. A folder is matched by its path from the working directory, or
+    /// from `root` when it is outside: a folder further up that happens to
     /// have an ignored name must not empty the scan.
-    fn ignored(&self, path: &Path, root: &Path) -> bool {
+    fn ignored(&self, path: &Path, anchored: &Path, root: &Path) -> bool {
         if self.ignore_set.is_empty() {
             return false;
         }
-        let from_working_dir = path.is_relative() && !path.starts_with("..");
-        let base = match &self.cwd {
-            Some(cwd) if path.starts_with(cwd) => cwd,
-            _ => root,
-        };
+        let below = self
+            .cwd
+            .as_ref()
+            .and_then(|cwd| anchored.strip_prefix(cwd).ok())
+            .or_else(|| anchored.strip_prefix(root).ok());
         self.ignore_set.is_match(path)
-            || path
-                .ancestors()
-                .skip(1)
-                .take_while(|dir| from_working_dir || (*dir != base && dir.starts_with(base)))
-                .any(|dir| self.ignore_set.is_match(dir))
+            || below
+                .into_iter()
+                .flat_map(|below| below.ancestors().skip(1))
+                .any(|dir| !dir.as_os_str().is_empty() && self.ignore_set.is_match(dir))
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -353,7 +353,8 @@ impl<'a> Rules<'a> {
         let Some(format) = self.format(path, !too_big) else {
             return Verdict::Skip;
         };
-        if self.ignored(&matched, matched_given) {
+        let anchored = anchor_at_root(&matched, matched_given, matched_root);
+        if self.ignored(&matched, &anchored, matched_root) {
             return Verdict::Skip;
         }
         if too_big {
@@ -384,7 +385,8 @@ impl<'a> Rules<'a> {
         let Some(format) = self.format(path, !too_big) else {
             return Verdict::Skip;
         };
-        if self.ignored(path, root) || ignored_by_files(path, root, false, self.config.no_gitignore)
+        if self.ignored(path, path, root)
+            || ignored_by_files(path, root, false, self.config.no_gitignore)
         {
             return Verdict::Skip;
         }
@@ -1261,6 +1263,34 @@ mod tests {
             // As `--changed-only` asks, with canonical paths.
             assert!(take_files([&absolute], &config).is_empty(), "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_folder_left_again_with_dots_is_not_an_ignored_folder() {
+        let path = "src/../tests/fixtures/walker/subdir_a/file1.js";
+        let config = WalkConfig {
+            paths: vec![PathBuf::from(path)],
+            ignore_patterns: vec!["src".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["file1.js"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignored_folder_counts_for_a_path_through_a_link() {
+        // The absolute path does not start with the canonical working
+        // directory, as a `C:/` path on Windows does not.
+        let dir = temp_dir("ignored-through-link");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(env!("CARGO_MANIFEST_DIR"), &link).unwrap();
+        let config = WalkConfig {
+            paths: vec![link.join("tests/fixtures/walker/subdir_a")],
+            ignore_patterns: vec!["fixtures".to_string()],
+            ..Default::default()
+        };
+        assert!(names(&config).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
