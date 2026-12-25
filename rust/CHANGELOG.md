@@ -32,6 +32,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1412](https://github.com/kucherenko/jscpd/pull/1412), thanks [@lkjsxc](https://github.com/lkjsxc))
 
+### Dependencies
+
+- `tree-sitter-c-sharp` 0.25.0, which reads C# 15. Its grammar parses only the first branch of an `#if`, so `--similarity` and `--semantic` now read the `#elif` and `#else` branches in rounds of their own, and the methods in them are still compared. ([#1422](https://github.com/kucherenko/jscpd/pull/1422))
+
 ## 5.4.4
 
 ### New Features

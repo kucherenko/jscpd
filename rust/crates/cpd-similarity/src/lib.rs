@@ -36,12 +36,15 @@
 //! The search is exact ([`join`]): every pair whose score reaches the
 //! threshold is found.
 
+mod branches;
 mod clojure;
 mod join;
 mod prints;
 mod syntax;
 pub mod test_files;
 
+/// Shared with `--semantic`, which reads the branches of `#if` in C# too.
+pub use branches::{Round, each_round};
 pub use join::jaccard;
 pub use prints::Names;
 /// Shared with `--semantic`, which names C and C++ functions the same way.

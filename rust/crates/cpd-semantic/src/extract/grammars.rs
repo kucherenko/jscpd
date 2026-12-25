@@ -7,7 +7,7 @@
 //! needs.
 
 use super::{FunctionExtractor, RawFunction};
-use cpd_similarity::declared_name;
+use cpd_similarity::{declared_name, each_round};
 use cpd_tokenizer::line_index::LineIndex;
 use tree_sitter::{Language, Node, Parser};
 use tree_sitter_language::LanguageFn;
@@ -166,37 +166,44 @@ impl FunctionExtractor for TreeSitterExtractor {
         }
         // A grammar recovers from syntax errors; a tree comes back unless
         // parsing was cancelled, which nothing here does.
-        let Some(tree) = parser.parse(source, None) else {
-            return Vec::new();
-        };
         let line_index = LineIndex::new(source.as_bytes());
         let mut out = Vec::new();
-        let mut cursor = tree.walk();
-        'walk: loop {
-            let node = cursor.node();
-            if node.is_named() && self.functions.contains(&node.kind()) && self.has_body(node) {
-                // Its children are walked either way: a real function nested
-                // in a recovered branch remains.
-                if !recovered_branch(node, source) {
-                    let start = line_index.location(code_start(node));
-                    out.push(RawFunction {
-                        grammar: self.grammar,
-                        name: name_of(node, source),
-                        head: start.clone(),
-                        start,
-                        end: line_index.location(node.end_byte()),
-                        test: false,
-                    });
+        each_round(source, self.grammar == "csharp", |text, round| {
+            let Some(tree) = parser.parse(text, None) else {
+                return;
+            };
+            let mut cursor = tree.walk();
+            'walk: loop {
+                let node = cursor.node();
+                if node.is_named() && self.functions.contains(&node.kind()) && self.has_body(node) {
+                    // Its children are walked either way: a real function nested
+                    // in a recovered branch remains.
+                    if round.is_new(node) && !recovered_branch(node, source) {
+                        let start = line_index.location(code_start(node));
+                        out.push(RawFunction {
+                            grammar: self.grammar,
+                            name: name_of(node, source),
+                            head: start.clone(),
+                            start,
+                            end: line_index.location(node.end_byte()),
+                            test: false,
+                        });
+                    }
+                }
+                if cursor.goto_first_child() {
+                    continue;
+                }
+                while !cursor.goto_next_sibling() {
+                    if !cursor.goto_parent() {
+                        break 'walk;
+                    }
                 }
             }
-            if cursor.goto_first_child() {
-                continue;
-            }
-            while !cursor.goto_next_sibling() {
-                if !cursor.goto_parent() {
-                    break 'walk;
-                }
-            }
+            round.finish(tree.root_node(), text);
+        });
+        // Later rounds find functions between those of the first.
+        if self.grammar == "csharp" {
+            out.sort_by_key(|function: &RawFunction| function.start.offset);
         }
         out
     }
@@ -426,6 +433,24 @@ mod tests {
             .map(|f| f.name)
             .collect();
         assert_eq!(names, ["Label", "Nested", "After", "Next"]);
+    }
+
+    /// The grammar parses the first branch of an `#if` only; the methods of
+    /// the others are found where they are, and none twice.
+    #[test]
+    fn csharp_methods_in_every_directive_branch_are_functions() {
+        let src = "class A\r\n{\r\n#if ONE\r\n    int F1() { return 1; }\r\n  # if DEEP\r\n    int F2() { return 2; }\r\n  # else\r\n    int F3() { return 3; }\r\n  # endif\r\n#elif TWO\r\n    // \u{e9}\r\n    int F4() { return 4; }\r\n#if DEEP\r\n#else\r\n    int F5() { return 5; }\r\n#endif\r\n#elif THREE\r\n    int F6() { return 6; }\r\n#else\r\n    int F7() { return 7; }\r\n#endif\r\n    int F8() { return 8; }\r\n#if ONE\r\n    int G1(int a)\r\n#else\r\n    int G2()\r\n#endif\r\n    { return 9; }\r\n}\r\n";
+        let fns = extract_functions(src, "csharp");
+        let names: Vec<&str> = fns.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "G1"]
+        );
+        for f in &fns[..8] {
+            let code = &src[f.start.offset as usize..f.end.offset as usize];
+            let n = &f.name[1..];
+            assert_eq!(code, format!("int F{n}() {{ return {n}; }}"));
+        }
     }
 
     /// The C and C++ grammars recover an `else` branch after `#ifdef` the
