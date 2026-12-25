@@ -91,9 +91,14 @@ impl Analyzer for JsAnalyzer {
         {
             return;
         }
+        // Nor when it finds a file the scan left out, for its size say.
         if index
             .against_roots(rest, |base| candidates(index, base))
             .is_some()
+            && !self
+                .imported_files(&import.specifier, importer, index)
+                .iter()
+                .any(|file| file.is_file())
         {
             import.specifier = format!("/{rest}");
         }
