@@ -111,8 +111,14 @@ fn build_ignore_glob_set(patterns: &[String]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
         // Walked paths have no leading `./` and folders no trailing slash.
-        let p = pattern.trim_start_matches("./").trim_start_matches('/');
-        let p = p.strip_suffix('/').unwrap_or(p);
+        let mut p = pattern.as_str();
+        while let Some(rest) = p
+            .strip_prefix('.')
+            .and_then(|rest| rest.strip_prefix(std::path::is_separator))
+        {
+            p = rest;
+        }
+        let p = p.trim_matches(std::path::is_separator);
         if p.is_empty() {
             continue;
         }
@@ -217,6 +223,8 @@ fn anchor_at_root(path: &Path, root: &Path, root_canon: &Path) -> PathBuf {
 struct Rules<'a> {
     config: &'a WalkConfig,
     ignore_set: GlobSet,
+    /// The canonical working directory.
+    cwd: Option<PathBuf>,
     /// The positive `--pattern` filter, if set. In v4, `pattern` (e.g.
     /// `**/*.ts`) was appended to each scan path to form the glob passed to
     /// fast-glob; here files are filtered as they are walked.
@@ -251,6 +259,7 @@ impl<'a> Rules<'a> {
         Self {
             config,
             ignore_set: build_ignore_glob_set(&config.ignore_patterns),
+            cwd: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
             pattern_set: config.pattern.as_deref().map(build_positive_glob_set),
         }
     }
@@ -270,19 +279,24 @@ impl<'a> Rules<'a> {
 
     /// Whether `--ignore` leaves out `path`, found under `root`: a glob
     /// matches the file or a folder it is in, so `node_modules` and `src/gen`
-    /// leave out what the folder holds, as in v4. Of an absolute path only
-    /// the folders below `root` count: a folder above it that happens to have
-    /// an ignored name must not empty the scan.
+    /// leave out what the folder holds, as in v4. The folders below the
+    /// working directory count, whether the path is relative or absolute, and
+    /// outside it those below `root`: a folder further up that happens to
+    /// have an ignored name must not empty the scan.
     fn ignored(&self, path: &Path, root: &Path) -> bool {
         if self.ignore_set.is_empty() {
             return false;
         }
         let from_working_dir = path.is_relative() && !path.starts_with("..");
+        let base = match &self.cwd {
+            Some(cwd) if path.starts_with(cwd) => cwd,
+            _ => root,
+        };
         self.ignore_set.is_match(path)
             || path
                 .ancestors()
                 .skip(1)
-                .take_while(|dir| from_working_dir || (*dir != root && dir.starts_with(root)))
+                .take_while(|dir| from_working_dir || (*dir != base && dir.starts_with(base)))
                 .any(|dir| self.ignore_set.is_match(dir))
     }
 
@@ -1228,6 +1242,24 @@ mod tests {
                     .join("subdir_a/file1.js");
                 assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
             }
+        }
+    }
+
+    #[test]
+    fn an_ignored_folder_counts_the_same_for_a_relative_and_an_absolute_path() {
+        // The scan path lies inside the folder: `fixtures` is above it, but
+        // below the working directory.
+        let relative = PathBuf::from("tests/fixtures/walker/subdir_a/file1.js");
+        let absolute = std::fs::canonicalize(&relative).unwrap();
+        for path in [&relative, &absolute] {
+            let config = WalkConfig {
+                paths: vec![path.clone()],
+                ignore_patterns: vec!["fixtures".to_string()],
+                ..Default::default()
+            };
+            assert!(names(&config).is_empty(), "{path:?}");
+            // As `--changed-only` asks, with canonical paths.
+            assert!(take_files([&absolute], &config).is_empty(), "{path:?}");
         }
     }
 
