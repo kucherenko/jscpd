@@ -283,7 +283,7 @@ impl Options {
             ignore: if cli.ignore.is_empty() {
                 config.ignore.clone().unwrap_or_default()
             } else {
-                cli.ignore.clone()
+                super::cli::split_globs(&cli.ignore)
             },
             ignore_patterns: if cli.ignore_pattern.is_empty() {
                 config.ignore_pattern.clone().unwrap_or_default()

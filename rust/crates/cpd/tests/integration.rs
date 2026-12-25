@@ -759,6 +759,39 @@ fn cli_invalid_ignore_pattern_regex_warns() {
     );
 }
 
+#[test]
+fn cli_ignore_takes_a_glob_with_alternatives_in_braces() {
+    let code = "function f(a, b) { return a * 2 + b; }\n".repeat(12);
+    let files = [
+        ("a.ts", code.as_str()),
+        ("a.test.ts", code.as_str()),
+        ("a.spec.ts", code.as_str()),
+        ("gen/b.ts", code.as_str()),
+    ];
+    let report = scan_scratch_json(
+        "ignore-braces",
+        &files,
+        &["--ignore", "**/*.{test,spec}.ts,**/gen/**"],
+    );
+    assert_eq!(report["statistics"]["total"]["sources"], 1);
+}
+
+#[test]
+fn cli_invalid_glob_warns() {
+    for flag in ["--ignore", "--pattern"] {
+        let output =
+            run_cpd([flag, "src/{a", "--reporters", "silent", "."]).expect("cpd binary must exist");
+        assert!(output.status.success(), "{flag}: got {}", output.status);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "Warning: {flag}: invalid glob 'src/{{a' is skipped"
+            )),
+            "{flag}: got: {stderr}"
+        );
+    }
+}
+
 /// Regression: config-file `ignorePattern` entries without glob characters used
 /// to be resolved against the config directory as if they were paths, which
 /// silently disabled plain regexes such as `Copyright 2026 Example Authors`.
