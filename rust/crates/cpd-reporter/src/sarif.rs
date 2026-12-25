@@ -4,12 +4,12 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report, uri_path};
+use crate::shared::{Style, clone_pair_hash, path_from_base, uri_path, write_report_file_with};
 use cpd_core::models::CpdClone;
+use serde::{Serialize, Serializer};
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -90,12 +90,6 @@ impl SarifReporter {
         path_from_base(self.base.as_deref(), frag)
     }
 
-    /// `path:line` for a message, with the whole path the URI is made from:
-    /// basenames like mod.rs or index.ts are ambiguous.
-    fn file_and_line(&self, frag: &cpd_core::models::Fragment) -> String {
-        format!("{}:{}", self.artifact_uri(frag).1, frag.start.line)
-    }
-
     /// Severity for one clone: "error" when the clone is new relative to the
     /// baseline, when it reaches the configured token cutoff, or when the run
     /// as a whole exceeded the duplication threshold (`over_threshold` — same
@@ -153,6 +147,183 @@ fn make_region(frag: &cpd_core::models::Fragment) -> Value {
     })
 }
 
+/// A file of the report: its URI root and its path from there, so that the
+/// same relative path under two scan roots outside `base` is two artifacts.
+type Artifact = (Option<String>, String);
+
+/// What a result needs besides its clone.
+struct ResultParts {
+    /// The artifact of each fragment, as an index in [`Results::artifacts`].
+    artifacts: [usize; 2],
+    clone_hash: Option<String>,
+}
+
+/// The artifacts in the order the clones name them, and the parts of each
+/// clone's result.
+fn collect_parts(
+    reporter: &SarifReporter,
+    clones: &[CpdClone],
+) -> (Vec<Artifact>, Vec<ResultParts>) {
+    let mut indexes: HashMap<Artifact, usize> = HashMap::new();
+    let mut file_cache = HashMap::new();
+    let parts = clones
+        .iter()
+        .map(|clone| ResultParts {
+            artifacts: [&clone.fragment_a, &clone.fragment_b].map(|frag| {
+                let next = indexes.len();
+                *indexes.entry(reporter.artifact_uri(frag)).or_insert(next)
+            }),
+            clone_hash: clone_pair_hash(&mut file_cache, clone),
+        })
+        .collect();
+    let mut artifacts: Vec<_> = indexes.into_iter().collect();
+    artifacts.sort_unstable_by_key(|(_, index)| *index);
+    let artifacts = artifacts.into_iter().map(|(artifact, _)| artifact);
+    (artifacts.collect(), parts)
+}
+
+/// The `uriBaseId` of each URI root. `%SRCROOT%` is `base`, the folder URIs
+/// start from; scan paths outside it get `%SRCROOT1%`, `%SRCROOT2%`, ... When
+/// no URI starts there, the first scan path seen gets `%SRCROOT%`.
+fn uri_base_ids(base: Option<&Path>, artifacts: &[Artifact]) -> HashMap<String, String> {
+    let roots = || artifacts.iter().filter_map(|(root, _)| root.as_ref());
+    let base = base.map(|b| b.to_string_lossy());
+    let Some(main) = roots()
+        .find(|root| base.as_ref().is_some_and(|b| *b == root.as_str()))
+        .or_else(|| roots().next())
+    else {
+        return HashMap::new();
+    };
+    let mut ids = HashMap::from([(main.clone(), "%SRCROOT%".to_string())]);
+    for root in roots() {
+        if !ids.contains_key(root) {
+            ids.insert(root.clone(), format!("%SRCROOT{}%", ids.len()));
+        }
+    }
+    ids
+}
+
+/// The report file. The keys of this and of [`SarifRun`] are in alphabetical
+/// order, the order of a `serde_json::Value`.
+#[derive(Serialize)]
+struct SarifReport<'a> {
+    #[serde(rename = "$schema")]
+    schema: &'static str,
+    runs: [SarifRun<'a>; 1],
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+struct SarifRun<'a> {
+    artifacts: Vec<Value>,
+    #[serde(rename = "originalUriBaseIds", skip_serializing_if = "Option::is_none")]
+    original_uri_base_ids: Option<Value>,
+    results: Results<'a>,
+    tool: Value,
+}
+
+/// The entries of `results`, each made when it is written: on a big tree all
+/// of them together take more than a gigabyte.
+struct Results<'a> {
+    reporter: &'a SarifReporter,
+    clones: &'a [CpdClone],
+    parts: &'a [ResultParts],
+    artifacts: &'a [Artifact],
+    base_ids: &'a HashMap<String, String>,
+    over_threshold: bool,
+}
+
+impl Serialize for Results<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let clones = self.clones.iter().zip(self.parts);
+        serializer.collect_seq(clones.map(|(clone, parts)| self.result(clone, parts)))
+    }
+}
+
+fn artifact_location((root, uri): &Artifact, base_ids: &HashMap<String, String>) -> Value {
+    let mut loc = json!({ "uri": uri_path(uri) });
+    if let Some(root) = root {
+        loc["uriBaseId"] = json!(base_ids[root]);
+    }
+    loc
+}
+
+impl Results<'_> {
+    fn artifact_loc(&self, index: usize) -> Value {
+        let mut loc = artifact_location(&self.artifacts[index], self.base_ids);
+        loc["index"] = json!(index);
+        loc
+    }
+
+    fn result(&self, clone: &CpdClone, parts: &ResultParts) -> Value {
+        let [index_a, index_b] = parts.artifacts;
+        // The whole path the URI is made from: basenames like mod.rs or
+        // index.ts are ambiguous.
+        let other = format!(
+            "{}:{}",
+            self.artifacts[index_b].1, clone.fragment_b.start.line
+        );
+
+        let mut props = json!({
+            "token_count": clone.token_count,
+        });
+        if let Some(similarity) = clone.similarity_rounded() {
+            props["similarity"] = json!(similarity);
+        }
+        if let Some(method) = clone.similarity_method {
+            props["similarity_method"] = json!(method.as_str());
+        }
+        if let Some(structure) = &clone.structure {
+            props["nodes"] = json!(structure.nodes);
+        }
+        if let Some(hash) = &parts.clone_hash {
+            props["clone_hash"] = json!(hash);
+        }
+        if self.reporter.blame
+            && let Some(blame) = &clone.fragment_a.blame
+        {
+            props["blame"] = json!({
+                "sha": blame.commit_sha,
+                "author": blame.author,
+                "timestamp": blame.timestamp,
+            });
+        }
+
+        let mut result = json!({
+            "ruleId": rule_id(clone),
+            "level": self.reporter.level(clone, self.over_threshold),
+            // The embedded link [text](0) references relatedLocations id 0 —
+            // GitHub code scanning only surfaces related locations that the
+            // primary message links to this way.
+            "message": { "text": format!(
+                "Duplicated code block ({} tokens), duplicated at [{other}](0)",
+                clone.token_count,
+            ) },
+            "locations": [{
+                "physicalLocation": {
+                    "artifactLocation": self.artifact_loc(index_a),
+                    "region": make_region(&clone.fragment_a),
+                }
+            }],
+            "relatedLocations": [{
+                "id": 0,
+                "message": { "text": format!("Duplicated at {other}") },
+                "physicalLocation": {
+                    "artifactLocation": self.artifact_loc(index_b),
+                    "region": make_region(&clone.fragment_b),
+                }
+            }],
+            "properties": props,
+        });
+        // GitHub code scanning and other SARIF consumers use partialFingerprints
+        // for result identity across runs; the properties bag alone is opaque to them.
+        if let Some(hash) = &parts.clone_hash {
+            result["partialFingerprints"] = json!({ "jscpdCloneHash/v1": hash });
+        }
+        result
+    }
+}
+
 impl Reporter for SarifReporter {
     fn name(&self) -> &str {
         "sarif"
@@ -164,146 +335,19 @@ impl Reporter for SarifReporter {
         ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        fs::create_dir_all(output_dir)?;
-        let path = output_dir.join(&self.file_name);
-
         let over_threshold = self
             .threshold
             .is_some_and(|t| ctx.stats.total.percentage > t);
 
-        // Artifact identity: (URI root, URI) so that the same relative path
-        // under two scan roots outside `base` gets distinct artifact entries.
-        let mut seen_artifacts: Vec<(Option<String>, String)> = Vec::new();
-        let mut root_to_base_id: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
-        // `%SRCROOT%` is the folder URIs start from; scan paths outside it
-        // get `%SRCROOT1%`, `%SRCROOT2%`, ... When no URI starts there, the
-        // first scan path seen gets `%SRCROOT%`.
-        let base_root = self
-            .base
-            .as_ref()
-            .map(|b| b.to_string_lossy().into_owned())
-            .filter(|base| {
-                clones
-                    .iter()
-                    .flat_map(|c| [&c.fragment_a, &c.fragment_b])
-                    .any(|f| self.artifact_uri(f).0.as_ref() == Some(base))
-            });
+        // Every source file is read here, before the report is opened: a scan
+        // can hold the report of an earlier run, and opening empties it.
+        let (artifacts, parts) = collect_parts(self, clones);
+        let base_ids = uri_base_ids(self.base.as_deref(), &artifacts);
 
-        let make_artifact_loc = |frag: &cpd_core::models::Fragment,
-                                 seen: &mut Vec<(Option<String>, String)>,
-                                 roots: &mut std::collections::HashMap<String, String>|
-         -> Value {
-            let (root, uri) = self.artifact_uri(frag);
-            let key = (root.clone(), uri.clone());
-            let idx = match seen.iter().position(|k| *k == key) {
-                Some(i) => i,
-                None => {
-                    seen.push(key);
-                    seen.len() - 1
-                }
-            };
-            let mut loc = json!({ "uri": uri_path(&uri), "index": idx });
-            if let Some(root) = root {
-                let is_base = match &base_root {
-                    Some(base) => *base == root,
-                    None => roots.is_empty(),
-                };
-                let others = roots.values().filter(|id| *id != "%SRCROOT%").count();
-                let base_id = roots
-                    .entry(root)
-                    .or_insert_with(|| match is_base {
-                        true => "%SRCROOT%".to_string(),
-                        false => format!("%SRCROOT{}%", others + 1),
-                    })
-                    .clone();
-                loc["uriBaseId"] = json!(base_id);
-            }
-            loc
-        };
-        let mut file_cache = HashMap::new();
-
-        let results: Vec<Value> = clones.iter().map(|clone| {
-            let loc_a = make_artifact_loc(&clone.fragment_a, &mut seen_artifacts, &mut root_to_base_id);
-            let loc_b = make_artifact_loc(&clone.fragment_b, &mut seen_artifacts, &mut root_to_base_id);
-
-            let clone_hash = clone_pair_hash(&mut file_cache, clone);
-            let mut props = json!({
-                "token_count": clone.token_count,
-            });
-            if let Some(similarity) = clone.similarity_rounded() {
-                props["similarity"] = json!(similarity);
-            }
-            if let Some(method) = clone.similarity_method {
-                props["similarity_method"] = json!(method.as_str());
-            }
-            if let Some(structure) = &clone.structure {
-                props["nodes"] = json!(structure.nodes);
-            }
-            if let Some(hash) = &clone_hash {
-                props["clone_hash"] = json!(hash);
-            }
-            if self.blame
-                && let Some(blame) = &clone.fragment_a.blame {
-                    props["blame"] = json!({
-                        "sha": blame.commit_sha,
-                        "author": blame.author,
-                        "timestamp": blame.timestamp,
-                    });
-                }
-
-            let mut result = json!({
-                "ruleId": rule_id(clone),
-                "level": self.level(clone, over_threshold),
-                // The embedded link [text](0) references relatedLocations id 0 —
-                // GitHub code scanning only surfaces related locations that the
-                // primary message links to this way.
-                "message": { "text": format!(
-                    "Duplicated code block ({} tokens), duplicated at [{}](0)",
-                    clone.token_count,
-                    self.file_and_line(&clone.fragment_b)
-                ) },
-                "locations": [{
-                    "physicalLocation": {
-                        "artifactLocation": loc_a,
-                        "region": make_region(&clone.fragment_a),
-                    }
-                }],
-                "relatedLocations": [{
-                    "id": 0,
-                    "message": { "text": format!("Duplicated at {}", self.file_and_line(&clone.fragment_b)) },
-                    "physicalLocation": {
-                        "artifactLocation": loc_b,
-                        "region": make_region(&clone.fragment_b),
-                    }
-                }],
-                "properties": props,
-            });
-            // GitHub code scanning and other SARIF consumers use partialFingerprints
-            // for result identity across runs; the properties bag alone is opaque to them.
-            if let Some(hash) = clone_hash {
-                result["partialFingerprints"] = json!({ "jscpdCloneHash/v1": hash });
-            }
-            result
-        }).collect();
-
-        let artifacts: Vec<Value> = seen_artifacts
+        let original_uri_base_ids: serde_json::Map<String, Value> = base_ids
             .iter()
-            .map(|(root, uri)| {
-                let mut loc = json!({ "uri": uri_path(uri) });
-                if let Some(root) = root
-                    && let Some(base_id) = root_to_base_id.get(root)
-                {
-                    loc["uriBaseId"] = json!(base_id);
-                }
-                json!({ "location": loc })
-            })
+            .map(|(root, id)| (id.clone(), json!({ "uri": folder_file_uri(root) })))
             .collect();
-
-        let mut original_uri_base_ids = json!({});
-        for (root, base_id) in &root_to_base_id {
-            original_uri_base_ids[base_id] = json!({ "uri": folder_file_uri(root) });
-        }
 
         // The duplicate-code rule is always declared; the others only when a
         // clone references them, so default runs keep their single-rule driver.
@@ -314,32 +358,38 @@ impl Reporter for SarifReporter {
             })
             .map(|(id, short, full)| rule_json(id, short, full))
             .collect();
-        let mut run = json!({
-            "tool": {
+
+        let run = SarifRun {
+            artifacts: artifacts
+                .iter()
+                .map(|artifact| json!({ "location": artifact_location(artifact, &base_ids) }))
+                .collect(),
+            original_uri_base_ids: (!base_ids.is_empty()).then(|| original_uri_base_ids.into()),
+            results: Results {
+                reporter: self,
+                clones,
+                parts: &parts,
+                artifacts: &artifacts,
+                base_ids: &base_ids,
+                over_threshold,
+            },
+            tool: json!({
                 "driver": {
                     "name": "jscpd",
                     "version": self.tool_version,
                     "informationUri": "https://github.com/kucherenko/jscpd/",
                     "rules": rules
                 }
-            },
-            "artifacts": artifacts,
-            "results": results,
-        });
-        if !root_to_base_id.is_empty() {
-            run["originalUriBaseIds"] = original_uri_base_ids;
-        }
-
-        let sarif = json!({
-            "version": "2.1.0",
-            "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
-            "runs": [run]
-        });
-
-        let content = serde_json::to_string_pretty(&sarif)
-            .map_err(|e| ReporterError::Format(e.to_string()))?;
-        fs::write(&path, content)?;
-        print_saved_report(&self.style, "SARIF", &path);
+            }),
+        };
+        let report = SarifReport {
+            schema: "https://json.schemastore.org/sarif-2.1.0.json",
+            runs: [run],
+            version: "2.1.0",
+        };
+        write_report_file_with(output_dir, &self.file_name, &self.style, "SARIF", |out| {
+            Ok(serde_json::to_writer_pretty(out, &report)?)
+        })?;
         Ok(())
     }
 }
@@ -350,6 +400,7 @@ mod tests {
     use crate::reporter::ReporterOptions;
     use crate::shared::fixtures::{empty_ctx, report_to_file, stats_with_pct, tmp_dir};
     use cpd_core::models::{BlameEntry, CloneKind, CpdClone, Fragment, Location, SimilarityMethod};
+    use std::fs;
 
     fn make_clone() -> CpdClone {
         let loc = Location {
@@ -858,6 +909,83 @@ mod tests {
             parsed["runs"][0]["tool"]["driver"]["version"], "9.9.9-test",
             "driver.version must come from ReporterOptions.tool_version, not a hardcoded string"
         );
+    }
+
+    #[test]
+    fn sarif_report_is_laid_out_like_a_json_value() {
+        let dir = tmp_dir("sarif-layout");
+        // Three scan roots; `a.rs` is a file of two of them, and the clones
+        // come back to files already named.
+        let clone_of = |a: (&str, &str), b: (&str, &str)| {
+            let mut clone = make_clone();
+            for (frag, (root, file)) in [(&mut clone.fragment_a, a), (&mut clone.fragment_b, b)] {
+                let root = dir.join(root);
+                fs::create_dir_all(&root).unwrap();
+                fs::write(root.join(file), format!("{file}\n").repeat(25)).unwrap();
+                frag.source_id = file.to_string();
+                frag.source_root = Some(root.to_string_lossy().into_owned());
+            }
+            clone
+        };
+        let clones = [
+            clone_of(("one", "a.rs"), ("two", "a.rs")),
+            clone_of(("two", "b.rs"), ("one", "a.rs")),
+            clone_of(("three", "c.rs"), ("two", "a.rs")),
+        ];
+        for clones in [&clones[..], &[]] {
+            let content = report_to_file(
+                "sarif-layout",
+                "jscpd-report.sarif",
+                clones,
+                &stats_with_pct(0.0, 0),
+                |opts| opts.sarif_root = Some(dir.join("two")),
+                SarifReporter::new,
+            );
+            let parsed: Value = serde_json::from_str(&content).unwrap();
+            assert_eq!(content, serde_json::to_string_pretty(&parsed).unwrap());
+
+            let run = &parsed["runs"][0];
+            let results = run["results"].as_array().unwrap();
+            assert_eq!(results.len(), clones.len());
+            let mut seen = Vec::new();
+            for result in results {
+                for side in ["locations", "relatedLocations"] {
+                    let loc = &result[side][0]["physicalLocation"]["artifactLocation"];
+                    let index = loc["index"].as_u64().unwrap() as usize;
+                    let artifact = &run["artifacts"][index]["location"];
+                    assert_eq!(artifact["uri"], loc["uri"]);
+                    assert_eq!(artifact["uriBaseId"], loc["uriBaseId"]);
+                    seen.push((index, loc["uriBaseId"].as_str().unwrap()));
+                }
+            }
+            if !clones.is_empty() {
+                let (one, two, three) = ("%SRCROOT1%", "%SRCROOT%", "%SRCROOT2%");
+                assert_eq!(
+                    seen,
+                    [(0, one), (1, two), (2, two), (0, one), (3, three), (1, two)]
+                );
+                assert_eq!(run["artifacts"].as_array().unwrap().len(), 4);
+            }
+        }
+    }
+
+    #[test]
+    fn sarif_keeps_the_hash_of_a_scanned_report_it_overwrites() {
+        let dir = tmp_dir("sarif-overwrite");
+        let old = dir.join("jscpd-report.sarif");
+        let mut clone = make_clone();
+        clone.fragment_a.source_id = old.to_string_lossy().into_owned();
+        clone.fragment_b.source_id = dir.join("copy.sarif").to_string_lossy().into_owned();
+        for frag in [&clone.fragment_a, &clone.fragment_b] {
+            fs::write(&frag.source_id, "{ \"old\": 1 }\n".repeat(25)).unwrap();
+        }
+        let expected = clone_pair_hash(&mut HashMap::new(), &clone).unwrap();
+
+        let reporter = SarifReporter::new(&ReporterOptions::new(dir.clone()));
+        reporter.report(&[clone], &empty_ctx(), &dir).unwrap();
+        let parsed: Value = serde_json::from_str(&fs::read_to_string(&old).unwrap()).unwrap();
+        let properties = &parsed["runs"][0]["results"][0]["properties"];
+        assert_eq!(properties["clone_hash"], expected);
     }
 
     #[test]
