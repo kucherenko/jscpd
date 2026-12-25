@@ -358,11 +358,14 @@ impl ScanIndex {
 
     /// The format a walk would give the file at `path`, if it would take it.
     pub fn walk_format(&self, path: &Path) -> Option<String> {
-        let root = self.scan_roots.iter().find(|root| path.starts_with(root))?;
         if self.exclude_dirs.iter().any(|dir| path.starts_with(dir)) {
             return None;
         }
-        cpd_finder::walker::accepts(path, root, &walk_config(&self.run))
+        let config = walk_config(&self.run);
+        self.scan_roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .find_map(|root| cpd_finder::walker::accepts(path, root, &config))
     }
 
     fn pool_keys_of(&self, id: &str) -> BTreeSet<String> {
