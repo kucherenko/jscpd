@@ -6,6 +6,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## Unreleased
 
+### New Features
+
+- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters, `--threshold` and `--baseline` work as on files. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280))
+
 ### Bug Fixes
 
 - **Markdown prose no longer matches merely because its words can be renamed.** Both `--ignore-identifiers` modes preserve words outside fenced code, while exact prose copies and renamed code in fenced blocks remain detectable. Reported by [@abrahamguo](https://github.com/abrahamguo). ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1404](https://github.com/kucherenko/jscpd/pull/1404), thanks [@himanshujain112](https://github.com/himanshujain112))

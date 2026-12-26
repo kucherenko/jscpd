@@ -13,6 +13,8 @@ use cpd_tokenizer::tokenizer::Mode;
 #[derive(Debug, Clone)]
 pub struct Options {
     pub paths: Vec<PathBuf>,
+    /// The recording `--har` scans in place of `paths`.
+    pub har: Option<PathBuf>,
     pub min_tokens: usize,
     /// The `--min-tokens` of a comparison: of `--compare`, or of the MCP
     /// server's compare_folders tool. A function worth porting is often
@@ -125,6 +127,21 @@ pub struct Options {
 }
 
 impl Options {
+    /// Switch off what a config file asks of the project around it: `--har`
+    /// scans a recording, which has no commits, no ignore files and no
+    /// folders a rule could name.
+    pub fn leave_project(&mut self) {
+        self.paths.clear();
+        self.absolute = false;
+        self.baseline_from_ref = None;
+        self.blame = false;
+        self.boundaries = None;
+        self.dead_code = false;
+        self.history = None;
+        self.history_since = None;
+        self.no_gitignore = true;
+    }
+
     /// Merge CLI args over config file, with CLI flags taking highest priority.
     pub fn from_cli_and_config(cli: &super::cli::Cli, config: &super::cli::ConfigFile) -> Self {
         let section = config
@@ -156,7 +173,11 @@ impl Options {
             .as_deref()
             .or(config.max_size.as_deref())
             .and_then(super::cli::parse_size)
-            .or_else(|| super::cli::parse_size("1mb")); // default: 1mb
+            // default: 1mb, or no limit for the bundles of a recording
+            .or_else(|| match cli.har {
+                Some(_) => None,
+                None => super::cli::parse_size("1mb"),
+            });
 
         let formats_exts = cli
             .formats_exts
@@ -186,7 +207,10 @@ impl Options {
                 .as_ref()
                 .is_some_and(|s| s.enabled.unwrap_or(false));
         let compare_min_tokens = cli.min_tokens.or(config.min_tokens).unwrap_or(30);
+        // The bundles of a recording are often one line each.
+        let default_min_lines = if cli.har.is_some() { 0 } else { 5 };
         Self {
+            har: cli.har.clone(),
             paths: if cli.paths.is_empty() && download.path.is_none() {
                 config
                     .path
@@ -205,7 +229,10 @@ impl Options {
                 false => cli.min_tokens.or(config.min_tokens).unwrap_or(50),
             },
             compare_min_tokens,
-            min_lines: cli.min_lines.or(config.min_lines).unwrap_or(5),
+            min_lines: cli
+                .min_lines
+                .or(config.min_lines)
+                .unwrap_or(default_min_lines),
             max_lines: cli.max_lines.or(config.max_lines),
             max_gap_lines: cli.max_gap_lines.or(config.max_gap_lines).unwrap_or(0),
             similarity: match cli.similarity {

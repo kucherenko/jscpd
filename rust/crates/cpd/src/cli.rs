@@ -270,6 +270,15 @@ pub struct Cli {
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 
+    /// Scan the responses of a recorded page load, a HAR file exported from
+    /// the browser's DevTools or written by Playwright's recordHar, instead
+    /// of files on disk: every text response is a file named by its URL.
+    /// Responses received more than once are listed after the clones.
+    /// --min-lines is 0 and --max-size has no limit unless they are set,
+    /// since a minified bundle is one long line
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["paths", "absolute", "baseline_from_ref", "changed", "changed_only", "blame", "history", "history_since", "dead_code", "compare", "complexity", "dashboard", "health", "mcp", "lsp"])]
+    pub har: Option<PathBuf>,
+
     /// Minimum number of tokens to consider a duplicate
     #[arg(long, short = 'k')]
     pub min_tokens: Option<usize>,
@@ -4294,5 +4303,37 @@ mod tests {
         assert_eq!(opts(&["cpd", "."]), None);
         assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
         assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
+    }
+
+    #[test]
+    fn har_scans_minified_bundles_unless_told_otherwise() {
+        let options = |args: &[&str], config: &str| {
+            let cli = Cli::parse_from([&["cpd", "--har", "page.har"], args].concat());
+            let config: ConfigFile = serde_json::from_str(config).unwrap();
+            crate::options::Options::from_cli_and_config(&cli, &config)
+        };
+        let opts = options(&[], "{}");
+        assert_eq!((opts.min_lines, opts.max_size), (0, None));
+        let opts = options(&["--min-lines", "3", "--max-size", "1kb"], "{}");
+        assert_eq!((opts.min_lines, opts.max_size), (3, Some(1024)));
+        let opts = options(&[], r#"{"minLines": 4, "maxSize": "2kb"}"#);
+        assert_eq!((opts.min_lines, opts.max_size), (4, Some(2048)));
+    }
+
+    #[test]
+    fn har_refuses_paths_and_the_modes_that_need_a_project() {
+        for args in [
+            &["src"][..],
+            &["--changed"],
+            &["--blame"],
+            &["--history"],
+            &["--dead-code"],
+            &["--baseline-from-ref", "main"],
+            &["--mcp"],
+            &["--lsp"],
+        ] {
+            let args = [&["cpd", "--har", "page.har"], args].concat();
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
     }
 }

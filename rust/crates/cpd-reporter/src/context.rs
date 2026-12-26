@@ -1,6 +1,7 @@
 use cpd_core::boundaries::BoundaryReport;
 use cpd_core::history::History;
 use cpd_core::models::{CpdClone, Statistics};
+use cpd_core::repeats::RepeatedResponse;
 use cpd_core::summary::Summary;
 use std::time::Duration;
 
@@ -24,6 +25,9 @@ pub struct ReportContext<'a> {
     /// What the boundary rules of the config file found; None without
     /// rules.
     pub boundaries: Option<&'a BoundaryReport>,
+    /// The responses the recording of `--har` holds more than once, the most
+    /// repeated bytes first; None without it.
+    pub repeats: Option<&'a [RepeatedResponse]>,
 }
 
 impl<'a> ReportContext<'a> {
@@ -36,6 +40,7 @@ impl<'a> ReportContext<'a> {
             history: None,
             similar: &[],
             boundaries: None,
+            repeats: None,
         }
     }
 
@@ -60,6 +65,12 @@ impl<'a> ReportContext<'a> {
     /// Attach what the boundary rules found.
     pub fn with_boundaries(mut self, boundaries: Option<&'a BoundaryReport>) -> Self {
         self.boundaries = boundaries;
+        self
+    }
+
+    /// Attach the repeated responses of a recording.
+    pub fn with_repeats(mut self, repeats: Option<&'a [RepeatedResponse]>) -> Self {
+        self.repeats = repeats;
         self
     }
 }
