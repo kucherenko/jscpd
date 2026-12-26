@@ -250,9 +250,10 @@ impl ScanIndex {
             .map(|(known, _)| known.clone())
             .collect();
         if path.is_dir()
-            && let Some(root) = self.scan_roots.iter().find(|root| path.starts_with(root))
             && !self.exclude_dirs.iter().any(|dir| path.starts_with(dir))
-            && !ignored_by_files(path, root, true, self.run.no_gitignore)
+            && self.scan_roots.iter().any(|root| {
+                path.starts_with(root) && !ignored_by_files(path, root, true, self.run.no_gitignore)
+            })
         {
             let config = WalkConfig {
                 paths: vec![path.to_path_buf()],
@@ -358,11 +359,14 @@ impl ScanIndex {
 
     /// The format a walk would give the file at `path`, if it would take it.
     pub fn walk_format(&self, path: &Path) -> Option<String> {
-        let root = self.scan_roots.iter().find(|root| path.starts_with(root))?;
         if self.exclude_dirs.iter().any(|dir| path.starts_with(dir)) {
             return None;
         }
-        cpd_finder::walker::accepts(path, root, &walk_config(&self.run))
+        let config = walk_config(&self.run);
+        self.scan_roots
+            .iter()
+            .filter(|root| path.starts_with(root))
+            .find_map(|root| cpd_finder::walker::accepts(path, root, &config))
     }
 
     fn pool_keys_of(&self, id: &str) -> BTreeSet<String> {
@@ -492,6 +496,31 @@ mod tests {
             &dir.join("notes.unknownext").to_string_lossy(),
             Some(BODY)
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_folder_is_found_under_any_scan_path_that_takes_it() {
+        // `src` leaves `build` out, and `src/build` is a scan path too.
+        let dir = project(&[
+            ("src/.ignore", "build/\n"),
+            ("src/a.js", BODY),
+            ("src/build/b.js", BODY),
+        ]);
+        let pool = cpd_finder::orchestrate::build_thread_pool(Some(2));
+        let run = RunConfig {
+            paths: vec![dir.join("src"), dir.join("src/build")],
+            min_tokens: 20,
+            min_lines: 3,
+            ..RunConfig::default()
+        };
+        let mut index = ScanIndex::build(&pool, run, Vec::new());
+        assert_eq!(index.clones().count(), 1);
+        let new = dir.join("src/build/new");
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("c.js"), BODY).unwrap();
+        assert!(index.refresh(&pool, &[new.to_string_lossy().into_owned()]));
+        assert_eq!(index.clones().count(), 2);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

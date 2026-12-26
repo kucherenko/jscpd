@@ -37,7 +37,7 @@
 use crate::config::BastaConfig;
 use crate::framework::{DetectedFramework, ManifestSignals, Registry, Rooted};
 use crate::lang::{ANALYZERS, AnalyzeInput, Analyzer, analyzer_for, is_source_path};
-use crate::model::{FileFacts, Module, ModuleId};
+use crate::model::{FileFacts, Import, Module, ModuleId};
 use crate::resolve::{ModuleIndex, PathAlias};
 use globset::{Glob, GlobSet, GlobSetBuilder};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -381,15 +381,36 @@ pub(crate) fn external_modules(
     configs_left.dedup();
 
     let mut external = Vec::new();
-    // Helpers wait for the configs, whose folders their imports may start at.
+    // Imports wait for the configs, whose folders they may start at.
+    let mut imports_left: Vec<(PathBuf, &'static dyn Analyzer, Vec<Import>)> = Vec::new();
     let mut helpers_left: Vec<PathBuf> = Vec::new();
     loop {
-        let (named, is_entry) = match configs_left.pop() {
-            Some(path) => (path, true),
-            None => match helpers_left.pop() {
-                Some(path) => (path, false),
-                None => break,
-            },
+        let (named, is_entry) = if let Some(path) = configs_left.pop() {
+            (path, true)
+        } else if let Some(path) = helpers_left.pop() {
+            (path, false)
+        } else if let Some((importer, analyzer, imports)) = imports_left.pop() {
+            // What a scanned config imports from the scanned folders and is not
+            // in the scan was left out of it on purpose.
+            let scanned = index
+                .get(&importer)
+                .is_some_and(|id| (id.0 as usize) < modules.len());
+            for import in &imports {
+                let file = analyzer
+                    .imported_files(&import.specifier, &importer, index)
+                    .into_iter()
+                    .find(|file| index.contains(file) || file.is_file());
+                if let Some(file) = file
+                    && !index.contains(&file)
+                    && !(scanned && index.in_scan(&file))
+                    && !file.iter().any(|part| part == "node_modules")
+                {
+                    helpers_left.push(file);
+                }
+            }
+            continue;
+        } else {
+            break;
         };
         // The walk's own limits: links, size, and nothing outside the project.
         let Ok(path) = std::fs::canonicalize(&named) else {
@@ -403,11 +424,21 @@ pub(crate) fn external_modules(
         if !allowed {
             continue;
         }
-        if let Some(known) = index.get(&path) {
-            index.insert(named, known); // Scanned, or already read.
-            continue;
+        // Scanned, or already read. A scanned config may still import a file
+        // outside the scan.
+        let known = index.get(&path);
+        if let Some(known) = known {
+            index.insert(named.clone(), known);
+            if !is_entry || known.0 as usize >= modules.len() {
+                continue;
+            }
         }
-        let Some((format, analyzer)) = analyzer_of(&path) else {
+        // A link may lead to a file without an extension: then by its name.
+        let read_as = [&path, &named];
+        let read_as = read_as
+            .into_iter()
+            .find_map(|name| Some((name, analyzer_of(name)?)));
+        let Some((read_as, (format, analyzer))) = read_as else {
             continue;
         };
         if !languages.contains(analyzer.language()) {
@@ -416,38 +447,31 @@ pub(crate) fn external_modules(
         let Ok(source) = std::fs::read_to_string(&path) else {
             continue;
         };
-        let id = ModuleId((modules.len() + external.len()) as u32);
-        let shown = path.to_string_lossy().replace('\\', "/");
+        let id = known.unwrap_or(ModuleId((modules.len() + external.len()) as u32));
+        let shown = read_as.to_string_lossy().replace('\\', "/");
         let facts = analyzer.analyze(&AnalyzeInput {
             module: id,
             format,
             path: &shown,
             source: &source,
         });
+        imports_left.push((path.clone(), analyzer, facts.imports.clone()));
+        if known.is_some() {
+            continue;
+        }
         index.insert(path.clone(), id);
-        index.insert(named, id);
+        index.insert(named.clone(), id);
         if is_entry {
-            index.add_roots(path.parent().map(Path::to_path_buf));
+            let folders = [named.parent(), path.parent()];
+            index.add_roots(folders.into_iter().flatten().map(Path::to_path_buf));
             // `.storybook/main.ts` writes paths from the project.
             let framework = entries
                 .rooted
-                .covering(&path)
-                .find(|f| f.config.as_ref() == Some(&path));
+                .covering(&named)
+                .find(|f| f.config.as_ref() == Some(&named));
             index.add_roots(framework.map(|f| f.directory.clone()));
         }
-        for import in &facts.imports {
-            let file = analyzer
-                .imported_files(&import.specifier, &path, index)
-                .into_iter()
-                .find(|file| index.contains(file) || file.is_file());
-            if let Some(file) = file
-                && !index.contains(&file)
-                && !file.iter().any(|part| part == "node_modules")
-            {
-                helpers_left.push(file);
-            }
-        }
-        let is_test = path.file_name().is_some_and(|name| tests.is_match(name));
+        let is_test = named.file_name().is_some_and(|name| tests.is_match(name));
         let module = Module {
             id,
             traits: analyzer.module_traits(&shown),

@@ -20,6 +20,7 @@
 //! Grammars name these nodes differently: [`Tables`] holds, per grammar,
 //! the names it adds to the ones most grammars share.
 
+use crate::branches::each_round;
 use crate::prints::{Names, Prints, Space, Value, keyword};
 use rustc_hash::FxHashMap;
 use tree_sitter::{Language, Node, Parser};
@@ -927,39 +928,46 @@ pub(crate) fn forms(
     if parser.set_language(&Language::new(language)).is_err() {
         return Vec::new();
     }
-    let Some(tree) = parser.parse(source, None) else {
-        return Vec::new();
-    };
     let bytes = source.as_bytes();
     let mut out = Vec::new();
-    for unit in grammar.units(tree.root_node(), bytes) {
-        if inside(ignored, unit.start_byte(), unit.end_byte()) {
-            continue;
+    each_round(source, grammar == Grammar::CSharp, |text, round| {
+        let Some(tree) = parser.parse(text, None) else {
+            return;
+        };
+        for unit in grammar.units(tree.root_node(), bytes) {
+            if !round.is_new(unit) || inside(ignored, unit.start_byte(), unit.end_byte()) {
+                continue;
+            }
+            let spaces = match names {
+                Names::Consistent => name_spaces(unit, grammar, grammar.tables()),
+                Names::Blind => FxHashMap::default(),
+            };
+            let mut normalizer = Normalizer {
+                source: bytes,
+                ignored,
+                grammar,
+                tables: grammar.tables(),
+                prints: Prints::new(names),
+                cache: FxHashMap::default(),
+                spaces,
+            };
+            let root = normalizer.normalize(unit);
+            let Value::List { nodes, .. } = root else {
+                continue;
+            };
+            out.push(RawForm {
+                name: grammar.name_of(unit, bytes),
+                start_byte: unit.start_byte(),
+                end_byte: unit.end_byte(),
+                nodes,
+                fingerprints: normalizer.prints.finish(root),
+            });
         }
-        let spaces = match names {
-            Names::Consistent => name_spaces(unit, grammar, grammar.tables()),
-            Names::Blind => FxHashMap::default(),
-        };
-        let mut normalizer = Normalizer {
-            source: bytes,
-            ignored,
-            grammar,
-            tables: grammar.tables(),
-            prints: Prints::new(names),
-            cache: FxHashMap::default(),
-            spaces,
-        };
-        let root = normalizer.normalize(unit);
-        let Value::List { nodes, .. } = root else {
-            continue;
-        };
-        out.push(RawForm {
-            name: grammar.name_of(unit, bytes),
-            start_byte: unit.start_byte(),
-            end_byte: unit.end_byte(),
-            nodes,
-            fingerprints: normalizer.prints.finish(root),
-        });
+        round.finish(tree.root_node(), text);
+    });
+    // Later rounds find units between those of the first.
+    if grammar == Grammar::CSharp {
+        out.sort_by_key(|form: &RawForm| form.start_byte);
     }
     out
 }
@@ -1957,6 +1965,9 @@ mod tests {
         assert_eq!(names(scala, "scala"), ["m"]);
         let csharp = "class A { int M() { int Local() => 1; return Local(); }\n  int N() => 2;\n  abstract int O();\n  A() { } }";
         assert_eq!(names(csharp, "csharp"), ["M", "N"]);
+        // The grammar itself skips the branches after the first.
+        let branches = "class A {\n#if ONE\n  int M() => 1;\n#elif TWO\n  int N() => 2;\n#else\n  int O() => 3;\n#endif\n  int P() => 4;\n}\n";
+        assert_eq!(names(branches, "csharp"), ["M", "N", "O", "P"]);
         let c = "static int total(int *xs, int n) { return n; }\nint decl(void);\n";
         assert_eq!(names(c, "c"), ["total"]);
         let cpp = "int Cart::total() const { auto f = [](int x) { return x; }; return f(1); }\nstruct S { void m() {} S() = default; };\n";
