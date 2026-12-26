@@ -99,7 +99,7 @@ impl Reporter for XmlReporter {
 
         for clone in clones {
             let mut dup = BytesStart::new("duplication");
-            dup.push_attribute(("lines", clone.matched_lines().to_string().as_str()));
+            dup.push_attribute(("lines", clone.reported_lines().to_string().as_str()));
             writer
                 .write_event(Event::Start(dup))
                 .map_err(|e| ReporterError::Format(e.to_string()))?;
@@ -233,6 +233,20 @@ mod tests {
         let content = report_xml(&dir, &[exact, gapped]);
         assert!(content.contains(r#"<duplication lines="4">"#), "{content}");
         assert!(content.contains(r#"<duplication lines="3">"#), "{content}");
+    }
+
+    #[test]
+    fn a_similarity_pair_shows_all_its_lines() {
+        let dir = tmp_dir("xml-similarity-lines");
+        let text = "one\ntwo\nthree\nfour\nfive\n";
+        let frag_a = file_fragment(&dir, "a.js", text, 2, 5);
+        let frag_b = file_fragment(&dir, "b.js", text, 2, 5);
+        let mut pair = CpdClone::exact("javascript", frag_a, frag_b, 50);
+        pair.similarity_method = Some(cpd_core::models::SimilarityMethod::Ast);
+        // Other clones hold every line of it.
+        pair.unmatched_lines = [4, 4];
+        let content = report_xml(&dir, &[pair]);
+        assert!(content.contains(r#"<duplication lines="4">"#), "{content}");
     }
 
     #[test]

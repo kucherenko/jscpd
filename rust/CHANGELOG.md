@@ -22,7 +22,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--ignore` with the name of a folder left nothing out.** `jscpd src --ignore node_modules`, `--ignore src/gen` and `--ignore './src/gen/**'` skipped the folder in 4.x, while 5.x scanned it without a word: a glob was only compared with whole file paths, and a leading `./` never matched. A glob now also leaves out the files of a folder it matches below the scan path. A folder given as the scan path is still scanned, as in 4.x. An empty glob, as in `--ignore "$UNSET"` or after a trailing comma, no longer leaves out every file. An absolute glob matches a relative scan path too: `jscpd src --ignore "$PWD/src/gen"`. ([#1416](https://github.com/kucherenko/jscpd/pull/1416), [#1426](https://github.com/kucherenko/jscpd/pull/1426), thanks [@arturict](https://github.com/arturict))
 
-- **The XML report counted one line too few per clone.** A clone of lines 2 to 5 was written as `<duplication lines="3">`, while the console and JSON reports say 4. The XML report now uses the same count as the console, so lines inside a clone that do not match are left out as well.
+- **The XML report counted one line too few per clone.** A clone of lines 2 to 5 was written as `<duplication lines="3">`, while the console and JSON reports say 4. The XML report now uses the same count as the console, so lines inside a clone that do not match are left out as well. A `--similarity` pair shows all its lines. ([#1428](https://github.com/kucherenko/jscpd/pull/1428), thanks [@arturict](https://github.com/arturict))
 
 ### Other
 
