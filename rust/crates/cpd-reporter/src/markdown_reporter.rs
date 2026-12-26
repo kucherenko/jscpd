@@ -53,6 +53,12 @@ impl Reporter for MarkdownReporter {
         md.push_str("> ");
         md.push_str(&summary_line(clones.len(), total, format_count));
         md.push_str("\n\n");
+        if total.new_clones > 0 {
+            md.push_str(&format!(
+                "> New clones: {} with {} duplicated lines.\n\n",
+                total.new_clones, total.new_duplicated_lines
+            ));
+        }
 
         let header = "| Format | Files analyzed | Total lines | Total tokens | Clones found | Duplicated lines | Duplicated tokens |";
         let sep = "|--------|---------------|-------------|--------------|--------------|------------------|-------------------|";
@@ -106,6 +112,22 @@ mod tests {
         assert!(content.contains("Format"));
         assert!(content.contains("Files analyzed"));
         assert!(content.contains("Clones found"));
+    }
+
+    #[test]
+    fn markdown_counts_the_new_clones_of_a_baseline_run() {
+        let dir = tmp_dir("md-new");
+        let reporter = MarkdownReporter::new(&ReporterOptions::new(dir.clone()));
+        let mut stats = one_clone_stats();
+        stats.total.new_clones = 1;
+        stats.total.new_duplicated_lines = 12;
+        let ctx = ReportContext::new(&stats, Duration::from_millis(100));
+        reporter.report(&[], &ctx, &dir).unwrap();
+        let content = std::fs::read_to_string(dir.join("jscpd-report.md")).unwrap();
+        assert!(content.contains("> New clones: 1 with 12 duplicated lines."));
+
+        let (_dir, content) = run_markdown_report(&[]);
+        assert!(!content.contains("New clones"));
     }
 
     #[test]

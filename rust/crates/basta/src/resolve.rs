@@ -102,6 +102,8 @@ pub struct ModuleIndex {
     /// See [`ModuleIndex::could_name`].
     stems: FxHashSet<PathBuf>,
     roots: Vec<PathBuf>,
+    /// How many of `roots` the scan started from; the others were added.
+    scan_roots: usize,
     aliases: Vec<PathAlias>,
     import_roots: Vec<PathBuf>,
 }
@@ -111,6 +113,7 @@ impl ModuleIndex {
         Self {
             by_path: FxHashMap::default(),
             stems: FxHashSet::default(),
+            scan_roots: roots.len(),
             roots,
             aliases: Vec::new(),
             import_roots: Vec::new(),
@@ -135,6 +138,16 @@ impl ModuleIndex {
     /// something from the shape of the tree.
     pub fn paths(&self) -> impl Iterator<Item = &Path> {
         self.by_path.keys().map(PathBuf::as_path)
+    }
+
+    /// Add project folders above the scan, tried after the scan roots: a config
+    /// there writes `src/setup.ts` from its own folder.
+    pub fn add_roots(&mut self, roots: impl IntoIterator<Item = PathBuf>) {
+        for root in roots {
+            if !self.roots.contains(&root) {
+                self.roots.push(root);
+            }
+        }
     }
 
     /// Install the project's path aliases, most specific first.
@@ -198,6 +211,12 @@ impl ModuleIndex {
     /// named by its full dotted path).
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// Whether `path` is inside one of the paths the scan started from.
+    pub(crate) fn in_scan(&self, path: &Path) -> bool {
+        let mut roots = self.roots[..self.scan_roots].iter();
+        roots.any(|root| path.starts_with(root))
     }
 
     /// Every module inside `directory`, at any depth.

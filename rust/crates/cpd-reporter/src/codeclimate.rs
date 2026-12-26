@@ -15,15 +15,22 @@
 
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
-use crate::shared::{Style, clean_source_id, clone_pair_hash, write_report_file};
+use crate::shared::{Style, clean_source_id, clone_pair_hash, path_from_base, write_report_file};
 use cpd_core::models::{CpdClone, Fragment};
 use serde_json::{Value, json};
-use std::{collections::HashMap, path::Path};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 use xxhash_rust::xxh3::xxh3_64;
 
 pub struct CodeClimateReporter {
     style: Style,
     threshold: Option<f64>,
+    /// The folder paths start from when a scan path lies inside it, from
+    /// [`ReporterOptions::sarif_root`]. GitLab looks for `location.path` from
+    /// the repository root, so `jscpd ./src` must write `src/a.ts`, not `a.ts`.
+    base: Option<PathBuf>,
 }
 
 impl CodeClimateReporter {
@@ -31,6 +38,7 @@ impl CodeClimateReporter {
         Self {
             style: Style::new(opts.no_colors),
             threshold: opts.threshold,
+            base: opts.sarif_root.clone(),
         }
     }
 
@@ -52,9 +60,9 @@ impl CodeClimateReporter {
 /// identity across pipeline runs by this value, so it must not depend on
 /// anything that varies between runs (fragment discovery order, absolute
 /// paths). Built from the clone pair's content hash plus the anchored
-/// fragment's path and start line — the line keeps the two issues of a
-/// self-duplicating file distinct. When the snippets cannot be read the
-/// token count stands in for the content hash.
+/// fragment's path in the scan folder and start line — the line keeps the
+/// two issues of a self-duplicating file distinct. When the snippets cannot
+/// be read the token count stands in for the content hash.
 fn fingerprint(clone_hash: Option<&str>, clone: &CpdClone, frag: &Fragment) -> String {
     let identity = match clone_hash {
         Some(hash) => hash.to_string(),
@@ -73,14 +81,15 @@ fn make_lines(frag: &Fragment) -> Value {
     json!({ "begin": frag.start.line, "end": frag.end.line })
 }
 
-fn make_location(frag: &Fragment) -> Value {
+fn make_location(base: Option<&Path>, frag: &Fragment) -> Value {
     json!({
-        "path": clean_source_id(&frag.source_id),
+        "path": path_from_base(base, frag).1,
         "lines": make_lines(frag),
     })
 }
 
 fn make_issue(
+    base: Option<&Path>,
     clone: &CpdClone,
     frag: &Fragment,
     other: &Fragment,
@@ -93,16 +102,16 @@ fn make_issue(
         "description": format!(
             "Duplicated code block ({} tokens), duplicated at {}:{}",
             clone.token_count,
-            clean_source_id(&other.source_id),
+            path_from_base(base, other).1,
             other.start.line
         ),
         "categories": ["Duplication"],
         "severity": severity,
         "fingerprint": fingerprint(clone_hash, clone, frag),
-        "location": make_location(frag),
+        "location": make_location(base, frag),
         // CodeClimate spec field; GitLab ignores it but other consumers can
         // recover the full pair from a single issue.
-        "other_locations": [make_location(other)],
+        "other_locations": [make_location(base, other)],
     })
 }
 
@@ -121,7 +130,8 @@ impl Reporter for CodeClimateReporter {
             .threshold
             .is_some_and(|t| ctx.stats.total.percentage > t);
 
-        let mut file_cache: HashMap<String, String> = HashMap::new();
+        let base = self.base.as_deref();
+        let mut file_cache = HashMap::new();
         let issues: Vec<Value> = clones
             .iter()
             .flat_map(|clone| {
@@ -129,8 +139,22 @@ impl Reporter for CodeClimateReporter {
                 let clone_hash = clone_pair_hash(&mut file_cache, clone);
                 let hash = clone_hash.as_deref();
                 [
-                    make_issue(clone, &clone.fragment_a, &clone.fragment_b, severity, hash),
-                    make_issue(clone, &clone.fragment_b, &clone.fragment_a, severity, hash),
+                    make_issue(
+                        base,
+                        clone,
+                        &clone.fragment_a,
+                        &clone.fragment_b,
+                        severity,
+                        hash,
+                    ),
+                    make_issue(
+                        base,
+                        clone,
+                        &clone.fragment_b,
+                        &clone.fragment_a,
+                        severity,
+                        hash,
+                    ),
                 ]
             })
             .collect();

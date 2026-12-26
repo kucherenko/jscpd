@@ -129,6 +129,28 @@ pub fn parse_cross_formats(input: &str) -> Vec<Vec<String>> {
     merged
 }
 
+/// Split comma-separated lists of globs. A comma can belong to a glob, as in
+/// `**/*.{test,spec}.ts`: a piece that is no valid glob takes in the pieces
+/// after it until it is one. When it never is, it stays alone, so the globs
+/// after it still count.
+pub fn split_globs(lists: &[String]) -> Vec<String> {
+    let mut globs = Vec::new();
+    for list in lists {
+        let mut rest = Some(list.as_str());
+        while let Some(text) = rest {
+            let end = text
+                .match_indices(',')
+                .map(|(comma, _)| comma)
+                .chain([text.len()])
+                .find(|&end| globset::Glob::new(&text[..end]).is_ok())
+                .unwrap_or_else(|| text.find(',').unwrap_or(text.len()));
+            globs.push(text[..end].to_string());
+            rest = text.get(end + 1..);
+        }
+    }
+    globs
+}
+
 /// Parse a `--skip-isolated` value: comma-separated isolation groups of
 /// pipe-separated folders, e.g. "packages/a|packages/b,libs/a|libs/b".
 /// Matches the CLI syntax of jscpd PR #628. Groups that end up with fewer
@@ -256,7 +278,7 @@ pub struct Cli {
     #[arg(long, short = 'l')]
     pub min_lines: Option<usize>,
 
-    /// Maximum number of lines per block to consider
+    /// Skip files with more than MAX_LINES lines
     #[arg(long, short = 'x')]
     pub max_lines: Option<usize>,
 
@@ -366,7 +388,8 @@ pub struct Cli {
     pub format: Vec<String>,
 
     /// File-level glob patterns to ignore, e.g. "**/node_modules/**" (comma-separated)
-    #[arg(long, short = 'i', value_delimiter = ',')]
+    // Split by `split_globs`: a comma inside braces belongs to the glob.
+    #[arg(long, short = 'i')]
     pub ignore: Vec<String>,
 
     /// Code-level regex patterns to skip matching tokens during detection, e.g. "//\\s*cpd-disable" (comma-separated)
@@ -443,6 +466,12 @@ pub struct Cli {
     #[arg(long)]
     pub fail_on_empty: bool,
 
+    /// List only the new clones in the reports of a run with --baseline,
+    /// --baseline-from-ref or --changed; the totals, --threshold and the
+    /// exit code still count every clone
+    #[arg(long)]
+    pub new_only: bool,
+
     /// Compare against an ephemeral baseline built from a git ref's tree
     /// (e.g. origin/main): the base ref is scanned with the same
     /// configuration and clones absent from it are reported as new
@@ -479,7 +508,7 @@ pub struct Cli {
     #[arg(long, short = 'z')]
     pub max_size: Option<String>,
 
-    /// Number of worker threads (default: auto)
+    /// Number of worker threads (default: auto, the CPUs jscpd may use, which on Linux counts a container CPU limit; 0 also means auto)
     #[arg(long)]
     pub workers: Option<usize>,
 
@@ -491,7 +520,7 @@ pub struct Cli {
     #[arg(long, short = 'a')]
     pub absolute: bool,
 
-    /// Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning finds the files. Outside a repository the paths start at the working directory
+    /// Start the file paths of the SARIF and CodeClimate reports at the root of the git repository that holds the working directory, not at the working directory. For a run inside a package of a monorepo, `cd packages/app && jscpd src --git-root`, so GitHub code scanning and GitLab find the files. Outside a repository the paths start at the working directory
     #[arg(long)]
     pub git_root: bool,
 
@@ -768,6 +797,8 @@ pub struct ConfigFile {
     pub fail_on_new_clones: Option<u64>,
     #[serde(alias = "fail-on-empty")]
     pub fail_on_empty: Option<bool>,
+    #[serde(alias = "new-only")]
+    pub new_only: Option<bool>,
     #[serde(alias = "baseline-from-ref")]
     pub baseline_from_ref: Option<String>,
     pub blame: Option<bool>,
@@ -1199,6 +1230,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "baseline",
     "failOnNewClones",
     "failOnEmpty",
+    "newOnly",
     "baselineFromRef",
     "blame",
     "noGitignore",
@@ -1245,6 +1277,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
+    "new-only",
     "baseline-from-ref",
     "history",
     "historySince",
@@ -2062,6 +2095,23 @@ mod tests {
         assert_eq!(cli.ignore_pattern, vec!["function"]);
     }
 
+    #[test]
+    fn a_comma_inside_braces_does_not_split_an_ignore_glob() {
+        let split = |list: &str| split_globs(&[list.to_string()]);
+        assert_eq!(split("a/**,b/**"), ["a/**", "b/**"]);
+        assert_eq!(
+            split("**/*.{test,spec}.ts,dist/**"),
+            ["**/*.{test,spec}.ts", "dist/**"]
+        );
+        assert_eq!(split("{a,b/{c,d}}/*,e"), ["{a,b/{c,d}}/*", "e"]);
+        assert_eq!(split("a{b,c/**"), ["a{b", "c/**"], "never closed");
+        assert_eq!(split("a}b,c"), ["a}b", "c"], "never opened");
+        // Braces that are plain characters do not hold a comma.
+        assert_eq!(split("**/[{]/**,**/[}]/**"), ["**/[{]/**", "**/[}]/**"]);
+        #[cfg(unix)]
+        assert_eq!(split(r"**/\{/**,**/\}/**"), [r"**/\{/**", r"**/\}/**"]);
+    }
+
     // Equivalence tests: verify short aliases behave identically to long-form flags
     #[test]
     fn alias_k_equivalent_to_min_tokens() {
@@ -2124,7 +2174,7 @@ mod tests {
         let short = Cli::parse_from(["cpd", "-i", "*.test.js,*.spec.ts", "."]);
         let long = Cli::parse_from(["cpd", "--ignore", "*.test.js,*.spec.ts", "."]);
         assert_eq!(short.ignore, long.ignore);
-        assert_eq!(short.ignore, vec!["*.test.js", "*.spec.ts"]);
+        assert_eq!(split_globs(&short.ignore), ["*.test.js", "*.spec.ts"]);
     }
 
     #[test]
@@ -4231,5 +4281,18 @@ mod tests {
         assert_eq!(v.follow_symlinks, Some(false));
         // gitignore should be silently ignored (v4 field)
         assert!(v.no_gitignore.is_none());
+    }
+
+    /// `--workers 0` picks the thread count as no `--workers` does, in every
+    /// mode: `--history` and `--dashboard` read it as one thread before.
+    #[test]
+    fn workers_zero_means_auto() {
+        let opts = |args: &[&str]| {
+            let cli = Cli::parse_from(args);
+            crate::options::Options::from_cli_and_config(&cli, &ConfigFile::default()).workers
+        };
+        assert_eq!(opts(&["cpd", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
+        assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
     }
 }

@@ -27,6 +27,9 @@ pub struct OutputOptions {
     pub threshold: Option<f64>,
     /// Exit with this code when the run found anything at all.
     pub exit_code: Option<i32>,
+    /// The folder the SARIF and CodeClimate file paths start from; see
+    /// [`ReporterOptions::sarif_root`].
+    pub sarif_root: Option<PathBuf>,
     /// Version stamped into SARIF and the HTML footer.
     pub tool_version: String,
 }
@@ -40,6 +43,7 @@ impl Default for OutputOptions {
             silent: false,
             threshold: None,
             exit_code: None,
+            sarif_root: None,
             tool_version: env!("CARGO_PKG_VERSION").to_string(),
         }
     }
@@ -104,6 +108,7 @@ pub fn run_and_report(config: &BastaConfig, output: &OutputOptions) -> Outcome {
         absolute: false,
         tool_version: output.tool_version.clone(),
         sarif_error_tokens: None,
+        sarif_root: output.sarif_root.clone(),
         // The dead-code reports are `basta-report.*` whatever the name.
         ..ReporterOptions::new(output.output_dir.clone())
     };
@@ -138,7 +143,6 @@ pub fn run_and_report(config: &BastaConfig, output: &OutputOptions) -> Outcome {
         println!("{line}");
     }
 
-    let roots = config.paths.clone();
     let mut threshold_exceeded = false;
     let mut reporter_failed = false;
     let mut run_batch = |batch: &[String]| {
@@ -149,7 +153,8 @@ pub fn run_and_report(config: &BastaConfig, output: &OutputOptions) -> Outcome {
                 eprintln!("Warning: unknown reporter '{name}'");
                 continue;
             };
-            let ctx = DeadCodeContext::new(&result.report.statistics, elapsed).with_roots(&roots);
+            let ctx =
+                DeadCodeContext::new(&result.report.statistics, elapsed).with_roots(&result.roots);
             match reporter.report(&result.report.findings, &ctx, &output.output_dir) {
                 Ok(()) => {}
                 Err(ReporterError::ThresholdExceeded { actual, threshold }) => {

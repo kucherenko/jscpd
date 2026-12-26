@@ -1,6 +1,6 @@
 [package]
 name = "cpd-core"
-version = "0.1.23"
+version = "0.1.24"
 edition.workspace = true
 publish = false
 rust-version.workspace = true

@@ -16,6 +16,7 @@ use super::project::{CONFIG_NAME, Project, find_config_dirs, plan};
 use super::settings::{Analysis, LspSection};
 use crate::cli::{Cli, ConfigDiagnostic};
 use crate::index::{ScanIndex, host_file};
+use cpd_reporter::shared::SourceText;
 use cpd_tokenizer::javascript::{MarkerSpot, ignore_marker_spots};
 use cpd_tokenizer::sfc::script_blocks;
 use crossbeam_channel::{Receiver, Sender};
@@ -1564,10 +1565,13 @@ impl Server {
         &self,
         clones: impl Iterator<Item = &'c cpd_core::models::CpdClone>,
     ) -> Vec<Value> {
-        let mut texts: HashMap<String, String> = self
+        let mut texts: HashMap<String, SourceText> = self
             .documents
             .iter()
-            .map(|(path, doc)| (path.to_string_lossy().into_owned(), doc.text.text.clone()))
+            .map(|(path, doc)| {
+                let text = SourceText::new(doc.text.text.clone());
+                (path.to_string_lossy().into_owned(), text)
+            })
             .collect();
         clones
             .map(|clone| cpd_reporter::json_reporter::clone_to_dup(clone, false, &mut texts))

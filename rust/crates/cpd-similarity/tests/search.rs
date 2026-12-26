@@ -77,7 +77,11 @@ fn the_pairs_do_not_depend_on_the_order_of_the_sources() {
     ];
     let mut backward = forward.clone();
     backward.reverse();
-    assert_eq!(pairs(&search(forward, 0.5)), pairs(&search(backward, 0.5)));
+    let fwd = search(forward, 0.5);
+    let bwd = search(backward, 0.5);
+    assert_eq!(pairs(&fwd), pairs(&bwd));
+    assert_eq!(fwd.all, bwd.all);
+    assert_eq!(fwd.reported, bwd.reported);
 }
 
 #[test]

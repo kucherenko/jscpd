@@ -88,14 +88,15 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 |--------|-------|-------------|---------|
 | `--min-tokens` | `-k` | Minimum tokens in a clone | 50 |
 | `--min-lines` | `-l` | Minimum lines in a clone | 5 |
-| `--max-lines` | `-x` | Maximum source file lines | — |
-| `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`) | no limit |
+| `--max-lines` | `-x` | Skip files with more than N lines; a warning names them | — |
+| `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`); a warning names them | `1mb` |
 | `--mode` | `-m` | Detection mode: `mild`, `weak`, `strict` | `mild` |
+| `--ignore` | `-i` | Comma-separated globs of files and folders to leave out, e.g. `"**/dist/**,node_modules"`; a folder is left out with everything in it | — |
 | `--ignore-pattern` | | Comma-separated regular expressions; source text matched by a pattern is excluded from clone detection. See [Ignoring source regions](#ignoring-source-regions) | — |
-| `--workers` | | Number of worker threads for parallel tokenization/detection | auto (all CPU cores) |
+| `--workers` | | Number of worker threads for parallel tokenization/detection | auto: the CPUs jscpd may use, a container CPU limit included on Linux. `0` is auto too. See [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits) |
 | `--no-colors` | | Disable ANSI color output. Colors are also off when `NO_COLOR` is set or stdout is not a terminal (a pipe, a file, a CI log). `FORCE_COLOR` decides over both: `0` or `false` turns colors off, any other value on | off |
 | `--absolute` | `-a` | Use absolute paths in reports | off |
-| `--git-root` | | Start the file paths of the SARIF report at the root of the git repository that holds the working directory, not at the working directory: `cd packages/app && jscpd src --git-root -r sarif` writes `packages/app/src/a.ts`, where GitHub code scanning looks for it. Config `gitRoot: true` | off |
+| `--git-root` | | Start the file paths of the SARIF and CodeClimate reports at the root of the git repository that holds the working directory, not at the working directory: `cd packages/app && jscpd src --git-root -r sarif` writes `packages/app/src/a.ts`, where GitHub code scanning looks for it. Applies to `--dead-code` too. Config `gitRoot: true` | off |
 | `--follow-symlinks` | | Follow symbolic links while walking. A file reached through a link is reported by the path it was found at (relative to the scan root, like any other file), and a file reachable through several paths is scanned once. v4 followed links by default | off |
 | `--ignore-case` | | Ignore case of symbols in code (experimental) | off |
 | `--ignore-identifiers[=MATCHING]` | | Treat identifiers as equal, so clones that differ only in variable, function or type names are found. Alone or as `=consistent`, two fragments match only when every name stands for one name on the other side; `=blind` lets any name match any other, in `--similarity` too, as jscpd 5.4 did. See [Type-2 clones](#type-2-clones-renamed-identifiers-literals-and-annotations) | off |
@@ -125,6 +126,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--baseline` | | Clone baseline file (e.g. `.jscpd-baseline.json`): clones whose fingerprint is absent from it are reported as new. See [Baseline](#baseline) | — |
 | `--update-baseline` | | Rewrite the baseline file from the current run, creating it if missing (requires `--baseline` or `--changed`) | off |
 | `--fail-on-new-clones` | | Exit 1 when more than N new clones are found (`--fail-on-new-clones` alone means N=0; requires `--baseline`, `--baseline-from-ref` or `--changed`) | — |
+| `--new-only` | | List only the new clones in the reports. The totals, `--threshold` and the exit code still count every clone (requires `--baseline`, `--baseline-from-ref` or `--changed`) | off |
 | `--fail-on-empty` | | Exit 1 when the scan analyzes no files: the paths exist but nothing matched the `--format`, `--ignore` and `--pattern` filters, or every file was below `--min-tokens`. See [Exit codes](#exit-codes) | off |
 | `--baseline-from-ref` | | Compare against an ephemeral baseline built from a git ref's tree (e.g. `origin/main`). Conflicts with `--baseline` | — |
 | `--changed` | | Report only the clones of the files git lists as changed, compared with every file of the scan. The first run saves the clones of HEAD as the baseline. See [Changed files](#changed-files) | off |
@@ -165,7 +167,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `markdown` | `report/jscpd-report.md` |
 | `badge` | `report/jscpd-badge.svg` + `report/jscpd-lines-badge.svg` |
 | `sarif` | `report/jscpd-report.sarif` (GitHub Code Scanning). File paths start at the working directory when the scanned path is inside it (`jscpd ./src` writes `src/a.ts`), so code scanning finds them when jscpd runs at the repository root; add `--git-root` for a run in a subfolder |
-| `codeclimate` (alias `gitlab`) | `report/gl-code-quality-report.json` — CodeClimate issue format, ready for GitLab `artifacts:reports:codequality` |
+| `codeclimate` (alias `gitlab`) | `report/gl-code-quality-report.json` — CodeClimate issue format, ready for GitLab `artifacts:reports:codequality`. File paths start where those of `sarif` do |
 | `openmetrics` | `report/jscpd-metrics.txt` — OpenMetrics text format, ready for GitLab `artifacts:reports:metrics` |
 | `ai` | Token-efficient output for LLM pipelines |
 | `xcode` | Xcode-compatible warnings |
@@ -354,7 +356,9 @@ Without a range, `--history` takes the `history` of the config file, or the newe
 
 ### Baseline
 
-Gate CI on *new* duplication only, tolerating clones that already exist. A baseline file records a content-hash fingerprint per accepted clone (the same hash the SARIF reporter emits as `partialFingerprints["jscpdCloneHash/v1"]`); clones absent from it are reported as new.
+Gate CI on *new* duplication only, tolerating clones that already exist. A baseline file records a fingerprint per accepted clone; clones absent from it are reported as new.
+
+The fingerprint is a hash of the code tokens of both copies. Whitespace, comments and code on the first and last lines outside the clone are not part of it, so moving the clone, renaming or re-indenting the file, editing a comment or changing a neighbour on the same line keeps the clone known. A code change inside either copy makes it new. Files written by jscpd 5.4.3 and older (`"version": 1`) hold a hash of the whole lines of both copies, the one the SARIF reporter emits as `partialFingerprints["jscpdCloneHash/v1"]`. jscpd still reads them by that hash and asks to run `--update-baseline` once; the rewritten file is `"version": 2`, which jscpd 5.4.3 and older can't read.
 
 ```bash
 # Create or refresh the committed baseline
@@ -368,13 +372,16 @@ jscpd --baseline .jscpd-baseline.json --fail-on-new-clones 3 .
 
 # Stateless variant for PR gates: compare against a git ref instead of a file
 jscpd --baseline-from-ref origin/main --fail-on-new-clones .
+
+# Show only what the change added, e.g. for an agent
+jscpd --baseline-from-ref origin/main --new-only --reporters ai .
 ```
 
 `--baseline-from-ref` checks the base ref's tree out into a temporary detached worktree, scans it with the same configuration, and compares fingerprints in memory. It costs a second scan of the corpus; the committed file needs only one. In CI, fetch the ref first (`fetch-depth: 0` or `git fetch origin main`).
 
-New-clone information flows through the reporters: `[NEW]` markers in `console`/`console-full`, per-clone `isNew` plus `newClones` / `newDuplicatedLines` statistics in `json`, level `error` in `sarif`, severity `major` in `codeclimate`, and `jscpd_new_clones` / `jscpd_new_duplicated_lines` gauges in `openmetrics`.
+New-clone information flows through the reporters: `[NEW]` markers in `console`/`console-full`, `[new]` after the clone and `(N new)` in the total in `ai`, a `New clones` line in `markdown`, per-clone `isNew` plus `newClones` / `newDuplicatedLines` statistics in `json`, level `error` in `sarif`, severity `major` in `codeclimate`, and `jscpd_new_clones` / `jscpd_new_duplicated_lines` gauges in `openmetrics`. With `--new-only` the reports list the new clones alone, while the totals, `--threshold` and the exit code still count every clone.
 
-Config file keys: `baseline`, `baselineFromRef`, `failOnNewClones`. A relative `baseline` is resolved against the folder of the config file. For Super Linter, which reads `.github/linters/.jscpd.json`, see [Using jscpd with Super Linter](ci-and-hooks.md#using-jscpd-with-super-linter).
+Config file keys: `baseline`, `baselineFromRef`, `failOnNewClones`, `newOnly`. A relative `baseline` is resolved against the folder of the config file. For Super Linter, which reads `.github/linters/.jscpd.json`, see [Using jscpd with Super Linter](ci-and-hooks.md#using-jscpd-with-super-linter).
 
 ### Changed files
 
@@ -449,7 +456,12 @@ jscpd --skip-local /path/to/source
 
 # Monorepo: don't compare team-owned packages with each other
 jscpd . --skip-isolated "packages/team-a|packages/team-b"
+
+# A pod without a CPU limit, or a large monorepo: fewer threads, one language at a time
+jscpd . --workers 2 --format typescript,tsx
 ```
+
+For large monorepos and memory-constrained containers, see [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits).
 
 ### Config File
 
@@ -543,9 +555,11 @@ jscpd --ignore-annotations src/main/java/             # @Override / @Deprecated 
 
 `--ignore-identifiers` (config `true` or `"consistent"`) matches two fragments only when every name stands for one name on the other side and no two names for the same one (consistent renaming, as in NiCad; Baker's parameterized matching): `d = a + b * c` matches `s = p + q * r` but not `x = x + x * x`, whose data flows another way. A clone that keeps to one mapping only in parts is reported as those parts, each of at least `--min-tokens` tokens, and a part whose tokens are the same on both sides is `exact`; `--max-gap-lines` does not join the parts back. Names keep their case, except in languages that ignore it, such as SQL, PowerShell, Visual Basic, Pascal, Fortran and Ada, where `Customer` and `customer` are one name. `--ignore-identifiers=blind` (config `"blind"`) lets any name match any other, as PMD CPD does and jscpd did up to 5.4, and so does [`--similarity`](#function-level-similarity-with---similarity) then. On 24 open-source projects in 11 languages, almost half of the renamed clones blind matching reported had no one-to-one mapping between their names: lists of imports, a list of names against itself shifted by one, statements that only look alike. Without a value, `--ignore-identifiers` takes the config's matching when the config names one. Literals stay blind: `--ignore-literals` lets any value match any other.
 
+In Markdown, both identifier matching modes keep words outside fenced code blocks unchanged. Identical prose can still match, and fenced code and front matter keep their own language’s identifier matching. Other normalization options still apply.
+
 A field or a method reached through what holds it is a name of its own: a name after `.` or `?.`, in the languages where `.` reaches a member, or after `->` in C, C++, Objective-C, Perl and PHP, is another name than a local of the same text. A constructor that sets `this.url = url` still matches its copy that sets `this.url = link`, with the field `url` standing for the field and the parameter `url` for `link`. `.` reaches no member in PHP and Perl, where it joins strings, in Fortran, Haskell, Erlang or Lisp, or in prose and markup; nor do `..` and `...`, ranges, spreads, varargs and Dart's cascades. A field read without `this.` is not told from a local of its name, and in C++ a return type after `->` counts as a member. A clone that starts right after the dot does not show it, so there its first name counts as a local, and a copy whose first name is a member on one side only is reported whole.
 
-Normalized runs report other clones than exact runs, most often more and longer ones, so their snippet fingerprints (`jscpdCloneHash/v1`) differ from an exact run's. Keep a separate `--baseline` file per configuration, blind and consistent matching included: a clone that consistent matching cuts has another snippet, so a baseline of blind matching would report its parts as new. A baseline that jscpd 5.4 wrote with `--ignore-identifiers` is one of blind matching: keep `--ignore-identifiers=blind` with it, or update it. See [`fixtures/type2-demo`](../fixtures/type2-demo/README.md) for a runnable example of each flag.
+Normalized runs report other clones than exact runs, most often more and longer ones, so their fingerprints differ from an exact run's. Keep a separate `--baseline` file per configuration, blind and consistent matching included: a clone that consistent matching cuts has other tokens, so a baseline of blind matching would report its parts as new. A baseline that jscpd 5.4 wrote with `--ignore-identifiers` is one of blind matching: keep `--ignore-identifiers=blind` with it, or update it. See [`fixtures/type2-demo`](../fixtures/type2-demo/README.md) for a runnable example of each flag.
 
 ### Type-3 clones: near-miss merging with `--max-gap-lines`
 
@@ -954,6 +968,13 @@ are all edges in the graph, not just `import` and `export`. A run walks with
 the same filters as a duplication run — `--ignore`, `--format`, `.gitignore`
 handling, `--max-size`, `--follow-symlinks` — and reports through the same
 reporter names, so `-r sarif -o report` means the same thing in both modes.
+
+When you scan a subfolder, basta also reads the manifests and configs
+(`package.json`, `vite.config.ts`, `.storybook/*`) in its parent directories
+up to the repository root, or up to the working directory outside a
+repository. What they import or name by path counts as used, also through a helper file
+outside the scan. These files are not reported or counted. Other code outside
+the scan is not read, so a file used only from there is still reported.
 
 ### What it reports
 
