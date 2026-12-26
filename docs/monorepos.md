@@ -253,7 +253,7 @@ Root `project.json`:
     "dup:all": {
       "executor": "nx:run-commands",
       "cache": true,
-      "inputs": ["{workspaceRoot}/packages/**/src/**", "{workspaceRoot}/.jscpd.json"],
+      "inputs": ["{workspaceRoot}/packages/**/*", "{workspaceRoot}/.jscpd.json"],
       "outputs": ["{workspaceRoot}/jscpd-report"],
       "options": {
         "command": "jscpd packages --reporters console,json --output jscpd-report"
@@ -266,8 +266,8 @@ Root `project.json`:
 | `inputs` | Edit `packages/a/src/...` | Change `.jscpd.json` |
 |---|---|---|
 | not set | cache hit (stale) | cache miss, re-runs |
-| `["{workspaceRoot}/packages/**/src/**"]` | cache miss, re-runs | cache hit (stale) |
-| `["{workspaceRoot}/packages/**/src/**", "{workspaceRoot}/.jscpd.json"]` | cache miss, re-runs | cache miss, re-runs |
+| `["{workspaceRoot}/packages/**/*"]` | cache miss, re-runs | cache hit (stale) |
+| `["{workspaceRoot}/packages/**/*", "{workspaceRoot}/.jscpd.json"]` | cache miss, re-runs | cache miss, re-runs |
 
 Keep the report folders (`report/`, `jscpd-report/`) in `.gitignore` so Nx cache outputs stay out of git and a scan of `.` skips them.
 
@@ -290,7 +290,7 @@ Root `project.json`:
       "executor": "nx:run-commands",
       "cache": true,
       "inputs": [
-        "{workspaceRoot}/packages/**/src/**",
+        "{workspaceRoot}/packages/**/*",
         "{workspaceRoot}/.jscpd.json",
         { "runtime": "git rev-parse origin/main" }
       ],
@@ -308,4 +308,4 @@ Root `project.json`:
 | file `inputs` only | cache hit (stale) |
 | file `inputs` + `{ "runtime": "git rev-parse origin/main" }` | cache miss, re-runs |
 
-In CI, fetch the base ref first (`fetch-depth: 0` on `actions/checkout`, or `git fetch origin main`), because both `nx affected` and `--baseline-from-ref` need it locally.
+In CI, fetch the base ref first (`fetch-depth: 0` on `actions/checkout`, or `git fetch origin main:refs/remotes/origin/main`), because both `nx affected` and `--baseline-from-ref` need it locally.
