@@ -24,6 +24,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The XML report counted one line too few per clone.** A clone of lines 2 to 5 was written as `<duplication lines="3">`, while the console and JSON reports say 4. The XML report now uses the same count as the console, so lines inside a clone that do not match are left out as well. A `--similarity` pair shows all its lines. ([#1428](https://github.com/kucherenko/jscpd/pull/1428), thanks [@arturict](https://github.com/arturict))
 
+- **Xcode warnings counted one line too few.** `--reporters xcode` wrote `Found 14 lines (2-16)` for a clone that the console and the statistics count as 15 lines. ([#1415](https://github.com/kucherenko/jscpd/pull/1415), thanks [@DaniilPak](https://github.com/DaniilPak))
+
+- **`--blame` named the wrong author.** `git blame --porcelain` gives the author only on the first line of each commit, and jscpd kept the last author it had read. A line of an older commit below a line of a newer one was put down to the newer commit's author and date, though with the right commit hash. Every line now has its own author. ([#1427](https://github.com/kucherenko/jscpd/pull/1427), thanks [@arturict](https://github.com/arturict))
+
 ### Other
 
 - **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
