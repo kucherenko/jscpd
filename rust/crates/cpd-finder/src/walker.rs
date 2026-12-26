@@ -321,7 +321,16 @@ impl<'a> Rules<'a> {
         if self.ignore_set.is_empty() {
             return false;
         }
-        if self.ignore_set.is_match(path) {
+        // A relative path as it was written. The folders at the start of an
+        // absolute one are not part of what the scan was asked for (#1354).
+        let written = match path.is_absolute() {
+            true => self
+                .cwd
+                .as_deref()
+                .and_then(|cwd| path.strip_prefix(cwd).ok()),
+            false => Some(path),
+        };
+        if written.is_some_and(|path| self.ignore_set.is_match(path)) {
             return true;
         }
         let depth = |base: &Path| {
@@ -335,38 +344,47 @@ impl<'a> Rules<'a> {
         }
         .unwrap_or(0);
         // The path of a folder starts at the working directory, or at the
-        // scan root outside it.
-        let relative = anchored
-            .strip_prefix(in_cwd.unwrap_or(root))
+        // scan root outside it, where a file given by name goes by its name.
+        let start = in_cwd.or(match anchored == root {
+            true => root.parent(),
+            false => Some(root),
+        });
+        let relative = start
+            .and_then(|start| anchored.strip_prefix(start).ok())
             .unwrap_or(anchored);
         // The file itself and its folders.
-        let any = |path: &Path, globs: &GlobSet| {
-            !globs.is_empty()
-                && path
-                    .ancestors()
-                    .take(folders + 1)
-                    .any(|entry| globs.is_match(entry))
+        if relative
+            .ancestors()
+            .take(folders + 1)
+            .any(|entry| self.ignore_set.is_match(entry))
+        {
+            return true;
+        }
+        // Outside the working directory a file given by name has no folder
+        // that the scan starts from.
+        let base = match in_cwd {
+            Some(cwd) if anchored == root => Some(cwd),
+            _ => (anchored != root).then_some(root),
         };
-        any(relative, &self.ignore_set)
-            || any(path, &self.absolute_ignore_set)
-            || self.ignored_below(
-                anchored,
-                in_cwd.filter(|_| anchored == root).unwrap_or(root),
-            )
+        // The same folder in the path as it was written.
+        let written_base = base.and_then(|_| path.ancestors().nth(folders + 1));
+        self.ignored_below(path, written_base) || self.ignored_below(anchored, base)
     }
 
-    /// Whether an absolute glob leaves out the canonical path `anchored`, for
-    /// a scan path that was given in another form. A glob that takes in the
-    /// folder `base` itself, as `/tmp/**` does for a project in `/tmp`, is not
-    /// about what lies below it.
-    fn ignored_below(&self, anchored: &Path, base: &Path) -> bool {
+    /// Whether an absolute glob leaves out `path` or a folder it is in, below
+    /// the folder `base`. A glob that takes in `base` itself, as `/tmp/**`
+    /// does for a project in `/tmp`, is not about what lies below it. Without
+    /// `base` only `path` itself is looked at.
+    fn ignored_below(&self, path: &Path, base: Option<&Path>) -> bool {
         let globs = &self.absolute_ignore_set;
         if globs.is_empty() {
             return false;
         }
+        let Some(base) = base else {
+            return globs.is_match(path);
+        };
         let whole = globs.matches(base);
-        anchored
-            .ancestors()
+        path.ancestors()
             .take_while(|entry| *entry != base && entry.starts_with(base))
             .any(|entry| {
                 globs
@@ -1303,6 +1321,75 @@ mod tests {
     }
 
     #[test]
+    fn ignore_globs_do_not_see_the_folders_above_the_scan_root() {
+        // #1354: a scan of an absolute path inside a folder that an
+        // `--ignore` glob names took no file.
+        let dir = temp_dir("ignore-above-root");
+        let root = dir.join("proj/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "gen/b.js", "let b = 1;\n");
+        let config = |ignore: String| WalkConfig {
+            paths: vec![root.clone()],
+            ignore_patterns: vec![ignore],
+            ..Default::default()
+        };
+        assert_eq!(names(&config("proj/**".into())), ["a.js", "b.js"]);
+        assert_eq!(names(&config("**/proj/**".into())), ["a.js", "b.js"]);
+        assert_eq!(names(&config("gen/**".into())), ["a.js"], "below the root");
+        let absolute = format!("{}/gen/**", root.display());
+        assert_eq!(names(&config(absolute)), ["a.js"], "an absolute glob");
+        // A named file is the root itself: its name still counts.
+        let file = WalkConfig {
+            paths: vec![root.join("a.js")],
+            ..config("*.js".into())
+        };
+        assert!(names(&file).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_absolute_glob_around_an_absolute_scan_path_is_not_about_it() {
+        let dir = temp_dir("ignore-absolute-around");
+        let root = dir.join("proj/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "gen/b.js", "let b = 1;\n");
+        let found = |path: &Path, globs: &[&str]| {
+            names(&WalkConfig {
+                paths: vec![path.to_path_buf()],
+                ignore_patterns: globs
+                    .iter()
+                    .map(|glob| dir.join(glob).to_str().unwrap().to_string())
+                    .collect(),
+                ..Default::default()
+            })
+        };
+        assert_eq!(found(&root, &["proj/**"]), ["a.js", "b.js"]);
+        // The other globs still count.
+        assert_eq!(found(&root, &["proj/**", "proj/src/gen"]), ["a.js"]);
+        assert!(found(&root, &["proj/src/**"]).is_empty());
+        // A file given by name outside the working directory.
+        assert!(found(&root.join("a.js"), &["proj/**"]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_given_by_its_absolute_name_is_seen_from_the_working_directory() {
+        // Cargo runs the tests in the folder of the crate.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let above = here.file_name().unwrap().to_str().unwrap();
+        let relative = PathBuf::from("tests/fixtures/walker/subdir_a/file1.js");
+        for path in [here.join(&relative), relative] {
+            let config = |glob: String| WalkConfig {
+                paths: vec![path.clone()],
+                ignore_patterns: vec![glob],
+                ..Default::default()
+            };
+            assert_eq!(names(&config(format!("{above}/**"))), ["file1.js"]);
+            assert!(names(&config("tests/**".into())).is_empty(), "{path:?}");
+        }
+    }
+
+    #[test]
     fn an_ignore_glob_that_names_a_folder_leaves_out_its_files() {
         // Cargo runs the tests in the folder of the crate.
         let relative = PathBuf::from("tests/fixtures/walker");
@@ -1741,9 +1828,10 @@ mod tests {
             match_as,
             ..Default::default()
         };
-        assert!(
-            names(&config(vec![])).is_empty(),
-            "the copy's own path is ignored"
+        assert_eq!(
+            names(&config(vec![])),
+            ["a.js", "b.js"],
+            "a tmp folder above the copy is not one of its folders"
         );
         assert_eq!(
             names(&config(vec![tree.clone()])),
