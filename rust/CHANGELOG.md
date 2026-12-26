@@ -22,6 +22,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--ignore` with the name of a folder left nothing out.** `jscpd src --ignore node_modules`, `--ignore src/gen` and `--ignore './src/gen/**'` skipped the folder in 4.x, while 5.x scanned it without a word: a glob was only compared with whole file paths, and a leading `./` never matched. A glob now also leaves out the files of a folder it matches below the scan path. A folder given as the scan path is still scanned, as in 4.x. An empty glob, as in `--ignore "$UNSET"` or after a trailing comma, no longer leaves out every file. An absolute glob matches a relative scan path too: `jscpd src --ignore "$PWD/src/gen"`. ([#1416](https://github.com/kucherenko/jscpd/pull/1416), [#1426](https://github.com/kucherenko/jscpd/pull/1426), thanks [@arturict](https://github.com/arturict))
 
+- **Xcode warnings counted one line too few.** `--reporters xcode` wrote `Found 14 lines (2-16)` for a clone that the console and the statistics count as 15 lines. ([#1415](https://github.com/kucherenko/jscpd/pull/1415), thanks [@DaniilPak](https://github.com/DaniilPak))
+
 - **`--blame` named the wrong author.** `git blame --porcelain` gives the author only on the first line of each commit, and jscpd kept the last author it had read. A line of an older commit below a line of a newer one was put down to the newer commit's author and date, though with the right commit hash. Every line now has its own author. ([#1427](https://github.com/kucherenko/jscpd/pull/1427), thanks [@arturict](https://github.com/arturict))
 
 ### Other
