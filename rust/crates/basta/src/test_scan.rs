@@ -51,6 +51,7 @@ pub fn build(files: &[(&str, &str)], entries: &[&str], tests: &[&str]) -> Graph 
                 is_test: false,
                 has_dynamic_access: false,
                 parse_failed: false,
+                external: false,
             },
             facts,
             is_entry: entries.contains(path),

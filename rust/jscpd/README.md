@@ -71,7 +71,7 @@ jscpd --list                                  # list all supported formats
 | `--config` | `-c` | — | Path to `.jscpd.json` config file |
 | `--threshold` | `-t` | — | Max duplication % before exit 1 |
 | `--blame` | `-b` | — | Enrich clones with git blame data |
-| `--workers` | — | auto | Worker threads for parallel scan |
+| `--workers` | — | auto (CPUs jscpd may use, container CPU limit on Linux) | Worker threads for parallel scan |
 | `--skip-local` | — | — | Skip clones within the same directory |
 | `--absolute` | `-a` | — | Use absolute paths in reports |
 | `--silent` | `-s` | — | Suppress console output |

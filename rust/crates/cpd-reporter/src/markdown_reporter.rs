@@ -53,16 +53,22 @@ impl Reporter for MarkdownReporter {
         md.push_str("> ");
         md.push_str(&summary_line(clones.len(), total, format_count));
         md.push_str("\n\n");
+        if total.new_clones > 0 {
+            md.push_str(&format!(
+                "> New clones: {} with {} duplicated lines.\n\n",
+                total.new_clones, total.new_duplicated_lines
+            ));
+        }
 
         let header = "| Format | Files analyzed | Total lines | Total tokens | Clones found | Duplicated lines | Duplicated tokens |";
         let sep = "|--------|---------------|-------------|--------------|--------------|------------------|-------------------|";
         md.push_str(&format!("{}\n{}\n", header, sep));
 
+        // The last row is the total, in bold as in 4.x.
         for_each_sorted_format(ctx.stats, |fmt, row| {
+            let fmt = if fmt == "Total:" { "**Total:**" } else { fmt };
             md.push_str(&format!("{}\n", stat_row(fmt, row)));
         });
-        md.push_str(&stat_row("**Total:**", total));
-        md.push('\n');
 
         write_report_file(output_dir, &self.file_name, &md, &self.style, "Markdown")?;
         Ok(())
@@ -109,8 +115,36 @@ mod tests {
     }
 
     #[test]
+    fn markdown_counts_the_new_clones_of_a_baseline_run() {
+        let dir = tmp_dir("md-new");
+        let reporter = MarkdownReporter::new(&ReporterOptions::new(dir.clone()));
+        let mut stats = one_clone_stats();
+        stats.total.new_clones = 1;
+        stats.total.new_duplicated_lines = 12;
+        let ctx = ReportContext::new(&stats, Duration::from_millis(100));
+        reporter.report(&[], &ctx, &dir).unwrap();
+        let content = std::fs::read_to_string(dir.join("jscpd-report.md")).unwrap();
+        assert!(content.contains("> New clones: 1 with 12 duplicated lines."));
+
+        let (_dir, content) = run_markdown_report(&[]);
+        assert!(!content.contains("New clones"));
+    }
+
+    #[test]
     fn markdown_contains_format_row() {
         let (_dir, content) = run_markdown_report(&[]);
         assert!(content.contains("javascript"));
+    }
+
+    #[test]
+    fn markdown_writes_the_total_row_once() {
+        let (_dir, content) = run_markdown_report(&[]);
+        let totals: Vec<&str> = content
+            .lines()
+            .filter(|line| line.contains("Total:"))
+            .collect();
+        assert_eq!(totals.len(), 1, "{content}");
+        assert!(totals[0].starts_with("| **Total:** |"), "{content}");
+        assert!(content.ends_with("|\n"), "{content:?}");
     }
 }

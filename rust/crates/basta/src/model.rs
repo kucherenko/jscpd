@@ -148,6 +148,9 @@ pub struct Module {
     /// The analyzer could not parse the file. Its symbols are unknown, so the
     /// module is treated as referencing everything it imports.
     pub parse_failed: bool,
+    /// Not scanned: a config of the project, or a file one imports. It says
+    /// what the scanned files are used for, and is neither reported nor counted.
+    pub external: bool,
 }
 
 /// What an analyzer can tell about a file before reading it — from its path,

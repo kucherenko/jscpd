@@ -50,6 +50,23 @@ pub struct DiscoveredFile {
     // regardless of vm.max_map_count.
 }
 
+/// What a walk found: the files it takes, and the files it leaves out only
+/// because they are over `--max-size`, which a scan names in a warning
+/// (issue #1351). Both are anchored at the canonical scan root.
+#[derive(Debug, Default)]
+pub struct Walk {
+    pub files: Vec<DiscoveredFile>,
+    pub too_big: Vec<PathBuf>,
+}
+
+/// What a walk makes of one path.
+enum Verdict<T> {
+    Take(T),
+    /// Every rule but the size limit takes it: the path, anchored.
+    TooBig(PathBuf),
+    Skip,
+}
+
 /// Build a GlobSet for the positive `--pattern` filter.
 ///
 /// Relative patterns (those not starting with `/` or a Windows drive letter)
@@ -93,7 +110,18 @@ fn is_windows_drive_path(p: &str) -> bool {
 fn build_ignore_glob_set(patterns: &[String]) -> GlobSet {
     let mut builder = GlobSetBuilder::new();
     for pattern in patterns {
-        let p = pattern.trim_start_matches('/');
+        // Walked paths have no leading `./` and folders no trailing slash.
+        let mut p = pattern.as_str();
+        while let Some(rest) = p
+            .strip_prefix('.')
+            .and_then(|rest| rest.strip_prefix(std::path::is_separator))
+        {
+            p = rest;
+        }
+        let p = p.trim_matches(std::path::is_separator);
+        if p.is_empty() {
+            continue;
+        }
         // Try as-is first; also add a `**/prefix` variant so bare directory
         // names like "node_modules" match at any depth.
         if let Ok(g) = Glob::new(p) {
@@ -107,16 +135,52 @@ fn build_ignore_glob_set(patterns: &[String]) -> GlobSet {
     builder.build().unwrap_or_else(|_| GlobSet::empty())
 }
 
+/// The absolute globs of `patterns`. A relative one must not see the folders
+/// above the working directory, so they are kept apart.
+fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
+    let mut builder = GlobSetBuilder::new();
+    for pattern in patterns {
+        let glob = pattern.trim_end_matches(std::path::is_separator);
+        if !Path::new(glob).is_absolute() {
+            continue;
+        }
+        let mut globs = vec![glob.to_string()];
+        // A canonical Windows path has `\\?\` before the drive.
+        #[cfg(windows)]
+        globs.push(format!("**/{glob}"));
+        // The canonical path of a folder named through a link above it. A glob
+        // that names a link is about the link, not about what it points to.
+        if globset::escape(glob) == glob
+            && let (Some(parent), Some(name)) =
+                (Path::new(glob).parent(), Path::new(glob).file_name())
+            && let Ok(real) = std::fs::canonicalize(parent)
+        {
+            globs.push(globset::escape(&real.join(name).to_string_lossy()));
+        }
+        for glob in globs.iter().filter_map(|glob| Glob::new(glob).ok()) {
+            builder.add(glob);
+        }
+    }
+    builder.build().unwrap_or_else(|_| GlobSet::empty())
+}
+
 pub fn walk(config: &WalkConfig) -> Vec<DiscoveredFile> {
     walk_excluding(config, &[])
 }
 
+/// [`walk_all`], the files only.
+pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<DiscoveredFile> {
+    walk_all(config, exclude_dirs).files
+}
+
 /// [`walk`], leaving out the folders `exclude_dirs` whole: `--lsp` gives each
 /// nested project a scan of its own. The folders are absolute paths,
-/// compared with the walked paths of an absolute root.
-pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<DiscoveredFile> {
+/// compared with the walked paths of an absolute root. The files left out
+/// for `--max-size` alone come back in [`Walk::too_big`].
+pub fn walk_all(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Walk {
     let rules = Rules::new(config);
     let mut results = Vec::new();
+    let mut too_big = Vec::new();
     for (i, given) in config.paths.iter().enumerate() {
         let root = Root::new(given, config.match_as.get(i));
         // A file root is taken as the walker would take it: the walker hands
@@ -125,15 +189,28 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
         // made a list of 3,000 files a hundred times slower than their
         // folder (issue #1306).
         if given.is_file() {
-            results.extend(rules.take(given, &root));
+            match rules.take(given, &root) {
+                Verdict::Take(file) => results.push(file),
+                Verdict::TooBig(path) => too_big.push(path),
+                Verdict::Skip => {}
+            }
         } else {
-            walk_dir(&root, &rules, exclude_dirs, &mut results);
+            walk_dir(&root, &rules, exclude_dirs, &mut results, &mut too_big);
         }
     }
     if config.follow_symlinks || config.paths.len() > 1 {
         dedup_by_real_path(&mut results);
+    } else {
+        // Keep parallel walk output deterministic across runs regardless of
+        // channel arrival order.
+        results.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.format.cmp(&b.format)));
     }
-    results
+    too_big.sort();
+    too_big.dedup();
+    Walk {
+        files: results,
+        too_big,
+    }
 }
 
 /// One file can be reached through several paths: from two scan roots when
@@ -145,7 +222,13 @@ pub fn walk_excluding(config: &WalkConfig, exclude_dirs: &[PathBuf]) -> Vec<Disc
 /// between links the lexicographically first walked path wins, so the result
 /// does not depend on the parallel walk order.
 fn dedup_by_real_path(results: &mut Vec<DiscoveredFile>) {
-    results.sort_by(|a, b| (a.path != a.real_path, &a.path).cmp(&(b.path != b.real_path, &b.path)));
+    results.sort_by(|a, b| {
+        (a.path != a.real_path, &a.path, &a.format).cmp(&(
+            b.path != b.real_path,
+            &b.path,
+            &b.format,
+        ))
+    });
     let mut seen: HashSet<PathBuf> = HashSet::with_capacity(results.len());
     results.retain(|f| seen.insert(f.real_path.clone()));
 }
@@ -169,10 +252,9 @@ fn anchor_at_root(path: &Path, root: &Path, root_canon: &Path) -> PathBuf {
 struct Rules<'a> {
     config: &'a WalkConfig,
     ignore_set: GlobSet,
-    /// The absolute `--ignore` globs, matched against the whole path too.
+    /// The absolute `--ignore` globs, for the folders of an absolute path.
     absolute_ignore_set: GlobSet,
-    /// The canonical working directory: `--ignore` sees a path inside it
-    /// from there, as it sees the walk of a relative scan path.
+    /// The canonical working directory.
     cwd: Option<PathBuf>,
     /// The positive `--pattern` filter, if set. In v4, `pattern` (e.g.
     /// `**/*.ts`) was appended to each scan path to form the glob passed to
@@ -205,20 +287,11 @@ impl Root {
 
 impl<'a> Rules<'a> {
     fn new(config: &'a WalkConfig) -> Self {
-        let absolute: Vec<String> = config
-            .ignore_patterns
-            .iter()
-            .filter(|p| p.starts_with('/') || (cfg!(windows) && is_windows_drive_path(p)))
-            .cloned()
-            .collect();
-        let cwd = std::env::current_dir()
-            .ok()
-            .map(|cwd| std::fs::canonicalize(&cwd).unwrap_or(cwd));
         Self {
             config,
             ignore_set: build_ignore_glob_set(&config.ignore_patterns),
-            absolute_ignore_set: build_ignore_glob_set(&absolute),
-            cwd,
+            absolute_ignore_set: build_absolute_glob_set(&config.ignore_patterns),
+            cwd: std::env::current_dir().and_then(std::fs::canonicalize).ok(),
             pattern_set: config.pattern.as_deref().map(build_positive_glob_set),
         }
     }
@@ -236,25 +309,89 @@ impl<'a> Rules<'a> {
         }
     }
 
-    /// Whether `--ignore` leaves out `path`, found under the scan root
-    /// `root` (canonical: `root_canon`). A relative glob sees the path from
-    /// the working directory, or from the scan root when the path is outside
-    /// it, so the folders above the root count only inside the working
-    /// directory, and an absolute scan path is matched as its relative form
-    /// is (#1354). An absolute glob sees the whole path.
-    fn ignored(&self, path: &Path, root: &Path, root_canon: &Path) -> bool {
+    /// Whether `--ignore` leaves out `path`: a glob matches the file or a
+    /// folder it is in, so `node_modules` and `src/gen` leave out what the
+    /// folder holds, as in v4. `anchored` is the path below the canonical
+    /// scan root `root`, so the folders are the same however the path was
+    /// written. Only the folders below the scan root count: one that is
+    /// scanned by name, or lies further up, must not empty the scan. A file
+    /// given by name, as a pre-commit hook does, has its folders below the
+    /// working directory checked.
+    fn ignored(&self, path: &Path, anchored: &Path, root: &Path) -> bool {
         if self.ignore_set.is_empty() {
             return false;
         }
-        let anchored;
-        let view = if path.is_relative() && !path.starts_with("..") {
-            // The walk of a relative scan path starts at the working directory.
-            path
-        } else {
-            anchored = anchor_at_root(path, root, root_canon);
-            ignore_view(&anchored, root_canon, self.cwd.as_deref())
+        // A relative path as it was written. The folders at the start of an
+        // absolute one are not part of what the scan was asked for (#1354).
+        let written = match path.is_absolute() {
+            true => self
+                .cwd
+                .as_deref()
+                .and_then(|cwd| path.strip_prefix(cwd).ok()),
+            false => Some(path),
         };
-        self.ignore_set.is_match(view) || self.absolute_ignore_set.is_match(path)
+        if written.is_some_and(|path| self.ignore_set.is_match(path)) {
+            return true;
+        }
+        let depth = |base: &Path| {
+            let below = anchored.strip_prefix(base).ok()?;
+            Some(below.components().count().saturating_sub(1))
+        };
+        let in_cwd = self.cwd.as_deref().filter(|cwd| anchored.starts_with(cwd));
+        let folders = match in_cwd {
+            Some(cwd) if anchored == root => depth(cwd),
+            _ => depth(root),
+        }
+        .unwrap_or(0);
+        // The path of a folder starts at the working directory, or at the
+        // scan root outside it, where a file given by name goes by its name.
+        let start = in_cwd.or(match anchored == root {
+            true => root.parent(),
+            false => Some(root),
+        });
+        let relative = start
+            .and_then(|start| anchored.strip_prefix(start).ok())
+            .unwrap_or(anchored);
+        // The file itself and its folders.
+        if relative
+            .ancestors()
+            .take(folders + 1)
+            .any(|entry| self.ignore_set.is_match(entry))
+        {
+            return true;
+        }
+        // Outside the working directory a file given by name has no folder
+        // that the scan starts from.
+        let base = match in_cwd {
+            Some(cwd) if anchored == root => Some(cwd),
+            _ => (anchored != root).then_some(root),
+        };
+        // The same folder in the path as it was written.
+        let written_base = base.and_then(|_| path.ancestors().nth(folders + 1));
+        self.ignored_below(path, written_base) || self.ignored_below(anchored, base)
+    }
+
+    /// Whether an absolute glob leaves out `path` or a folder it is in, below
+    /// the folder `base`. A glob that takes in `base` itself, as `/tmp/**`
+    /// does for a project in `/tmp`, is not about what lies below it. Without
+    /// `base` only `path` itself is looked at.
+    fn ignored_below(&self, path: &Path, base: Option<&Path>) -> bool {
+        let globs = &self.absolute_ignore_set;
+        if globs.is_empty() {
+            return false;
+        }
+        let Some(base) = base else {
+            return globs.is_match(path);
+        };
+        let whole = globs.matches(base);
+        path.ancestors()
+            .take_while(|entry| *entry != base && entry.starts_with(base))
+            .any(|entry| {
+                globs
+                    .matches(entry)
+                    .iter()
+                    .any(|glob| !whole.contains(glob))
+            })
     }
 
     /// Over the size limit; a file not on disk is not.
@@ -264,31 +401,33 @@ impl<'a> Rules<'a> {
             .is_some_and(|max| std::fs::metadata(path).is_ok_and(|meta| meta.len() > max))
     }
 
-    fn format(&self, path: &Path) -> Option<String> {
+    /// The format of `path`; a file without a known name or extension is
+    /// read for its shebang only when `read` allows it.
+    fn format(&self, path: &Path, read: bool) -> Option<String> {
         detect_format(
             path,
             &self.config.extensions,
             &self.config.formats_exts,
             &self.config.formats_names,
+            read,
         )
     }
 
     /// The file a walk of `root` found at `path`, if the walk takes it. The
     /// ignore files are the walker's to apply, before it gets here.
-    fn take(&self, path: &Path, root: &Root) -> Option<DiscoveredFile> {
+    fn take(&self, path: &Path, root: &Root) -> Verdict<DiscoveredFile> {
         if !path.is_file() {
-            return None;
+            return Verdict::Skip;
         }
         let follow_symlinks = self.config.follow_symlinks;
         if !follow_symlinks
             && std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
         {
-            return None;
+            return Verdict::Skip;
         }
-        // Metadata only, before the format detection may read the file.
-        if self.too_big(path) {
-            return None;
-        }
+        // Metadata only: the format detection does not read a file over the
+        // limit.
+        let too_big = self.too_big(path);
         // The path the patterns match, and the root it is relative to: the
         // file's place in the tree the root stands for, if any.
         let (matched, matched_root, matched_given) = match &root.stand_in {
@@ -303,11 +442,17 @@ impl<'a> Rules<'a> {
             None => (path.to_path_buf(), &root.canon, &root.given),
         };
         if !self.pattern_allows(&matched, matched_root) {
-            return None;
+            return Verdict::Skip;
         }
-        let format = self.format(path)?;
-        if self.ignored(&matched, matched_given, matched_root) {
-            return None;
+        let Some(format) = self.format(path, !too_big) else {
+            return Verdict::Skip;
+        };
+        let anchored = anchor_at_root(&matched, matched_given, matched_root);
+        if self.ignored(&matched, &anchored, matched_root) {
+            return Verdict::Skip;
+        }
+        if too_big {
+            return Verdict::TooBig(anchor_at_root(path, &root.given, &root.canon));
         }
         // Only a walk that follows links can reach a file by a name that is
         // not its own; keep the default walk free of the extra syscall.
@@ -317,45 +462,33 @@ impl<'a> Rules<'a> {
         };
         let path = anchor_at_root(path, &root.given, &root.canon);
         let real_path = real_path.unwrap_or_else(|| path.clone());
-        Some(DiscoveredFile {
+        Verdict::Take(DiscoveredFile {
             path,
             format,
             real_path,
         })
     }
 
-    /// [`accepts`] with these rules.
-    fn accepts(&self, path: &Path, root: &Path) -> Option<String> {
+    /// [`accepts`] with these rules, telling a file over the size limit
+    /// apart.
+    fn accepts(&self, path: &Path, root: &Path) -> Verdict<String> {
         if in_vcs_dir(path, root) || !self.pattern_allows(path, root) {
-            return None;
+            return Verdict::Skip;
         }
-        let format = self.format(path)?;
-        if self.ignored(path, root, root)
-            || self.too_big(path)
+        let too_big = self.too_big(path);
+        let Some(format) = self.format(path, !too_big) else {
+            return Verdict::Skip;
+        };
+        if self.ignored(path, path, root)
             || ignored_by_files(path, root, false, self.config.no_gitignore)
         {
-            return None;
+            return Verdict::Skip;
         }
-        Some(format)
+        match too_big {
+            true => Verdict::TooBig(path.to_path_buf()),
+            false => Verdict::Take(format),
+        }
     }
-}
-
-/// The part of `path`, below the scan root `root`, that relative `--ignore`
-/// globs see: the path from the working directory `cwd` when it lies inside
-/// it, else the path from `root`, or the file name when the root is the file
-/// itself. Both paths are canonical, as is `cwd`.
-fn ignore_view<'p>(path: &'p Path, root: &Path, cwd: Option<&Path>) -> &'p Path {
-    if let Some(rel) = cwd.and_then(|cwd| path.strip_prefix(cwd).ok()) {
-        return rel;
-    }
-    let base = if path == root {
-        root.parent()
-    } else {
-        Some(root)
-    };
-    base.and_then(|base| path.strip_prefix(base).ok())
-        .filter(|rel| !rel.as_os_str().is_empty())
-        .unwrap_or(path)
 }
 
 /// Walk the folder `root` in parallel, appending the files `rules` take.
@@ -364,6 +497,7 @@ fn walk_dir(
     rules: &Rules,
     exclude_dirs: &[PathBuf],
     results: &mut Vec<DiscoveredFile>,
+    too_big: &mut Vec<PathBuf>,
 ) {
     let config = rules.config;
     let mut builder = WalkBuilder::new(&root.given);
@@ -378,14 +512,17 @@ fn walk_dir(
     });
 
     // Use mpsc::channel for collection — cheaper than Arc<Mutex<Vec>> under parallelism.
-    let (tx, rx) = mpsc::channel::<DiscoveredFile>();
+    let (tx, rx) = mpsc::channel::<Verdict<DiscoveredFile>>();
     builder.build_parallel().run(|| {
         let tx = tx.clone();
         Box::new(move |entry| {
-            if let Ok(entry) = entry
-                && let Some(file) = rules.take(entry.path(), root)
-            {
-                let _ = tx.send(file);
+            if let Ok(entry) = entry {
+                match rules.take(entry.path(), root) {
+                    Verdict::Skip => {}
+                    verdict => {
+                        let _ = tx.send(verdict);
+                    }
+                }
             }
             ignore::WalkState::Continue
         })
@@ -393,7 +530,13 @@ fn walk_dir(
     drop(tx);
 
     // Drain the channel.
-    results.extend(rx);
+    for verdict in rx {
+        match verdict {
+            Verdict::Take(file) => results.push(file),
+            Verdict::TooBig(path) => too_big.push(path),
+            Verdict::Skip => {}
+        }
+    }
 }
 
 /// The files of `files`, canonical paths, that a walk with `config` would
@@ -403,26 +546,43 @@ pub fn take_files<'a>(
     files: impl IntoIterator<Item = &'a PathBuf>,
     config: &WalkConfig,
 ) -> Vec<DiscoveredFile> {
+    take_all_files(files, config).files
+}
+
+/// [`take_files`], with the files over `--max-size` (see [`Walk`]).
+pub fn take_all_files<'a>(
+    files: impl IntoIterator<Item = &'a PathBuf>,
+    config: &WalkConfig,
+) -> Walk {
     let rules = Rules::new(config);
     let roots: Vec<PathBuf> = config
         .paths
         .iter()
         .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
         .collect();
-    let mut taken: Vec<DiscoveredFile> = files
-        .into_iter()
-        .filter_map(|file| {
-            let root = roots.iter().find(|root| file.starts_with(root))?;
-            let format = rules.accepts(file, root)?;
-            Some(DiscoveredFile {
+    let mut walk = Walk::default();
+    for file in files {
+        // With one scan path inside another, a file one of them leaves out
+        // can be taken from the other, as in a walk of both.
+        let verdict = roots
+            .iter()
+            .filter(|root| file.starts_with(root))
+            .map(|root| rules.accepts(file, root))
+            .find(|verdict| !matches!(verdict, Verdict::Skip))
+            .unwrap_or(Verdict::Skip);
+        match verdict {
+            Verdict::Take(format) => walk.files.push(DiscoveredFile {
                 path: file.clone(),
                 format,
                 real_path: file.clone(),
-            })
-        })
-        .collect();
-    taken.sort_by(|a, b| a.path.cmp(&b.path));
-    taken
+            }),
+            Verdict::TooBig(path) => walk.too_big.push(path),
+            Verdict::Skip => {}
+        }
+    }
+    walk.files.sort_by(|a, b| a.path.cmp(&b.path));
+    walk.too_big.sort();
+    walk
 }
 
 /// Whether `name` is the folder of a version control system's own files:
@@ -449,7 +609,10 @@ fn in_vcs_dir(path: &Path, root: &Path) -> bool {
 /// has open, which may not be on disk yet, and about files that appear
 /// while it runs.
 pub fn accepts(path: &Path, root: &Path, config: &WalkConfig) -> Option<String> {
-    Rules::new(config).accepts(path, root)
+    match Rules::new(config).accepts(path, root) {
+        Verdict::Take(format) => Some(format),
+        Verdict::TooBig(_) | Verdict::Skip => None,
+    }
 }
 
 /// Whether the ignore files leave `path` out of a walk from `root`, as they
@@ -529,6 +692,7 @@ fn detect_format(
     filter: &[String],
     formats_exts: &HashMap<String, Vec<String>>,
     formats_names: &HashMap<String, Vec<String>>,
+    read: bool,
 ) -> Option<String> {
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
@@ -554,6 +718,9 @@ fn detect_format(
     let fmt = cpd_tokenizer::formats::get_format_by_file_name(file_name)
         .or_else(|| cpd_tokenizer::formats::get_format_by_extension(ext))
         .or_else(|| {
+            if !read {
+                return None;
+            }
             let file = std::fs::File::open(path).ok()?;
             let reader = std::io::BufReader::new(file);
             let line = reader.lines().next()?.ok()?;
@@ -945,7 +1112,7 @@ mod tests {
                 let rules = Rules::new(&config);
                 let root = Root::new(file, config.match_as.first());
                 let mut walked = Vec::new();
-                walk_dir(&root, &rules, &[], &mut walked);
+                walk_dir(&root, &rules, &[], &mut walked, &mut Vec::new());
                 (taken, cases) = (taken + walked.len(), cases + 1);
                 assert_eq!(
                     found(&walk(&config)),
@@ -1017,7 +1184,13 @@ mod tests {
                 let rules = Rules::new(&config);
                 let mut walked = Vec::new();
                 for given in &paths {
-                    walk_dir(&Root::new(given, None), &rules, &[], &mut walked);
+                    walk_dir(
+                        &Root::new(given, None),
+                        &rules,
+                        &[],
+                        &mut walked,
+                        &mut Vec::new(),
+                    );
                 }
                 dedup_by_real_path(&mut walked);
                 let found_now = found(&walk(&config));
@@ -1083,6 +1256,40 @@ mod tests {
     }
 
     #[test]
+    fn a_file_over_max_size_is_named_when_nothing_else_leaves_it_out() {
+        let dir = temp_dir("max-size-named");
+        let big = "let x = 1;\n".repeat(100);
+        write(&dir, "small.js", "a;\n");
+        write(&dir, "large.js", &big);
+        write(&dir, "ignored.js", &big);
+        write(&dir, "data.bin", &big);
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            max_size: Some(100),
+            ignore_patterns: vec!["**/ignored.js".to_string()],
+            ..Default::default()
+        };
+        let named = |walk: Walk| -> Vec<String> {
+            walk.too_big
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        // No format and `--ignore` leave a file out whatever its size.
+        assert_eq!(named(walk_all(&config, &[])), ["large.js"]);
+        let canon = std::fs::canonicalize(&dir).unwrap();
+        let files = [
+            canon.join("small.js"),
+            canon.join("large.js"),
+            canon.join("ignored.js"),
+        ];
+        let taken = take_all_files(&files, &config);
+        assert_eq!(taken.files.len(), 1);
+        assert_eq!(named(taken), ["large.js"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn extension_filter_limits_to_the_listed_formats() {
         let config = WalkConfig {
             paths: vec![fixtures()],
@@ -1141,27 +1348,258 @@ mod tests {
     }
 
     #[test]
-    fn ignore_globs_see_a_path_from_the_working_directory_inside_it() {
-        let cwd = std::env::temp_dir().join("work");
-        let root = cwd.join("proj/src");
-        let file = root.join("gen/a.js");
-        let view = |path: &Path, root: &Path, cwd: Option<&Path>| {
-            ignore_view(path, root, cwd).to_path_buf()
+    fn an_absolute_glob_around_an_absolute_scan_path_is_not_about_it() {
+        let dir = temp_dir("ignore-absolute-around");
+        let root = dir.join("proj/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "gen/b.js", "let b = 1;\n");
+        let found = |path: &Path, globs: &[&str]| {
+            names(&WalkConfig {
+                paths: vec![path.to_path_buf()],
+                ignore_patterns: globs
+                    .iter()
+                    .map(|glob| dir.join(glob).to_str().unwrap().to_string())
+                    .collect(),
+                ..Default::default()
+            })
         };
-        assert_eq!(
-            view(&file, &root, Some(&cwd)),
-            Path::new("proj/src/gen/a.js")
-        );
-        assert_eq!(
-            view(&file, &root, Some(&cwd.join("proj"))),
-            Path::new("src/gen/a.js")
-        );
-        // Outside the working directory: from the scan root.
-        let elsewhere = std::env::temp_dir().join("elsewhere");
-        assert_eq!(view(&file, &root, Some(&elsewhere)), Path::new("gen/a.js"));
-        assert_eq!(view(&file, &root, None), Path::new("gen/a.js"));
-        // A file named as the scan root goes by its name.
-        assert_eq!(view(&file, &file, Some(&elsewhere)), Path::new("a.js"));
+        assert_eq!(found(&root, &["proj/**"]), ["a.js", "b.js"]);
+        // The other globs still count.
+        assert_eq!(found(&root, &["proj/**", "proj/src/gen"]), ["a.js"]);
+        assert!(found(&root, &["proj/src/**"]).is_empty());
+        // A file given by name outside the working directory.
+        assert!(found(&root.join("a.js"), &["proj/**"]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_given_by_its_absolute_name_is_seen_from_the_working_directory() {
+        // Cargo runs the tests in the folder of the crate.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let above = here.file_name().unwrap().to_str().unwrap();
+        let relative = PathBuf::from("tests/fixtures/walker/subdir_a/file1.js");
+        for path in [here.join(&relative), relative] {
+            let config = |glob: String| WalkConfig {
+                paths: vec![path.clone()],
+                ignore_patterns: vec![glob],
+                ..Default::default()
+            };
+            assert_eq!(names(&config(format!("{above}/**"))), ["file1.js"]);
+            assert!(names(&config("tests/**".into())).is_empty(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn an_ignore_glob_that_names_a_folder_leaves_out_its_files() {
+        // Cargo runs the tests in the folder of the crate.
+        let relative = PathBuf::from("tests/fixtures/walker");
+        for root in [relative, std::fs::canonicalize(fixtures()).unwrap()] {
+            for glob in [
+                "subdir_a",
+                "subdir_a/",
+                "**/subdir_a",
+                "tests/fixtures/walker/subdir_a",
+                "./tests/fixtures/walker/subdir_a/**",
+            ] {
+                let config = WalkConfig {
+                    paths: vec![root.clone()],
+                    ignore_patterns: vec![glob.to_string()],
+                    ..Default::default()
+                };
+                assert_eq!(names(&config), ["file3.py"], "{glob} in {root:?}");
+                let file = std::fs::canonicalize(&root)
+                    .unwrap()
+                    .join("subdir_a/file1.js");
+                assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
+            }
+        }
+    }
+
+    #[test]
+    fn an_ignored_folder_counts_the_same_for_a_relative_and_an_absolute_path() {
+        // The scan path lies inside the folder: `fixtures` is above it, but
+        // below the working directory.
+        let relative = PathBuf::from("tests/fixtures/walker/subdir_a/file1.js");
+        let absolute = std::fs::canonicalize(&relative).unwrap();
+        for path in [&relative, &absolute] {
+            let config = WalkConfig {
+                paths: vec![path.clone()],
+                ignore_patterns: vec!["fixtures".to_string()],
+                ..Default::default()
+            };
+            assert!(names(&config).is_empty(), "{path:?}");
+            // As `--changed-only` asks, with canonical paths.
+            assert!(take_files([&absolute], &config).is_empty(), "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_left_again_with_dots_is_not_an_ignored_folder() {
+        let path = "src/../tests/fixtures/walker/subdir_a/file1.js";
+        let config = WalkConfig {
+            paths: vec![PathBuf::from(path)],
+            ignore_patterns: vec!["src".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["file1.js"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ignored_folder_counts_for_a_path_through_a_link() {
+        // The absolute path does not start with the canonical working
+        // directory, as a `C:/` path on Windows does not.
+        let dir = temp_dir("ignored-through-link");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(env!("CARGO_MANIFEST_DIR"), &link).unwrap();
+        let config = WalkConfig {
+            paths: vec![link.join("tests/fixtures/walker/subdir_a/file1.js")],
+            ignore_patterns: vec!["fixtures".to_string()],
+            ..Default::default()
+        };
+        assert!(names(&config).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_scanned_by_name_is_not_an_ignored_folder() {
+        let folder = PathBuf::from("tests/fixtures/walker/subdir_a");
+        let parent = PathBuf::from("tests/fixtures/walker");
+        let absolute = std::fs::canonicalize(&folder).unwrap();
+        let file = absolute.join("file1.js");
+        for (paths, glob) in [
+            (vec![folder.clone()], "subdir_a"),
+            (vec![folder.clone()], "fixtures"),
+            (vec![absolute.clone()], "subdir_a"),
+            (vec![absolute.clone()], "tests/fixtures/walker/subdir_a"),
+            // The folder is left out below its parent, and scanned by name.
+            (vec![parent, folder], "subdir_a"),
+        ] {
+            let config = WalkConfig {
+                paths,
+                ignore_patterns: vec![glob.to_string()],
+                ..Default::default()
+            };
+            let names = names(&config);
+            assert!(names.contains(&"file1.js".to_string()), "{config:?}");
+            // As `--changed-only` asks.
+            assert_eq!(take_files([&file], &config).len(), 1, "{config:?}");
+        }
+    }
+
+    #[test]
+    fn an_absolute_ignore_glob_that_names_a_folder_leaves_out_its_files() {
+        let dir = temp_dir("ignored-absolute-folder");
+        write(&dir, "a.js", "let a = 1;\n");
+        write(&dir, "gen/b.js", "let b = 1;\n");
+        for glob in [dir.join("gen"), dir.join("gen/")] {
+            let config = WalkConfig {
+                paths: vec![dir.clone()],
+                ignore_patterns: vec![glob.to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config), ["a.js"], "{glob:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_absolute_ignore_glob_sees_a_relative_and_a_canonical_path() {
+        // Cargo runs the tests in the folder of the crate. On Windows its
+        // path is `C:\...`, and a canonical one `\\?\C:\...`.
+        let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/walker");
+        let root = PathBuf::from("tests/fixtures/walker");
+        let file = std::fs::canonicalize(root.join("subdir_a/file1.js")).unwrap();
+        for glob in ["subdir_a", "subdir_a/", "subdir_a/**", "*_a"] {
+            let config = WalkConfig {
+                paths: vec![root.clone()],
+                ignore_patterns: vec![here.join(glob).to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config), ["file3.py"], "{glob}");
+            // As `--changed-only` asks.
+            assert!(take_files([&file], &config).is_empty(), "{glob}: one file");
+        }
+        // A glob over everything around the scan path is not about it.
+        let config = WalkConfig {
+            paths: vec![root.clone()],
+            ignore_patterns: vec![format!("{}/**", env!("CARGO_MANIFEST_DIR"))],
+            ..Default::default()
+        };
+        assert_eq!(names(&config).len(), 3);
+        // A folder scanned by name stays.
+        let config = WalkConfig {
+            paths: vec![root.join("subdir_a")],
+            ignore_patterns: vec![here.join("subdir_a").to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(take_files([&file], &config).len(), 1);
+        assert!(names(&config).contains(&"file1.js".to_string()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_ignore_glob_can_name_a_folder_through_a_link() {
+        // `$PWD` in a linked folder, as `/tmp` is on macOS.
+        let dir = temp_dir("ignored-absolute-link");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(env!("CARGO_MANIFEST_DIR"), &link).unwrap();
+        let glob = link.join("tests/fixtures/walker/subdir_a");
+        let config = WalkConfig {
+            paths: vec![PathBuf::from("tests/fixtures/walker")],
+            ignore_patterns: vec![glob.to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["file3.py"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_ignore_glob_of_a_link_keeps_the_folder_it_points_to() {
+        let dir = temp_dir("ignored-absolute-link-itself");
+        write(&dir, "v3/a.js", "let a = 1;\n");
+        write(&dir, "b.js", "let b = 1;\n");
+        std::os::unix::fs::symlink(dir.join("v3"), dir.join("latest")).unwrap();
+        std::os::unix::fs::symlink(dir.join("b.js"), dir.join("c.js")).unwrap();
+        for link in ["latest", "c.js"] {
+            let config = WalkConfig {
+                paths: vec![dir.clone()],
+                ignore_patterns: vec![dir.join(link).to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            let mut found = names(&config);
+            found.sort();
+            assert_eq!(found, ["a.js", "b.js"], "{link}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_empty_ignore_glob_leaves_out_nothing() {
+        for glob in ["", "/", "./"] {
+            let config = WalkConfig {
+                paths: vec![PathBuf::from("tests/fixtures/walker")],
+                ignore_patterns: vec![glob.to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config).len(), 3, "{glob:?}");
+        }
+    }
+
+    #[test]
+    fn a_folder_above_the_scan_root_is_not_an_ignored_folder() {
+        let dir = temp_dir("ignored-name-above-root");
+        let root = dir.join("build/src");
+        write(&root, "a.js", "let a = 1;\n");
+        write(&root, "build/b.js", "let b = 1;\n");
+        let config = WalkConfig {
+            paths: vec![root],
+            ignore_patterns: vec!["build".to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["a.js"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1411,6 +1849,31 @@ mod tests {
             ["b.js"],
             "--pattern too"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn walk_is_deterministic_across_repeated_runs() {
+        let dir = temp_dir("deterministic-walk");
+        for i in 0..24 {
+            let sub = match i % 3 {
+                0 => "a",
+                1 => "b",
+                _ => "c",
+            };
+            write(&dir, &format!("{sub}/file_{i:02}.py"), "def f(): pass\n");
+        }
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            ..Default::default()
+        };
+        let baseline: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+        assert_eq!(baseline.len(), 24);
+        assert!(baseline.windows(2).all(|w| w[0] <= w[1]));
+        for run in 0..20 {
+            let current: Vec<PathBuf> = walk(&config).into_iter().map(|f| f.path).collect();
+            assert_eq!(current, baseline, "walk order drifted on run {run}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

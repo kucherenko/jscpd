@@ -16,7 +16,8 @@ use crate::{
 // Internal store type — replaces the Store trait + MemoryStore
 // ---------------------------------------------------------------------------
 
-/// Window store: maps a window hash to the last seen occurrence.
+/// Window store: maps a window hash to an earlier occurrence, for the hashes
+/// that may come up again (see [`RepeatedHashes`]).
 /// Type alias — no trait indirection, no vtable, no dyn dispatch.
 type WindowStore = FxHashMap<u64, Occurrence>;
 
@@ -77,9 +78,8 @@ pub fn detect(files: &[SourceFile], min_tokens: usize) -> Vec<CpdClone> {
 
 /// Detect clones with extended options.
 ///
-/// - `min_lines`: reject clones whose fragment line span is shorter than this.
-///   The line span is `end.line - start.line`; a clone is kept only if this value
-///   is >= `min_lines`. This mirrors jscpd's `LinesLengthCloneValidator`.
+/// - `min_lines`: reject clones whose fragment spans fewer lines than this.
+///   The lines are counted as reported, `end.line - start.line + 1`.
 /// - `filters`: path-based clone pair filters ([`PathFilters`]).
 pub fn detect_with_options(
     files: &[SourceFile],
@@ -490,33 +490,145 @@ pub fn detect_prepared(
 // Core detection — per format group
 // ---------------------------------------------------------------------------
 
+/// The rolling hashes of the windows of one format group.
+struct WindowHashes {
+    min_tokens: usize,
+    /// `HASH_BASE^(min_tokens - 1)`, computed once for the group.
+    window_power: u64,
+    /// The weight of every position in a window, for the sources whose names
+    /// are matched consistently (see [`Renames`]); empty without any.
+    powers: Vec<u64>,
+}
+
+impl WindowHashes {
+    fn new(prepared: &[PreparedSource], min_tokens: usize) -> Self {
+        let powers = match prepared.iter().any(|p| !p.renames.is_empty()) {
+            true => std::iter::successors(Some(1u64), |p| Some(p.wrapping_mul(HASH_BASE)))
+                .take(min_tokens)
+                .collect(),
+            false => Vec::new(),
+        };
+        Self {
+            min_tokens,
+            window_power: base_pow(min_tokens.saturating_sub(1)),
+            powers,
+        }
+    }
+
+    /// The hash of every window of `source`, by its first token; none when
+    /// the source is shorter than a window.
+    fn of<'a>(&'a self, source: &'a PreparedSource) -> impl Iterator<Item = u64> + 'a {
+        let len = self.min_tokens;
+        let hashes = &source.hashes;
+        // Where each name occurs next.
+        let mut next: Vec<u32> = Vec::new();
+        if !source.renames.is_empty() {
+            source.renames.next_into(&mut next);
+        }
+        let mut hash = 0;
+        (0..(hashes.len() + 1).saturating_sub(len)).map(move |start| {
+            hash = match start {
+                0 => consistent_window_hash(source, 0, len),
+                _ if source.renames.is_empty() => roll(
+                    hash,
+                    hashes[start - 1],
+                    hashes[start + len - 1],
+                    self.window_power,
+                ),
+                _ => roll_consistent(
+                    source,
+                    hash,
+                    start,
+                    len,
+                    self.window_power,
+                    &next,
+                    &self.powers,
+                ),
+            };
+            hash
+        })
+    }
+}
+
+/// Which hashes were added more than once, in two bits per slot: a Bloom
+/// filter with one hash function. It never misses a repeated hash. About one
+/// in nine of the others shares a slot and is taken for repeated, which costs
+/// an entry in the window store and changes no result.
+struct RepeatedHashes {
+    slots: Vec<u64>,
+    /// Slots hit more than once. Each holds at least one hash taken for
+    /// repeated, so the window store gets at least this many entries.
+    count: usize,
+}
+
+impl RepeatedHashes {
+    const SLOTS_PER_HASH: usize = 8;
+    const SLOTS_PER_WORD: usize = 32;
+
+    fn new(hashes: usize) -> Self {
+        let words = (hashes * Self::SLOTS_PER_HASH).div_ceil(Self::SLOTS_PER_WORD);
+        Self {
+            slots: vec![0; words],
+            count: 0,
+        }
+    }
+
+    /// The word and the shift of the slot of `hash`, from its high bits.
+    #[inline]
+    fn slot(&self, hash: u64) -> (usize, u32) {
+        let slots = (self.slots.len() * Self::SLOTS_PER_WORD) as u128;
+        let slot = ((hash as u128 * slots) >> 64) as usize;
+        (
+            slot / Self::SLOTS_PER_WORD,
+            (slot % Self::SLOTS_PER_WORD) as u32 * 2,
+        )
+    }
+
+    #[inline]
+    fn add(&mut self, hash: u64) {
+        let (word, shift) = self.slot(hash);
+        let word = &mut self.slots[word];
+        // 0: not seen, 1: seen once, 3: seen again.
+        match (*word >> shift) & 3 {
+            0 => *word |= 1 << shift,
+            1 => {
+                *word |= 2 << shift;
+                self.count += 1;
+            }
+            _ => {}
+        }
+    }
+
+    #[inline]
+    fn contains(&self, hash: u64) -> bool {
+        let (word, shift) = self.slot(hash);
+        (self.slots[word] >> shift) & 2 != 0
+    }
+}
+
 fn detect_in_group(
     prepared: &[PreparedSource],
     min_tokens: usize,
     min_lines: usize,
     filters: &PathFilters,
 ) -> Vec<CpdClone> {
-    // Precompute window_power once for this format group.
-    // If per-language min_tokens is introduced, recompute per group (it is already scoped here).
-    let window_power = base_pow(min_tokens.saturating_sub(1));
-    // The weight of every position in a window, and where each name occurs
-    // next, for the sources whose names are matched consistently (see
-    // `Renames`).
-    let powers: Vec<u64> = match prepared.iter().any(|p| !p.renames.is_empty()) {
-        true => std::iter::successors(Some(1u64), |p| Some(p.wrapping_mul(HASH_BASE)))
-            .take(min_tokens)
-            .collect(),
-        false => Vec::new(),
-    };
-    let mut next: Vec<u32> = Vec::new();
+    let windows = WindowHashes::new(prepared, min_tokens);
 
-    // Pre-allocate store capacity to avoid FxHashMap rehashing.
+    // Most windows occur once in the whole group and can match nothing.
+    // Finding the others first keeps the store to those, instead of an entry
+    // for every token scanned.
     let total_windows: usize = prepared
         .iter()
-        .map(|p| p.hashes.len().saturating_sub(min_tokens))
+        .map(|p| (p.hashes.len() + 1).saturating_sub(min_tokens))
         .sum();
+    let mut repeated = RepeatedHashes::new(total_windows);
+    for source in prepared {
+        for hash in windows.of(source) {
+            repeated.add(hash);
+        }
+    }
     let mut store: WindowStore =
-        FxHashMap::with_capacity_and_hasher(total_windows, Default::default());
+        FxHashMap::with_capacity_and_hasher(repeated.count, Default::default());
 
     let mut clones: Vec<CpdClone> = Vec::new();
     // Cap repeated-window occurrences per hash. Higher values find more clone pairs
@@ -526,12 +638,6 @@ fn detect_in_group(
     let mut repeated_windows: FxHashMap<u64, Vec<Occurrence>> = FxHashMap::default();
 
     for (file_idx, source) in prepared.iter().enumerate() {
-        let hashes = &source.hashes;
-        if hashes.len() < min_tokens {
-            continue;
-        }
-        let windows_len = hashes.len() - min_tokens + 1;
-
         // open_clone state machine: replaces emit-every-window + suppress_subclones.
         // A clone is opened when a matching window is found and enlarged as long as
         // subsequent windows also match. flush_clone is called when the match breaks
@@ -543,32 +649,7 @@ fn detect_in_group(
         let mut floors: FxHashMap<usize, usize> = FxHashMap::default();
 
         let consistent = !source.renames.is_empty();
-        if consistent {
-            source.renames.next_into(&mut next);
-        }
-        let mut window_hash = consistent_window_hash(source, 0, min_tokens);
-
-        for token_start in 0..windows_len {
-            if token_start > 0 {
-                window_hash = match consistent {
-                    true => roll_consistent(
-                        source,
-                        window_hash,
-                        token_start,
-                        min_tokens,
-                        window_power,
-                        &next,
-                        &powers,
-                    ),
-                    false => roll(
-                        window_hash,
-                        hashes[token_start - 1],
-                        hashes[token_start + min_tokens - 1],
-                        window_power,
-                    ),
-                };
-            }
-
+        for (token_start, window_hash) in windows.of(source).enumerate() {
             let current = Occurrence {
                 source_id: file_idx,
                 token_start,
@@ -591,7 +672,12 @@ fn detect_in_group(
             // While the clone grows, the stored window only goes to the
             // secondary pass: a full bucket needs no check, and the anchor
             // itself matches, exactly so where names are not tracked.
-            let stored = match store.get(&window_hash).copied() {
+            let may_repeat = repeated.contains(window_hash);
+            let first = match may_repeat {
+                true => store.get(&window_hash).copied(),
+                false => None,
+            };
+            let stored = match first {
                 Some(_)
                     if anchor_continues
                         && repeated_windows
@@ -648,9 +734,10 @@ fn detect_in_group(
                             match_len: min_tokens + back,
                         });
                     }
-                    None => {
+                    None if may_repeat => {
                         store.insert(window_hash, current);
                     }
+                    None => {}
                 }
             }
             if let Some(stored) = stored {
@@ -961,9 +1048,7 @@ fn reach_back(
 
 /// Flush an open clone to the clones list.
 ///
-/// A clone is rejected if its line span is shorter than `min_lines`.
-/// The line span is measured as `end.line - start.line` (which equals
-/// `number_of_lines - 1`). Mirrors jscpd's `LinesLengthCloneValidator`.
+/// A clone is rejected if it spans fewer than `min_lines` lines.
 /// A clone whose names match consistently only in parts is reported as
 /// those parts, each of `min_tokens` tokens at least (see
 /// [`consistent_runs`]).
@@ -1054,11 +1139,9 @@ fn push_clone(
         fragment_b.range,
     );
 
-    // min_lines filter: reject clones whose fragment A line span is shorter than min_lines.
-    // Mirrors jscpd's LinesLengthCloneValidator which checks only duplicationA:
-    //   duplicationA.end.line - duplicationA.start.line >= minLines
+    // min_lines filter: reject clones whose fragment A spans fewer than min_lines lines.
     if min_lines > 0 {
-        let lines = fragment_a.end.line as usize - fragment_a.start.line as usize;
+        let lines = fragment_a.end.line as usize - fragment_a.start.line as usize + 1;
         if lines < min_lines {
             return;
         }
@@ -1111,7 +1194,7 @@ fn consistent_runs(
     // Whether tokens `from..to` would make a clone big enough to report.
     let reported = |from: usize, to: usize| {
         let (first, last) = (&a.spans[a_start + from].0, &a.spans[a_start + to - 1].1);
-        to - from >= min_tokens && last.line.saturating_sub(first.line) as usize >= min_lines
+        to - from >= min_tokens && last.line.saturating_sub(first.line) as usize + 1 >= min_lines
     };
     let mut runs = Vec::new();
     let mut from = 0;
@@ -1717,7 +1800,7 @@ fn fits_secondary(
     }
     // min_lines filter: only check fragment A, mirroring jscpd's LinesLengthCloneValidator.
     if min_lines > 0 {
-        let lines = clone.fragment_a.end.line as usize - clone.fragment_a.start.line as usize;
+        let lines = clone.fragment_a.end.line as usize - clone.fragment_a.start.line as usize + 1;
         if lines < min_lines {
             return false;
         }
@@ -2269,8 +2352,17 @@ mod tests {
         let a = [t[5..].to_vec(), t.clone()].concat();
         let c = [t.clone(), t].concat();
         let group = vec![token_per_line("a", a), token_per_line("c", c)];
-        let clones = detect_prepared(vec![group], 5, 10, &PathFilters::default());
+        let clones = detect_prepared(vec![group], 5, 11, &PathFilters::default());
         assert_eq!(ranges_between(&clones, "a", "c"), [([0, 14], [5, 19])]);
+    }
+
+    /// A clone of exactly `--min-lines` lines is reported (issue #1356).
+    #[test]
+    fn a_clone_of_min_lines_lines_is_reported() {
+        let t: Vec<u64> = (100..105).collect();
+        let group = vec![token_per_line("a", t.clone()), token_per_line("b", t)];
+        let clones = detect_prepared(vec![group], 5, 5, &PathFilters::default());
+        assert_eq!(ranges_between(&clones, "a", "b"), [([0, 4], [0, 4])]);
     }
 
     /// Two copies in one file give the clone the file gives scanned alone,
@@ -2916,31 +3008,47 @@ mod tests {
                 let mut source =
                     PreparedSource::from_detection_tokens("one".into(), "toy".into(), &tokens);
                 source.track_renames(&tokens);
-                let mut next = Vec::new();
-                source.renames.next_into(&mut next);
+                let group = [source];
                 for len in [1, 2, 3, 5, 8] {
-                    let powers: Vec<u64> = (0..len).map(base_pow).collect();
-                    let window_power = base_pow(len - 1);
-                    let mut hash = consistent_window_hash(&source, 0, len);
-                    for start in 1..=tokens.len() - len {
-                        hash = roll_consistent(
-                            &source,
-                            hash,
-                            start,
-                            len,
-                            window_power,
-                            &next,
-                            &powers,
-                        );
-                        assert_eq!(
-                            hash,
-                            consistent_window_hash(&source, start, len),
-                            "window of {len} from {start} of {code}"
-                        );
-                    }
+                    let rolled: Vec<u64> = WindowHashes::new(&group, len).of(&group[0]).collect();
+                    let fresh: Vec<u64> = (0..=tokens.len() - len)
+                        .map(|start| consistent_window_hash(&group[0], start, len))
+                        .collect();
+                    assert_eq!(rolled, fresh, "windows of {len} of {code}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_source_has_a_window_from_every_token_that_leaves_room_for_one() {
+        use crate::hash::hash_window;
+        let group = [token_per_line("one", vec![7, 8, 9, 7, 8])];
+        let windows = |len| -> Vec<u64> { WindowHashes::new(&group, len).of(&group[0]).collect() };
+        let fresh: Vec<u64> = group[0].hashes.windows(2).map(hash_window).collect();
+        assert_eq!(windows(2), fresh);
+        assert_eq!(windows(5).len(), 1);
+        assert!(windows(6).is_empty());
+    }
+
+    #[test]
+    fn repeated_hashes_are_all_found_and_few_others() {
+        let hash = |i: u64| token_hash(0, &i.to_string());
+        let (total, repeats) = (50_000, 5_000);
+        let mut repeated = RepeatedHashes::new(total as usize);
+        (0..total - repeats).for_each(|i| repeated.add(hash(i)));
+        (0..repeats).for_each(|i| repeated.add(hash(i)));
+        assert!((0..repeats).all(|i| repeated.contains(hash(i))));
+        assert!(
+            (4_000..10_000).contains(&repeated.count),
+            "{}",
+            repeated.count
+        );
+        // Those that share a slot are taken for repeated too.
+        let others = (repeats..total - repeats)
+            .filter(|&i| repeated.contains(hash(i)))
+            .count();
+        assert!(others < 40_000 / 7, "{others} of 40000 taken for repeated");
     }
 
     #[test]

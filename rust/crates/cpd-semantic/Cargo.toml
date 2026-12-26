@@ -1,6 +1,6 @@
 [package]
 name = "cpd-semantic"
-version = "0.1.4"
+version = "0.1.5"
 edition.workspace = true
 publish = false
 rust-version.workspace = true
@@ -13,30 +13,30 @@ keywords = ["duplicate-code", "clone-detection", "embeddings", "cpd", "static-an
 categories = ["development-tools"]
 
 [dependencies]
-cpd-core = { version = "0.1.23", path = "../cpd-core" }
-cpd-tokenizer = { version = "0.1.22", path = "../cpd-tokenizer" }
-cpd-similarity = { version = "0.1.1", path = "../cpd-similarity" }
-cpd-finder = { version = "0.1.22", path = "../cpd-finder" }
+cpd-core = { version = "0.1.24", path = "../cpd-core" }
+cpd-tokenizer = { version = "0.1.23", path = "../cpd-tokenizer" }
+cpd-similarity = { version = "0.1.2", path = "../cpd-similarity" }
+cpd-finder = { version = "0.1.23", path = "../cpd-finder" }
 rayon = "1"
 rustc-hash = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 # JavaScript and TypeScript functions
-oxc_parser = "0.162"
-oxc_allocator = "0.162"
-oxc_span = "0.162"
-oxc_ast = "0.162"
-oxc_ast_visit = "0.162"
+oxc_parser = "0.163"
+oxc_allocator = "0.163"
+oxc_span = "0.163"
+oxc_ast = "0.163"
+oxc_ast_visit = "0.163"
 # Python functions
-ruff_python_ast = "0.0.23"
-ruff_python_parser = "0.0.23"
+ruff_python_ast = "0.0.25"
+ruff_python_parser = "0.0.25"
 # A stack for dropping a Python syntax tree nested deeper than the walk goes
 stacker = "0.1"
 # Functions of the languages below (one tree-sitter grammar each)
 tree-sitter = "0.27"
 tree-sitter-c = "0.24"
-tree-sitter-c-sharp = "0.24"
+tree-sitter-c-sharp = "0.25"
 tree-sitter-cpp = "0.23"
 tree-sitter-go = "0.25"
 tree-sitter-java = "0.23"

@@ -7,7 +7,9 @@
 // `--blame` columns, summaries.
 
 use cpd_core::deadcode::{Category, Finding, Reason, Stats, SymbolKind};
-use cpd_core::models::{BlameEntry, CpdClone, Fragment, Location, StatRow, Statistics};
+use cpd_core::models::{
+    BlameEntry, CpdClone, Fragment, Location, SimilarityMethod, StatRow, Statistics,
+};
 use cpd_finder::blame::BlameMap;
 use cpd_reporter::context::ReportContext;
 use cpd_reporter::deadcode::{DeadCodeContext, create_dead_code_reporter};
@@ -212,6 +214,14 @@ fn run_scenario(name: &str, dir: &Path) {
             run_clone_reporter("console", &options(false), &[clone], &stats(1, 0));
         }
         "console-empty" => run_clone_reporter("console", &options(true), &[], &stats(0, 0)),
+        "console-similar" => {
+            // A `--similarity` pair whose lines 2-5 hold 3 lines of token
+            // clones: the statistics count 1 line, the header the pair.
+            let mut clone = clone_of(dir, (2, 5), (7, 10), 12);
+            clone.similarity_method = Some(SimilarityMethod::Ast);
+            clone.unmatched_lines = [3, 3];
+            run_clone_reporter("console", &options(true), &[clone], &stats(1, 0));
+        }
         "console-new" => {
             let mut clone = clone_of(dir, (2, 5), (7, 10), 12);
             clone.is_new = true;
@@ -288,7 +298,14 @@ fn run_scenario(name: &str, dir: &Path) {
         }
         "xcode" => {
             let clone = clone_of(dir, (2, 5), (7, 10), 12);
-            run_clone_reporter("xcode", &options(true), &[clone], &stats(1, 0));
+            let mut gapped = clone.clone();
+            gapped.unmatched_lines = [1, 1];
+            // Other clones hold every line of this pair.
+            let mut similar = clone.clone();
+            similar.similarity_method = Some(cpd_core::models::SimilarityMethod::Ast);
+            similar.unmatched_lines = [4, 4];
+            let clones = [clone, gapped, similar];
+            run_clone_reporter("xcode", &options(true), &clones, &stats(3, 0));
         }
         "xcode-block" => {
             // A Markdown fence is a source of its own, `guide.md:markup`.
@@ -456,6 +473,16 @@ fn console_names_each_clone_with_its_two_locations_and_size() {
     );
     assert!(!out.contains('\x1b'), "--no-colors: {out:?}");
     assert!(has_line(&out, "Found 1 clones."), "{out}");
+}
+
+#[test]
+fn console_gives_a_similarity_clone_all_of_its_lines() {
+    let out = capture("console-similar");
+    assert!(
+        out.lines()
+            .any(|l| l.ends_with("a.js [2:1 - 5:14] (4 lines, 50 tokens)")),
+        "{out}"
+    );
 }
 
 #[test]
@@ -630,15 +657,23 @@ fn console_full_blame_without_a_blame_map_leaves_authors_empty() {
 fn xcode_prints_one_warning_per_clone_in_xcode_syntax() {
     let out = capture("xcode");
     let lines = lines(&out);
-    assert_eq!(lines.len(), 2, "{out}");
+    assert_eq!(lines.len(), 4, "{out}");
     let (location, message) = lines[0].split_once(": warning: ").expect(lines[0]);
     assert!(location.ends_with("a.js:2:0"), "{location}");
     assert!(
-        message.starts_with("Found 3 lines (2-5) duplicated on file ")
+        message.starts_with("Found 4 lines (2-5) duplicated on file ")
             && message.ends_with("b.js (7-10)"),
         "{message}"
     );
-    assert_eq!(lines[1], "Found 1 clones.");
+    assert!(
+        lines[1].contains("Found 3 lines (2-5)"),
+        "a line that does not match is not counted: {out}"
+    );
+    assert!(
+        lines[2].contains("Found 4 lines (2-5)"),
+        "a --similarity pair shows all its lines: {out}"
+    );
+    assert_eq!(lines[3], "Found 3 clones.");
 }
 
 #[test]

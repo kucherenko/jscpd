@@ -312,6 +312,16 @@ impl Registry {
         self.frameworks.iter().map(|known| &known.definition)
     }
 
+    /// Config files kept in a folder of their own, `.storybook/main.ts`,
+    /// whether detection is on or not.
+    pub(crate) fn nested_configs(&self) -> impl Iterator<Item = &str> {
+        self.frameworks
+            .iter()
+            .flat_map(|known| &known.config_names)
+            .map(String::as_str)
+            .filter(|name| name.contains('/'))
+    }
+
     /// The frameworks at work in `directory`.
     ///
     /// `signals` is what the manifests in that directory said; `is_root`
@@ -364,7 +374,10 @@ impl Registry {
                     let text = std::fs::read_to_string(directory.join(name)).ok()?;
                     Some((name.as_str(), text))
                 });
-                Some(definition.root(directory, text.as_ref().map(|(n, t)| (*n, t.as_str()))))
+                let mut rooted =
+                    definition.root(directory, text.as_ref().map(|(n, t)| (*n, t.as_str())));
+                rooted.config = config.map(|name| directory.join(name));
+                Some(rooted)
             })
             .collect()
     }
@@ -474,6 +487,7 @@ impl Framework {
         Rooted {
             name: self.name.clone(),
             directory: directory.to_path_buf(),
+            config: None,
             bases,
             entry: entry.build().unwrap_or_else(|_| GlobSet::empty()),
             directories,
@@ -551,6 +565,8 @@ pub(crate) struct Rooted {
     pub name: String,
     /// Where the framework was detected.
     pub directory: PathBuf,
+    /// The config file that gave it away.
+    pub config: Option<PathBuf>,
     bases: Vec<PathBuf>,
     entry: GlobSet,
     directories: Vec<PathBuf>,

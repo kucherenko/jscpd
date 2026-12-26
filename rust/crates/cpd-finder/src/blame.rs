@@ -9,8 +9,15 @@ fn blame_file(file_path: &str, repo_root: &Path) -> Option<HashMap<u32, (String,
     let absolute = std::path::Path::new(file_path).canonicalize().ok()?;
     let relative = absolute.strip_prefix(repo_root.canonicalize().ok()?).ok()?;
 
+    // `--porcelain` names the author only on the first line of each commit;
+    // `--line-porcelain` does so on every line.
     let output = crate::git::command(repo_root)
-        .args(["blame", "--porcelain", "--", &relative.to_string_lossy()])
+        .args([
+            "blame",
+            "--line-porcelain",
+            "--",
+            &relative.to_string_lossy(),
+        ])
         .output()
         .ok()?;
 
@@ -59,7 +66,7 @@ fn blame_file(file_path: &str, repo_root: &Path) -> Option<HashMap<u32, (String,
 }
 
 /// Enrich clone fragments with git blame data.
-/// Uses `git blame --porcelain` to get per-line author info.
+/// Uses `git blame --line-porcelain` to get per-line author info.
 /// Safe to call on non-git directories (returns empty BlameMap).
 /// Returns a BlameMap with per-file per-line blame data for use by reporters.
 pub fn enrich(clones: &mut [CpdClone], repo_root: &Path) -> BlameMap {

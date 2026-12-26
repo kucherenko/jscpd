@@ -4,9 +4,7 @@
 use crate::context::ReportContext;
 use crate::prism;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
-use crate::shared::{
-    Style, clean_source_id, extract_lines, resolve_fragment_path, write_report_file,
-};
+use crate::shared::{SourceText, Style, clean_source_id, resolve_fragment_path, write_report_file};
 use askama::Template;
 use cpd_core::models::{CloneKind, CpdClone, Fragment};
 use cpd_tokenizer::{formats, markdown, sfc};
@@ -54,6 +52,7 @@ impl SideView {
         // A lone carriage return ends no line for jscpd, but the browser
         // breaks the line there, and the numbers below it would be off.
         let code = file
+            .source
             .lines(fragment.start.line, fragment.end.line)
             .replace('\r', "\u{240d}");
         let rows = if code.is_empty() {
@@ -81,14 +80,11 @@ impl SideView {
 /// The files the page shows code from, each read, indexed and split once,
 /// however many clones it holds.
 #[derive(Default)]
-struct Files(HashMap<String, SourceText>);
+struct Files(HashMap<String, SourceFile>);
 
-/// A file's text, where its lines start and, once a fragment of a block in
-/// it asks, its blocks.
-struct SourceText {
-    text: String,
-    /// Line `n` starts at `line_starts[n - 1]`.
-    line_starts: Vec<usize>,
+/// A file's text and, once a fragment of a block in it asks, its blocks.
+struct SourceFile {
+    source: SourceText,
     /// The blocks in the order of the file.
     blocks: Option<Vec<Block>>,
 }
@@ -102,38 +98,17 @@ struct Block {
 }
 
 impl Files {
-    fn get(&mut self, fragment: &Fragment) -> &mut SourceText {
+    fn get(&mut self, fragment: &Fragment) -> &mut SourceFile {
         self.0
             .entry(resolve_fragment_path(fragment))
-            .or_insert_with_key(|path| {
-                SourceText::new(std::fs::read_to_string(path).unwrap_or_default())
+            .or_insert_with_key(|path| SourceFile {
+                source: SourceText::new(std::fs::read_to_string(path).unwrap_or_default()),
+                blocks: None,
             })
     }
 }
 
-impl SourceText {
-    fn new(text: String) -> Self {
-        let line_starts = std::iter::once(0)
-            .chain(text.match_indices('\n').map(|(at, _)| at + 1))
-            .collect();
-        Self {
-            text,
-            line_starts,
-            blocks: None,
-        }
-    }
-
-    /// Lines `start..=end`, as [`extract_lines`] reads them from the whole
-    /// text, without walking the lines before them.
-    fn lines(&self, start: u32, end: u32) -> String {
-        let from = self
-            .line_starts
-            .get(start.saturating_sub(1) as usize)
-            .map_or(self.text.len(), |&at| at);
-        let count = end.saturating_sub(start.saturating_sub(1));
-        extract_lines(&self.text[from..], 1, count)
-    }
-
+impl SourceFile {
     /// The blocks of the file `source_id` names a block of, with the lines
     /// each covers: a line is a block's when it starts inside it. Markdown,
     /// Vue, Svelte and Astro files are split as the tokenizer splits them,
@@ -142,14 +117,15 @@ impl SourceText {
     fn blocks(&mut self, source_id: &str) -> &[Block] {
         self.blocks.get_or_insert_with(|| {
             let blocks = match extension_format(source_id) {
-                Some("markdown") => markdown::embedded_blocks(&self.text),
+                Some("markdown") => markdown::embedded_blocks(&self.source.text),
                 Some(component @ ("vue" | "svelte" | "astro")) => {
-                    sfc::embedded_blocks(&self.text, component)
+                    sfc::embedded_blocks(&self.source.text, component)
                 }
                 _ => Vec::new(),
             };
             let line = |offset: usize| {
-                self.line_starts.partition_point(|&start| start < offset) as u32 + 1
+                let starts = &self.source.line_starts;
+                starts.partition_point(|&start| start < offset) as u32 + 1
             };
             blocks
                 .into_iter()
@@ -189,7 +165,7 @@ fn extension_format(source_id: &str) -> Option<&'static str> {
 /// sit in: a fragment of them shows each block it takes in in the block's
 /// language.
 fn segments(
-    file: &mut SourceText,
+    file: &mut SourceFile,
     fragment: &Fragment,
     format: &str,
     code: String,

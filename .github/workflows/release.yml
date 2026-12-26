@@ -693,8 +693,10 @@ jobs:
     name: publish docker image
     needs: [rust-version, rust-release]
     # Releases created with GITHUB_TOKEN never fire `release` events, so the
-    # image workflow is invoked directly.
-    if: needs.rust-release.result == 'success' && needs.rust-version.outputs.npm_bumped == 'true'
+    # image workflow is invoked directly. `always()`: a resumed release skips
+    # the crates.io job, and a skipped job up the chain skips this one too
+    # unless the condition checks the status itself (5.4.4 had no image).
+    if: always() && !cancelled() && needs.rust-release.result == 'success' && needs.rust-version.outputs.npm_bumped == 'true'
     permissions:
       contents: read
       packages: write

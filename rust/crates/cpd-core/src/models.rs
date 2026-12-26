@@ -323,6 +323,25 @@ impl CpdClone {
         span.saturating_sub(self.unmatched_lines[index]) as u64
     }
 
+    /// Lines a report shows for this clone on its own: [`matched_lines`],
+    /// but the whole span for a `--similarity` pair. There
+    /// `unmatched_lines` holds the lines other clones already count in the
+    /// statistics, and the pair itself would show too few, or none.
+    ///
+    /// [`matched_lines`]: Self::matched_lines
+    pub fn reported_lines(&self) -> u64 {
+        if self.similarity_method == Some(SimilarityMethod::Ast) {
+            let span = self
+                .fragment_a
+                .end
+                .line
+                .saturating_sub(self.fragment_a.start.line)
+                + 1;
+            return u64::from(span);
+        }
+        self.matched_lines()
+    }
+
     /// An exact clone with no baseline, similarity or gap metadata.
     pub fn exact(
         format: impl Into<String>,
@@ -407,6 +426,34 @@ pub struct SourceFile {
     /// (embedded code blocks) whose bytes are counted by the parent file.
     #[serde(default)]
     pub bytes: u64,
+}
+
+/// What statistics and the summary read of a source. A scan keeps this
+/// rather than the [`SourceFile`]: it holds every source at once, and the
+/// display tokens would be most of its memory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceStats {
+    pub id: String,
+    pub format: String,
+    pub bytes: u64,
+    pub tokens: u64,
+    /// See [`SourceFile::line_count`].
+    pub lines: u64,
+    /// See [`crate::summary::file_complexity`].
+    pub complexity: u64,
+}
+
+impl SourceStats {
+    pub fn of(source: &SourceFile) -> Self {
+        SourceStats {
+            id: source.id.clone(),
+            format: source.format.clone(),
+            bytes: source.bytes,
+            tokens: source.tokens.len() as u64,
+            lines: source.line_count(),
+            complexity: crate::summary::file_complexity(&source.tokens, &source.format),
+        }
+    }
 }
 
 impl SourceFile {
