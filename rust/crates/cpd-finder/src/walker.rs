@@ -148,14 +148,24 @@ fn build_absolute_glob_set(patterns: &[String]) -> GlobSet {
         // A canonical Windows path has `\\?\` before the drive.
         #[cfg(windows)]
         globs.push(format!("**/{glob}"));
-        // The canonical path of a folder named through a link above it. A glob
-        // that names a link is about the link, not about what it points to.
-        if globset::escape(glob) == glob
-            && let (Some(parent), Some(name)) =
-                (Path::new(glob).parent(), Path::new(glob).file_name())
+        // The canonical path of a folder named through a link above it, for
+        // the part of the glob before any wildcard. A glob that names a link
+        // is about the link, not about what it points to.
+        let plain = Path::new(glob).ancestors().find(|part| {
+            part.to_str()
+                .is_some_and(|part| globset::escape(part) == part)
+        });
+        if let Some(plain) = plain
+            && let (Some(parent), Some(name)) = (plain.parent(), plain.file_name())
             && let Ok(real) = std::fs::canonicalize(parent)
         {
-            globs.push(globset::escape(&real.join(name).to_string_lossy()));
+            let real = globset::escape(&real.join(name).to_string_lossy());
+            globs.push(match Path::new(glob).strip_prefix(plain) {
+                Ok(rest) if !rest.as_os_str().is_empty() => {
+                    format!("{real}/{}", rest.to_string_lossy())
+                }
+                _ => real,
+            });
         }
         for glob in globs.iter().filter_map(|glob| Glob::new(glob).ok()) {
             builder.add(glob);
@@ -313,11 +323,11 @@ impl<'a> Rules<'a> {
     /// folder it is in, so `node_modules` and `src/gen` leave out what the
     /// folder holds, as in v4. `anchored` is the path below the canonical
     /// scan root `root`, so the folders are the same however the path was
-    /// written. Only the folders below the scan root count: one that is
+    /// written; `given` is that root as it was written. Only the folders below the scan root count: one that is
     /// scanned by name, or lies further up, must not empty the scan. A file
     /// given by name, as a pre-commit hook does, has its folders below the
     /// working directory checked.
-    fn ignored(&self, path: &Path, anchored: &Path, root: &Path) -> bool {
+    fn ignored(&self, path: &Path, given: &Path, anchored: &Path, root: &Path) -> bool {
         if self.ignore_set.is_empty() {
             return false;
         }
@@ -366,8 +376,20 @@ impl<'a> Rules<'a> {
             Some(cwd) if anchored == root => Some(cwd),
             _ => (anchored != root).then_some(root),
         };
-        // The same folder in the path as it was written.
-        let written_base = base.and_then(|_| path.ancestors().nth(folders + 1));
+        // The same folder in the path as it was written. A file named through
+        // a link from elsewhere has none, and all its folders count.
+        let written_base = base.and_then(|base| {
+            if anchored != root {
+                return Some(given);
+            }
+            if self.absolute_ignore_set.is_empty() {
+                return None;
+            }
+            path.ancestors()
+                .skip(1)
+                .find(|dir| std::fs::canonicalize(dir).is_ok_and(|dir| dir == base))
+                .or(path.ancestors().last())
+        });
         self.ignored_below(path, written_base) || self.ignored_below(anchored, base)
     }
 
@@ -448,7 +470,7 @@ impl<'a> Rules<'a> {
             return Verdict::Skip;
         };
         let anchored = anchor_at_root(&matched, matched_given, matched_root);
-        if self.ignored(&matched, &anchored, matched_root) {
+        if self.ignored(&matched, matched_given, &anchored, matched_root) {
             return Verdict::Skip;
         }
         if too_big {
@@ -479,7 +501,7 @@ impl<'a> Rules<'a> {
         let Some(format) = self.format(path, !too_big) else {
             return Verdict::Skip;
         };
-        if self.ignored(path, path, root)
+        if self.ignored(path, root, path, root)
             || ignored_by_files(path, root, false, self.config.no_gitignore)
         {
             return Verdict::Skip;
@@ -1571,6 +1593,53 @@ mod tests {
             let mut found = names(&config);
             found.sort();
             assert_eq!(found, ["a.js", "b.js"], "{link}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_wildcard_glob_can_start_with_a_link() {
+        // `--absolute` scans `/private/tmp/...` while the glob says `/tmp/...`.
+        let dir = temp_dir("ignored-wildcard-link");
+        write(&dir, "real/src/a.js", "let a = 1;\n");
+        write(&dir, "real/src/gen/b.js", "let b = 1;\n");
+        std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+        let root = std::fs::canonicalize(dir.join("real/src")).unwrap();
+        for glob in ["link/src/gen/**", "link/src/g*/**", "link/src/gen/*.js"] {
+            let config = WalkConfig {
+                paths: vec![root.clone()],
+                ignore_patterns: vec![dir.join(glob).to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert_eq!(names(&config), ["a.js"], "{glob}");
+        }
+        // The link itself is not the folder it points to.
+        let config = WalkConfig {
+            paths: vec![dir.clone()],
+            ignore_patterns: vec![dir.join("link/**").to_str().unwrap().to_string()],
+            ..Default::default()
+        };
+        assert_eq!(names(&config), ["a.js", "b.js"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_absolute_glob_sees_the_link_a_file_was_named_through() {
+        // Its folders are not as many as those of the file it leads to.
+        let dir = temp_dir("ignored-named-through-link");
+        let link = dir.join("x/link");
+        std::fs::create_dir_all(dir.join("x")).unwrap();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        std::os::unix::fs::symlink(src, &link).unwrap();
+        for glob in [dir.join("x"), link.clone(), link.join("**")] {
+            let config = WalkConfig {
+                paths: vec![link.join("walker.rs")],
+                ignore_patterns: vec![glob.to_str().unwrap().to_string()],
+                ..Default::default()
+            };
+            assert!(names(&config).is_empty(), "{glob:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
