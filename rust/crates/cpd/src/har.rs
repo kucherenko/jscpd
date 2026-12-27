@@ -205,7 +205,7 @@ fn read(bytes: &[u8], file: &Path, config: &WalkConfig) -> Result<Responses, Str
         // came; another path makes another file, and a clone.
         let taken = *taken.entry((name, body)).or_insert_with_key(|(name, _)| {
             let unique = names.take(name, |other| format(other, &text) == known);
-            let taken = rules.selects_text(&file.join(&unique), &root, &text);
+            let taken = rules.selects_text(Path::new(&unique), file, &root, &text);
             if taken {
                 response.files.push(unique.clone());
                 if known.is_some() {

@@ -444,13 +444,15 @@ impl<'a> Rules<'a> {
         self.detect_in_text(path, &[], text)
     }
 
-    /// Whether `--pattern`, `--ignore` and `--format` let through a file at
-    /// `path`, below `root`, that holds `text` and may not be on disk.
-    pub fn selects_text(&self, path: &Path, root: &Path, text: &str) -> bool {
+    /// Whether `--pattern`, `--ignore` and `--format` let through a file
+    /// called `name` in `tree`, whose canonical path is `root`. It holds
+    /// `text` and may not be on disk.
+    pub fn selects_text(&self, name: &Path, tree: &Path, root: &Path, text: &str) -> bool {
         let formats = &self.config.extensions;
-        self.pattern_allows(path, root)
-            && !self.ignored(path)
-            && (formats.is_empty() || self.detect_in_text(path, formats, text).is_some())
+        let path = tree.join(name);
+        self.pattern_allows(&path, root)
+            && !self.ignored(&path, tree, &root.join(name), root)
+            && (formats.is_empty() || self.detect_in_text(&path, formats, text).is_some())
     }
 
     fn detect_in_text(&self, path: &Path, filter: &[String], text: &str) -> Option<String> {

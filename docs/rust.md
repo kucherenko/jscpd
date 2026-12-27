@@ -434,7 +434,7 @@ Repeated responses:
 
 The JSON report has all of them under `repeatedResponses`, each with `count`, `files`, `size` and `transferred` (`null` when unknown).
 
-The recording needs its response bodies: jscpd exits 1 when it has none. Playwright embeds them with `content: 'embed'`; bodies it stores beside the HAR file (`content: 'attach'`) or in a `.zip` are not read.
+The recording needs its response bodies: jscpd exits 1 when it has none. Playwright embeds them with `content: 'embed'`; bodies it stores beside the HAR file (`content: 'attach'`) or in a `.zip` are not read. See [`fixtures/har-demo`](../fixtures/har-demo/README.md) for a runnable example.
 
 ### Blame Output
 
