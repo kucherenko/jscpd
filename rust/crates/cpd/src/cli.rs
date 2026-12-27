@@ -275,7 +275,8 @@ pub struct Cli {
     /// of files on disk: every text response is a file named by its URL.
     /// Responses received more than once are listed after the clones.
     /// --min-lines is 0 and --max-size has no limit unless they are set,
-    /// since a minified bundle is one long line
+    /// and --threshold is a percentage of tokens, not lines, since a
+    /// minified bundle is one long line
     #[arg(long, value_name = "FILE", conflicts_with_all = ["paths", "absolute", "baseline_from_ref", "changed", "changed_only", "blame", "history", "history_since", "dead_code", "compare", "complexity", "dashboard", "health", "mcp", "lsp"])]
     pub har: Option<PathBuf>,
 

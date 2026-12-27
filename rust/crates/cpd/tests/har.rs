@@ -147,6 +147,45 @@ fn threshold_ignore_and_baseline_work_as_on_files() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `SHARED` is a small part of two bundles of one line each, so all lines
+/// count as duplicated and few tokens do.
+#[test]
+fn threshold_is_a_share_of_tokens() {
+    let bundle = |url: &str, name: &str| {
+        let own: String = (0..400)
+            .map(|i| format!("var {name}{i}=\"{name}-{i}\";"))
+            .collect();
+        entry(url, "text/javascript", &format!("{SHARED}{own}"), 300)
+    };
+    let har = json!({"log": {"version": "1.2", "entries": [
+        bundle("https://cdn.example/a.js", "a"),
+        bundle("https://cdn.example/b.js", "b"),
+    ]}});
+    let dir = folder("tokens", &har);
+    let run = |limit: &str| {
+        let args = ["--threshold", limit, "--reporters", "json,sarif"];
+        cpd(&dir, &[&args[..], &["--output", "out"]].concat())
+    };
+    let level = || {
+        let file = std::fs::read(dir.join("out/jscpd-report.sarif")).unwrap();
+        let sarif: Value = serde_json::from_slice(&file).unwrap();
+        sarif["runs"][0]["results"][0]["level"].clone()
+    };
+
+    let passed = run("20");
+    assert!(passed.status.success(), "{}", text(&passed.stderr));
+    assert_eq!(level(), "warning");
+    let total = &report(&dir)["statistics"]["total"];
+    assert!(total["percentage"].as_f64().unwrap() > 20.0, "{total}");
+
+    let failed = run("0.5");
+    assert_eq!(failed.status.code(), Some(1));
+    let stderr = text(&failed.stderr);
+    assert!(stderr.contains("% of tokens) over threshold"), "{stderr}");
+    assert_eq!(level(), "error");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn filters_apply_to_the_repeated_responses_too() {
     let mut page = page();

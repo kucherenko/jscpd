@@ -1,18 +1,18 @@
 // threshold.rs — Threshold reporter for cpd-reporter
 
 use crate::context::ReportContext;
-use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::reporter::{Reporter, ReporterError, ReporterOptions, ThresholdCheck};
 use cpd_core::models::CpdClone;
 use std::path::Path;
 
 pub struct ThresholdReporter {
-    threshold: Option<f64>,
+    threshold: ThresholdCheck,
 }
 
 impl ThresholdReporter {
     pub fn new(opts: &ReporterOptions) -> Self {
         Self {
-            threshold: opts.threshold,
+            threshold: ThresholdCheck::new(opts),
         }
     }
 }
@@ -28,13 +28,13 @@ impl Reporter for ThresholdReporter {
         ctx: &ReportContext,
         _output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        if let Some(threshold) = self.threshold {
-            let actual = ctx.stats.total.percentage;
-            if actual > threshold {
-                return Err(ReporterError::ThresholdExceeded { actual, threshold });
+        match self.threshold.limit {
+            Some(threshold) if self.threshold.exceeded(&ctx.stats.total) => {
+                let actual = self.threshold.actual(&ctx.stats.total);
+                Err(ReporterError::ThresholdExceeded { actual, threshold })
             }
+            _ => Ok(()),
         }
-        Ok(())
     }
 }
 
@@ -91,6 +91,31 @@ mod tests {
     fn threshold_ok_with_no_threshold_set() {
         let result = report_result(&stats_with_pct(99.9, 99), |_| {}, ThresholdReporter::new);
         assert!(result.is_ok(), "no threshold must always return Ok");
+    }
+
+    #[test]
+    fn threshold_by_tokens_reads_the_share_of_tokens() {
+        // One-line bundles: 90% of the lines, 2% of the tokens.
+        let mut stats = stats_with_pct(90.0, 90);
+        stats.total.percentage_tokens = 2.0;
+        let run = |by_tokens, limit| {
+            report_result(
+                &stats,
+                |opts| {
+                    opts.threshold = Some(limit);
+                    opts.threshold_by_tokens = by_tokens;
+                },
+                ThresholdReporter::new,
+            )
+        };
+        assert!(run(false, 10.0).is_err());
+        assert!(run(true, 10.0).is_ok());
+        match run(true, 1.0) {
+            Err(ReporterError::ThresholdExceeded { actual, .. }) => {
+                assert!((actual - 2.0).abs() < 0.01);
+            }
+            other => panic!("expected ThresholdExceeded, got {other:?}"),
+        }
     }
 
     #[test]

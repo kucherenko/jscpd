@@ -55,9 +55,13 @@ As a gate in CI:
 
 ```bash
 jscpd --har fixtures/har-demo/shop.har --threshold 10
-# ERROR: jscpd found too many duplicates (33.3%) over threshold (10.0%)
+# ERROR: jscpd found too many duplicates (30.7% of tokens) over threshold (10.0%)
 # exit code 1
 ```
+
+With `--har` the limit is compared with the share of duplicated tokens. A
+minified bundle is one line, so by lines a small clone makes all of it a
+duplicate.
 
 ## no-bodies.har
 

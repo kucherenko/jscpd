@@ -4,7 +4,7 @@
 // `recordHar` writes it, and scans the text responses in it. Each one is
 // written to a private temporary folder under a name made from its URL, and
 // the run goes on over that folder as it does over any other, so formats,
-// filters, reporters, `--threshold` and `--baseline` need to know nothing of
+// filters, reporters and `--baseline` need to know nothing of
 // recordings. The folder is removed when the run ends.
 //
 // A recording also says how often a body came and what that cost, which the

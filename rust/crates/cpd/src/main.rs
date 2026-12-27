@@ -948,6 +948,8 @@ fn detect_and_report(
     let reporter_opts = ReporterOptions {
         output_dir: opts.output_dir.clone(),
         threshold: opts.threshold,
+        // Responses are mostly minified, one line each.
+        threshold_by_tokens: opts.har.is_some(),
         blame: opts.blame,
         no_colors: opts.no_colors,
         blame_data,
@@ -1344,9 +1346,13 @@ fn run_reporters(
         match reporter.report(clones, ctx, output_dir) {
             Ok(()) => {}
             Err(ReporterError::ThresholdExceeded { actual, threshold }) => {
+                let unit = if reporter_opts.threshold_by_tokens {
+                    " of tokens"
+                } else {
+                    ""
+                };
                 eprintln!(
-                    "ERROR: jscpd found too many duplicates ({:.1}%) over threshold ({:.1}%)",
-                    actual, threshold
+                    "ERROR: jscpd found too many duplicates ({actual:.1}%{unit}) over threshold ({threshold:.1}%)"
                 );
                 outcome.threshold_exceeded = true;
             }

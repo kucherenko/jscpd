@@ -8,7 +8,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### New Features
 
-- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters, `--threshold` and `--baseline` work as on files. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280), [#1413](https://github.com/kucherenko/jscpd/pull/1413), thanks [@jssrom](https://github.com/jssrom))
+- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters and `--baseline` work as on files, and `--threshold` is compared with the percentage of duplicated tokens, since a minified bundle is one line. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280), [#1413](https://github.com/kucherenko/jscpd/pull/1413), thanks [@jssrom](https://github.com/jssrom))
 
 ### Bug Fixes
 

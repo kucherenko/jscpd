@@ -2,7 +2,7 @@
 // SARIF 2.1.0 reporter: writes jscpd-report.sarif.
 
 use crate::context::ReportContext;
-use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::reporter::{Reporter, ReporterError, ReporterOptions, ThresholdCheck};
 use crate::rules::{self, rule_id};
 use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report, uri_path};
 use cpd_core::models::CpdClone;
@@ -60,7 +60,7 @@ pub struct SarifReporter {
     style: Style,
     tool_version: String,
     error_tokens: Option<u32>,
-    threshold: Option<f64>,
+    threshold: ThresholdCheck,
     /// `--report-name` with this report's extension.
     file_name: String,
     /// The folder URIs start from when a scan path lies inside it, from
@@ -77,7 +77,7 @@ impl SarifReporter {
             style: Style::new(opts.no_colors),
             tool_version: opts.tool_version.clone(),
             error_tokens: opts.sarif_error_tokens,
-            threshold: opts.threshold,
+            threshold: ThresholdCheck::new(opts),
             file_name: opts.report_file("sarif"),
             base: opts.sarif_root.clone(),
         }
@@ -167,9 +167,7 @@ impl Reporter for SarifReporter {
         fs::create_dir_all(output_dir)?;
         let path = output_dir.join(&self.file_name);
 
-        let over_threshold = self
-            .threshold
-            .is_some_and(|t| ctx.stats.total.percentage > t);
+        let over_threshold = self.threshold.exceeded(&ctx.stats.total);
 
         // Artifact identity: (URI root, URI) so that the same relative path
         // under two scan roots outside `base` gets distinct artifact entries.
