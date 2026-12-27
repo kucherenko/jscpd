@@ -13,8 +13,8 @@ use std::path::PathBuf;
 ///
 /// Format-qualified IDs look like `README.md:javascript`. A bare colon inside
 /// a Windows drive letter (`C:\…`) or after a path separator is NOT a format
-/// suffix — only a colon preceded by a non-separator, non-colon char with a
-/// valid format name after it qualifies.
+/// suffix. A colon in a directory component is also part of the path;
+/// format names never contain a path separator.
 pub fn clean_source_id(source_id: &str) -> &str {
     match source_id.rfind(':') {
         Some(pos) if pos > 0 => {
@@ -28,11 +28,9 @@ pub fn clean_source_id(source_id: &str) -> &str {
             if before == b'/' || before == b'\\' {
                 return source_id;
             }
-            // A colon followed by a path separator is a drive-letter colon in
-            // a non-prefix position — Windows verbatim paths (`\\?\C:\...`)
-            // put it at position 5. Format suffixes are names like
-            // `:javascript`, never followed by a separator.
-            if matches!(bytes.get(pos + 1), Some(b'/') | Some(b'\\')) {
+            // A format suffix cannot contain a path separator. This also
+            // preserves colons in directory names and Windows verbatim drives.
+            if source_id[pos + 1..].contains(['/', '\\']) {
                 return source_id;
             }
             &source_id[..pos]
@@ -126,6 +124,23 @@ mod tests {
     #[test]
     fn clean_source_id_preserves_bare_path() {
         assert_eq!(clean_source_id("src/a.js"), "src/a.js");
+    }
+
+    #[test]
+    fn clean_source_id_preserves_colon_in_directory_name() {
+        assert_eq!(clean_source_id("src:generated/a.rs"), "src:generated/a.rs");
+        assert_eq!(
+            clean_source_id("src:generated/doc.md:javascript"),
+            "src:generated/doc.md"
+        );
+        let expected = std::path::Path::new("/repo")
+            .join("src:generated/a.rs")
+            .to_string_lossy()
+            .into_owned();
+        assert_eq!(
+            resolve_fragment_path(&frag("src:generated/a.rs", Some("/repo"))),
+            expected
+        );
     }
 
     #[test]
