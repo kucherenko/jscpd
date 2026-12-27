@@ -5,9 +5,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
 use oxc_allocator::Allocator;
+use oxc_ast::AstKind;
 use oxc_ast::ast::{
     JSXClosingElement, JSXClosingFragment, JSXElement, JSXExpressionContainer, JSXFragment,
-    JSXOpeningElement, JSXOpeningFragment, JSXSpreadAttribute, JSXSpreadChild,
+    JSXOpeningElement, JSXOpeningFragment, JSXSpreadAttribute, JSXSpreadChild, Program,
 };
 use oxc_ast_visit::{Visit, walk};
 use oxc_parser::{Kind, Parser, config::TokensParserConfig};
@@ -149,6 +150,92 @@ const fn map_kind(kind: Kind) -> TokenKind {
     }
 }
 
+// ── names that are keywords elsewhere ─────────────────────────────────────────
+
+/// Whether a word of `kind` is a keyword in some places and a name in others,
+/// as both `from` in `import { from } from 'x'`. `undefined` and
+/// `constructor` are names nobody picks, so they count as keywords.
+const fn is_sometimes_a_name(kind: Kind) -> bool {
+    kind.is_any_keyword()
+        && !kind.is_reserved_keyword()
+        && !matches!(kind, Kind::Undefined | Kind::Constructor)
+}
+
+/// The starts of the names in a program that are keywords elsewhere, sorted.
+#[derive(Default)]
+struct KeywordNames(Vec<u32>);
+
+impl KeywordNames {
+    fn of(program: &Program) -> Self {
+        let mut names = Self::default();
+        names.visit_program(program);
+        names.0.sort_unstable();
+        names
+    }
+}
+
+impl<'a> Visit<'a> for KeywordNames {
+    fn enter_node(&mut self, kind: AstKind<'a>) {
+        let (name, span) = match kind {
+            AstKind::IdentifierName(it) => (it.name.as_str(), it.span),
+            AstKind::IdentifierReference(it) => (it.name.as_str(), it.span),
+            AstKind::BindingIdentifier(it) => (it.name.as_str(), it.span),
+            AstKind::LabelIdentifier(it) => (it.name.as_str(), it.span),
+            AstKind::JSXIdentifier(it) => (it.name.as_str(), it.span),
+            _ => return,
+        };
+        if is_sometimes_a_name(Kind::match_keyword(name)) {
+            self.0.push(span.start);
+        }
+    }
+}
+
+/// Whether the token at `i` of a source without a syntax tree is a name that
+/// is a keyword elsewhere, by the tokens around it. A name of a type, such as
+/// `string`, is taken for the type unless it is a member.
+fn reads_as_name(raw: &[(usize, usize, Kind)], i: usize) -> bool {
+    let kind_at = |i: usize| raw.get(i).map_or(Kind::Eof, |t| t.2);
+    let (kind, next) = (kind_at(i), kind_at(i + 1));
+    if !is_sometimes_a_name(kind) {
+        return false;
+    }
+    if i > 0 && matches!(kind_at(i - 1), Kind::Dot | Kind::QuestionDot) {
+        // `import.meta` and `new.target` are keywords.
+        return i == 1 || !matches!(kind_at(i - 2), Kind::Import | Kind::New);
+    }
+    match kind {
+        Kind::Any
+        | Kind::BigInt
+        | Kind::Boolean
+        | Kind::Intrinsic
+        | Kind::Never
+        | Kind::Number
+        | Kind::Object
+        | Kind::String
+        | Kind::Symbol
+        | Kind::Unknown => false,
+        Kind::Async if next == Kind::LParen => false,
+        // A keyword stands before what it applies to, a name before an
+        // operator, one spelled as a word included.
+        _ => match next {
+            Kind::As
+            | Kind::From
+            | Kind::In
+            | Kind::Instanceof
+            | Kind::Is
+            | Kind::Of
+            | Kind::Satisfies => true,
+            Kind::Ident
+            | Kind::PrivateIdentifier
+            | Kind::Str
+            | Kind::LBrack
+            | Kind::LCurly
+            | Kind::Star => false,
+            _ => !next.is_any_keyword(),
+        },
+    }
+}
+
 /// The oxc source type a jscpd format parses as.
 pub fn source_type_for_format(format: &str) -> SourceType {
     let filename = match format {
@@ -163,12 +250,17 @@ pub fn source_type_for_format(format: &str) -> SourceType {
 
 /// Tokenize JS/TS/JSX/TSX source. Never panics.
 pub fn tokenize_js(source: &str, format: &str) -> Vec<Token> {
-    tokenize_js_impl(source, format, false)
+    tokenize_js_with(source, format, false, false)
 }
 
-/// Tokenize TS/TSX source with erasable TypeScript-only syntax stripped from
-/// the token stream (cross-format detection). Token locations still reference
-/// the original source. Never panics.
+/// Tokenize JS/TS/JSX/TSX source as detection asks for it. Never panics.
+///
+/// `keyword_names` gives a name that is a keyword elsewhere, such as `from`
+/// in `[from, to]`, as the identifier it is, for `--ignore-identifiers`.
+///
+/// `strip_types` strips erasable TypeScript-only syntax from the token stream
+/// of TS/TSX source (cross-format detection). Token locations still reference
+/// the original source.
 ///
 /// A source the parser gives up on (a copied chunk that cuts across
 /// functions, a file with a syntax error) is tokenized by the oxc lexer
@@ -177,20 +269,23 @@ pub fn tokenize_js(source: &str, format: &str) -> Vec<Token> {
 /// tokenizer takes it.
 /// Recoverable errors keep the oxc token stream (and best-effort stripping
 /// from the partial AST).
-pub fn tokenize_js_stripped(source: &str, format: &str) -> Vec<Token> {
-    tokenize_js_impl(source, format, true)
-}
-
-fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token> {
+pub fn tokenize_js_with(
+    source: &str,
+    format: &str,
+    strip_types: bool,
+    keyword_names: bool,
+) -> Vec<Token> {
     if source.is_empty() {
         return Vec::new();
     }
 
     match catch_unwind(AssertUnwindSafe(|| {
-        parse_with_oxc(source, format, strip_types)
+        parse_with_oxc(source, format, strip_types, keyword_names)
     })) {
         Ok(Some(tokens)) => tokens,
-        Ok(None) => match catch_unwind(AssertUnwindSafe(|| lex_with_oxc(source, format))) {
+        Ok(None) => match catch_unwind(AssertUnwindSafe(|| {
+            lex_with_oxc(source, format, keyword_names)
+        })) {
             Ok(Some(tokens)) if !tokens.is_empty() => tokens,
             _ => {
                 log::debug!("cpd-tokenizer: OXC parse errors in {format} source, using fallback");
@@ -204,7 +299,12 @@ fn tokenize_js_impl(source: &str, format: &str, strip_types: bool) -> Vec<Token>
     }
 }
 
-fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<Token>> {
+fn parse_with_oxc(
+    source: &str,
+    format: &str,
+    strip_types: bool,
+    keyword_names: bool,
+) -> Option<Vec<Token>> {
     let allocator = Allocator::new();
     let source_type = source_type_for_format(format);
 
@@ -226,6 +326,11 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
         crate::ts_strip::collect_erasable_spans(&parser_return.program, source)
     } else {
         crate::ts_strip::ErasableSpans::default()
+    };
+    let names = if keyword_names {
+        KeywordNames::of(&parser_return.program)
+    } else {
+        KeywordNames::default()
     };
 
     let ignore_ranges = find_ignore_ranges(source);
@@ -255,6 +360,8 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
             }
             let token_kind = if in_ignore(start, end, &ignore_ranges) {
                 TokenKind::Ignore
+            } else if names.0.binary_search(&token.start()).is_ok() {
+                TokenKind::Identifier
             } else {
                 map_kind(kind)
             };
@@ -283,7 +390,7 @@ fn parse_with_oxc(source: &str, format: &str, strip_types: bool) -> Option<Vec<T
 /// chunk cut inside a multi-line template, a stray backtick): the
 /// word-split fallback does better there. Smaller lexer errors, such as the
 /// `\\` of a regex read outside one, only cost that token.
-fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
+fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<Token>> {
     use oxc_parser::{Source, config::TokensLexerConfig, lexer::Lexer};
 
     // The lexer copies the text it is given, so it gets a window from
@@ -366,14 +473,17 @@ fn lex_with_oxc(source: &str, format: &str) -> Option<Vec<Token>> {
     let ignore_ranges = find_ignore_ranges(source);
     let line_index = LineIndex::new(source.as_bytes());
     let tokens = raw
-        .into_iter()
-        .filter_map(|(start, end, kind)| {
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &(start, end, kind))| {
             let end = end.min(source.len());
             if start >= end || matches!(kind, Kind::Undetermined | Kind::Skip) {
                 return None;
             }
             let token_kind = if in_ignore(start, end, &ignore_ranges) {
                 TokenKind::Ignore
+            } else if keyword_names && reads_as_name(&raw, i) {
+                TokenKind::Identifier
             } else {
                 map_kind(kind)
             };

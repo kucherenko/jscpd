@@ -103,13 +103,7 @@ pub fn tokenize_format_to_detection(
     options: &TokenizeOptions,
 ) -> Vec<DetectionToken> {
     let raw = match format {
-        "javascript" | "typescript" | "jsx" | "tsx" => {
-            if should_strip_types(format, options) {
-                crate::javascript::tokenize_js_stripped(source, format)
-            } else {
-                crate::javascript::tokenize_js(source, format)
-            }
-        }
+        "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         "vue" | "svelte" | "astro" => crate::sfc::tokenize_sfc(source, format, options.mode),
         "markdown" | "md" => crate::generic::tokenize_generic(source, format),
         _ => crate::generic::tokenize_generic(source, format),
@@ -158,6 +152,16 @@ pub fn ranges_in(ranges: &[[usize; 2]], block: std::ops::Range<usize>) -> Vec<[u
         .collect()
 }
 
+/// The tokens of a JavaScript or TypeScript source, as `options` ask for them.
+fn tokenize_js_for(source: &str, format: &str, options: &TokenizeOptions) -> Vec<Token> {
+    crate::javascript::tokenize_js_with(
+        source,
+        format,
+        should_strip_types(format, options),
+        options.ignore_identifiers,
+    )
+}
+
 /// True when this format's TypeScript-only syntax must be stripped for
 /// cross-format detection (see `TokenizeOptions::strip_types_formats`).
 fn should_strip_types(format: &str, options: &TokenizeOptions) -> bool {
@@ -198,7 +202,7 @@ pub fn push_token(
     start: cpd_core::models::Location,
     end: cpd_core::models::Location,
     options: &TokenizeOptions,
-    fold_names: bool,
+    rules: NameRules,
     member: bool,
 ) -> bool {
     // Drop Ignore-marked tokens in all modes.
@@ -233,7 +237,7 @@ pub fn push_token(
         Mode::Strict => {} // keep everything (except Ignore, handled above)
     }
     let raw_hash = hash_token(kind.discriminant(), value, options.ignore_case);
-    let (hash, name) = match normalized_value(&kind, value, options) {
+    let (hash, name) = match normalized_value(&kind, value, options, rules) {
         Some(placeholder) => {
             // The language decides whether a name keeps its case, whatever
             // --ignore-case says, and a member is another name than a local
@@ -241,9 +245,9 @@ pub fn push_token(
             // identifiers.
             let name = match placeholder {
                 RENAMED_IDENTIFIER => {
-                    let name = match fold_names == options.ignore_case {
+                    let name = match rules.fold_case == options.ignore_case {
                         true => raw_hash,
-                        false => hash_token(kind.discriminant(), value, fold_names),
+                        false => hash_token(kind.discriminant(), value, rules.fold_case),
                     };
                     match member {
                         true => name | MEMBER_NAME,
@@ -309,6 +313,9 @@ pub struct NameRules {
     pub members: bool,
     /// A name after `->` is a member, as in C, C++ and PHP.
     pub arrows: bool,
+    /// The tokenizer tells keywords from names, so a name listed in
+    /// [`COMMON_KEYWORDS`], such as `end`, is a name like any other.
+    pub own_keywords: bool,
 }
 
 impl NameRules {
@@ -322,6 +329,7 @@ impl NameRules {
             fold_case: names_ignore_case(format),
             members: DOT_MEMBERS.contains(&format),
             arrows: ARROW_MEMBERS.contains(&format),
+            own_keywords: matches!(format, "javascript" | "typescript" | "jsx" | "tsx"),
         }
     }
 }
@@ -514,7 +522,7 @@ pub(crate) fn detection_tokens(
             t.start,
             t.end,
             options,
-            rules.fold_case,
+            rules,
             member,
         );
         if track && kept && !comment {
@@ -534,10 +542,11 @@ fn normalized_value(
     kind: &TokenKind,
     value: &str,
     options: &TokenizeOptions,
+    rules: NameRules,
 ) -> Option<&'static str> {
     match kind {
         TokenKind::Identifier if options.ignore_identifiers => {
-            if is_common_keyword(value) {
+            if !rules.own_keywords && is_common_keyword(value) {
                 None
             } else {
                 Some(RENAMED_IDENTIFIER)
@@ -832,10 +841,9 @@ pub fn tokenize_to_detection(
     // without risk of introducing per-tokenizer bugs. The conversion is O(n)
     // and eliminates the separate filter pass and hash computation that
     // previously happened inside detect.rs.
-    let raw = if should_strip_types(format, options) {
-        crate::javascript::tokenize_js_stripped(source, format)
-    } else {
-        dispatch_tokenizer(format, source, options.mode)
+    let raw = match format {
+        "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
+        _ => dispatch_tokenizer(format, source, options.mode),
     };
     let annotation = if options.ignore_annotations && strips_annotations(format) {
         mark_annotations(&raw)
@@ -1271,6 +1279,80 @@ mod tests {
         );
         assert!(is_common_keyword("return"));
         assert!(!is_common_keyword("total"));
+    }
+
+    #[test]
+    fn a_name_that_is_a_keyword_elsewhere_is_renamed() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        let code = |name: &str| {
+            format!(
+                "const [{name}, b] = f(a.{name});\nfor (const {name} of c) g({{ {name}, d: {name} + 1 }});\n"
+            )
+        };
+        for format in ["javascript", "typescript", "jsx", "tsx"] {
+            let renamed = hashes(&det(&code("start"), format, &opts));
+            // The last three are keywords in other languages only.
+            for name in [
+                "from", "of", "as", "type", "get", "set", "async", "source", "target", "meta",
+                "module", "require", "symbol", "object", "string", "number", "end", "match", "ref",
+            ] {
+                assert_eq!(
+                    hashes(&det(&code(name), format, &opts)),
+                    renamed,
+                    "{format}: {name}"
+                );
+            }
+        }
+        let a = det("const a = <Field type={b} />;", "tsx", &opts);
+        let b = det("const a = <Field size={b} />;", "tsx", &opts);
+        assert_eq!(hashes(&a), hashes(&b), "a JSX attribute is a name");
+    }
+
+    #[test]
+    fn a_keyword_that_is_a_name_elsewhere_is_kept() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        for (a, b) in [
+            ("let a: string;", "let a: number;"),
+            ("let a: string;", "let a: B;"),
+            ("a as B;", "a satisfies B;"),
+            ("a as const;", "a as B;"),
+            (
+                "({ get a() { return 1; } });",
+                "({ async a() { return 1; } });",
+            ),
+            ("for (const a of b) c();", "for (const a in b) c();"),
+            ("class A { readonly b = 1 }", "class A { static b = 1 }"),
+            ("class A { constructor() {} }", "class A { start() {} }"),
+            ("f(undefined);", "f(a);"),
+        ] {
+            assert_ne!(
+                hashes(&det(a, "typescript", &opts)),
+                hashes(&det(b, "typescript", &opts)),
+                "{a} / {b}"
+            );
+        }
+        let code = "import { from } from 'a';\nimport.meta.url;";
+        let texts: Vec<&str> = names(code, "typescript", &opts)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(texts, ["from", "url"], "only the imported `from`");
+    }
+
+    #[test]
+    fn a_fragment_renames_the_names_its_source_does() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        // The tail of one function and the head of the next, which the parser
+        // gives up on.
+        let fragment = "  const { type, end } = await import(from);\n  return { get: b.get(type), of: end as string, meta: import.meta };\n}\n\nexport async function g(source: string) {\n  for (const target of source) if (target in set) set.type = target;\n";
+        let source = format!("async function f(from, b) {{\n{fragment}}}\n");
+        let whole = hashes(&det(&source, "typescript", &opts));
+        let part = hashes(&det(fragment, "typescript", &opts));
+        assert!(part.len() > 60, "{}", part.len());
+        assert!(whole.windows(part.len()).any(|w| w == part));
     }
 
     #[test]
