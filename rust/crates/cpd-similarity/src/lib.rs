@@ -36,12 +36,15 @@
 //! The search is exact ([`join`]): every pair whose score reaches the
 //! threshold is found.
 
+mod branches;
 mod clojure;
 mod join;
 mod prints;
 mod syntax;
 pub mod test_files;
 
+/// Shared with `--semantic`, which reads the branches of `#if` in C# too.
+pub use branches::{Round, each_round};
 pub use join::jaccard;
 pub use prints::Names;
 /// Shared with `--semantic`, which names C and C++ functions the same way.
@@ -816,8 +819,9 @@ impl<'a> Coverage<'a> {
 
 /// Leave out of the lines of each `--similarity` pair in `clones` the lines
 /// that the clones of the token passes there already hold in its files, so
-/// a line counts once. Statistics and the console read what remains (see
-/// [`CpdClone::matched_lines`]). Run it on the clones a report shows, after
+/// a line counts once. Statistics read what remains (see
+/// [`CpdClone::matched_lines`]), a report of one pair all its lines (see
+/// [`CpdClone::reported_lines`]). Run it on the clones a report shows, after
 /// `--kind` drops any.
 pub fn discount_token_lines(clones: &mut [CpdClone]) {
     let token_clone =

@@ -729,6 +729,45 @@ fn cli_ignore_flag_accepted() {
     );
 }
 
+/// `--ignore` sees an absolute scan path, and the path of a config, as it
+/// sees the relative one: the folders above the working directory don't
+/// count (#1354).
+#[test]
+fn ignore_globs_see_an_absolute_scan_path_as_its_relative_form() {
+    let Some(_) = maybe_bin() else { return };
+    let (root, src) = greet_root("ignore-absolute-path", "proj/src");
+    let proj = root.join("proj");
+    let out = root.join("report");
+    let sources = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(&out);
+        let report = [
+            "--min-tokens",
+            "10",
+            "--reporters",
+            "json,silent",
+            "--output",
+            out.to_str().unwrap(),
+        ];
+        run_ok_in(&proj, &[args, &report].concat());
+        read_json(&out.join("jscpd-report.json"))["statistics"]["total"]["sources"].as_u64()
+    };
+    let absolute = src.to_str().unwrap();
+    assert_eq!(sources(&["src", "--ignore", "proj/**"]), Some(2));
+    assert_eq!(sources(&[absolute, "--ignore", "proj/**"]), Some(2));
+    assert_eq!(
+        sources(&[absolute, "--ignore", "src/b.js"]),
+        Some(1),
+        "a glob from the working directory still counts"
+    );
+    std::fs::write(
+        proj.join(".jscpd.json"),
+        r#"{"path": ["src"], "ignore": ["proj/**"]}"#,
+    )
+    .unwrap();
+    assert_eq!(sources(&[]), Some(2), "a path from the config");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn cli_ignore_pattern_flag_accepted() {
     let output = run_cpd(["--ignore-pattern", "function", "--reporters", "silent", "."])
@@ -757,6 +796,39 @@ fn cli_invalid_ignore_pattern_regex_warns() {
         "invalid regex must produce a warning, got: {}",
         stderr
     );
+}
+
+#[test]
+fn cli_ignore_takes_a_glob_with_alternatives_in_braces() {
+    let code = "function f(a, b) { return a * 2 + b; }\n".repeat(12);
+    let files = [
+        ("a.ts", code.as_str()),
+        ("a.test.ts", code.as_str()),
+        ("a.spec.ts", code.as_str()),
+        ("gen/b.ts", code.as_str()),
+    ];
+    let report = scan_scratch_json(
+        "ignore-braces",
+        &files,
+        &["--ignore", "**/*.{test,spec}.ts,**/gen/**"],
+    );
+    assert_eq!(report["statistics"]["total"]["sources"], 1);
+}
+
+#[test]
+fn cli_invalid_glob_warns() {
+    for flag in ["--ignore", "--pattern"] {
+        let output =
+            run_cpd([flag, "src/{a", "--reporters", "silent", "."]).expect("cpd binary must exist");
+        assert!(output.status.success(), "{flag}: got {}", output.status);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains(&format!(
+                "Warning: {flag}: invalid glob 'src/{{a' is skipped"
+            )),
+            "{flag}: got: {stderr}"
+        );
+    }
 }
 
 /// Regression: config-file `ignorePattern` entries without glob characters used

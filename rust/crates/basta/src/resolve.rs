@@ -102,6 +102,8 @@ pub struct ModuleIndex {
     /// See [`ModuleIndex::could_name`].
     stems: FxHashSet<PathBuf>,
     roots: Vec<PathBuf>,
+    /// How many of `roots` the scan started from; the others were added.
+    scan_roots: usize,
     aliases: Vec<PathAlias>,
     import_roots: Vec<PathBuf>,
 }
@@ -111,6 +113,7 @@ impl ModuleIndex {
         Self {
             by_path: FxHashMap::default(),
             stems: FxHashSet::default(),
+            scan_roots: roots.len(),
             roots,
             aliases: Vec::new(),
             import_roots: Vec::new(),
@@ -208,6 +211,12 @@ impl ModuleIndex {
     /// named by its full dotted path).
     pub fn roots(&self) -> &[PathBuf] {
         &self.roots
+    }
+
+    /// Whether `path` is inside one of the paths the scan started from.
+    pub(crate) fn in_scan(&self, path: &Path) -> bool {
+        let mut roots = self.roots[..self.scan_roots].iter();
+        roots.any(|root| path.starts_with(root))
     }
 
     /// Every module inside `directory`, at any depth.

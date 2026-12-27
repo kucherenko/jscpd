@@ -482,7 +482,11 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("basta-cli-{name}-{}", std::process::id()));
+        // Tests run at the same time in one process, and may use one name.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let number = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let process = std::process::id();
+        let dir = std::env::temp_dir().join(format!("basta-cli-{name}-{process}-{number}"));
         std::fs::remove_dir_all(&dir).ok();
         std::fs::create_dir_all(&dir).unwrap();
         Self(dir)
@@ -700,7 +704,7 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
     const ASTRO: &str = "import plugin from './src/used.mjs';\nexport default { plugin };\n";
     // What the config is, the files around `src`, and the ones in it.
     type Case<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [&'a str]);
-    let cases: [Case; 14] = [
+    let cases: [Case; 16] = [
         (
             "only the imported name is used",
             &[
@@ -843,6 +847,29 @@ fn configs_outside_the_scan_count_as_in_a_scan_of_the_project() {
             &["src"],
         ),
         (
+            "a scanned config with a helper outside the scan",
+            &[
+                ("src/vite.config.ts", "import '../tools/plugin';\n"),
+                (
+                    "tools/plugin.ts",
+                    "import { used } from '../src/used';\nused();\n",
+                ),
+                ("src/used.ts", NAMED),
+            ],
+            &["src"],
+        ),
+        (
+            "a helper named from the folder of a config read later",
+            &[
+                (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
+                (".storybook/main.ts", "import 'config/b';\n"),
+                ("config/b.ts", "import '../src/used';\n"),
+                ("vite.config.ts", "export default {};\n"),
+                ("src/used.ts", "console.log(1);\n"),
+            ],
+            &["src"],
+        ),
+        (
             "no framework detection",
             &[
                 (".jscpd.json", r#"{"deadCode":{"noFrameworks":true}}"#),
@@ -902,4 +929,84 @@ fn links_around_a_config_do_not_multiply_the_files_read() {
         let (found, _) = findings_of(tree.path(), args);
         assert_eq!(found, ["unused-file orphan.ts \"\""], "{args:?}");
     }
+}
+
+#[test]
+fn a_config_import_over_the_size_limit_is_not_its_namesake_in_the_scan() {
+    let tree = TempDir::new("namesake");
+    for folder in [".git", "shared", "src/shared"] {
+        std::fs::create_dir_all(tree.path().join(folder)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    write("vite.config.ts", "import './shared/task';\n");
+    write("shared/task.ts", &"console.log(1);\n".repeat(200));
+    write("src/shared/task.ts", "console.log(2);\n");
+    write("src/index.ts", "console.log(3);\n");
+    for args in [["."], ["src"]] {
+        let (found, _) = findings_of(
+            tree.path(),
+            &[args[0], "--max-size", "1kb", "--min-confidence", "0"],
+        );
+        assert_eq!(found, ["unused-file task.ts \"\""], "{args:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_config_is_read_by_the_name_of_the_link() {
+    let tree = TempDir::new("linked-config");
+    for folder in [".git", "configs", "src"] {
+        std::fs::create_dir(tree.path().join(folder)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    write("configs/vite", "import '../src/used';\n");
+    std::os::unix::fs::symlink("configs/vite", tree.path().join("vite.config.ts")).unwrap();
+    write("src/used.ts", "console.log(1);\n");
+    write("src/orphan.ts", "export const orphan = 1;\n");
+    for path in [".", "src"] {
+        let (found, _) = findings_of(tree.path(), &[path, "--follow-symlinks"]);
+        assert_eq!(found, ["unused-file orphan.ts \"\""], "{path}");
+    }
+
+    // A file with an extension of its own is read by that one.
+    write(
+        "configs/build.ts",
+        "interface Options { a: string }\nexport const o = {} as Options;\nimport '../src/used';\n",
+    );
+    std::fs::remove_file(tree.path().join("vite.config.ts")).unwrap();
+    std::os::unix::fs::symlink("configs/build.ts", tree.path().join("vite.config.js")).unwrap();
+    let (found, _) = findings_of(tree.path(), &["src", "--follow-symlinks"]);
+    assert_eq!(found, ["unused-file orphan.ts \"\""]);
+    std::fs::remove_file(tree.path().join("vite.config.js")).unwrap();
+    std::os::unix::fs::symlink("configs/vite", tree.path().join("vite.config.ts")).unwrap();
+
+    // Paths in it may also start at the folder of the file itself.
+    std::fs::create_dir(tree.path().join("configs/support")).unwrap();
+    write("configs/vite", "import 'support/plugin';\n");
+    write("configs/support/plugin.ts", "import '../../src/used';\n");
+    let (found, _) = findings_of(tree.path(), &["src", "--follow-symlinks"]);
+    assert_eq!(found, ["unused-file orphan.ts \"\""]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_path_from_the_project_in_a_config_wins_over_a_file_left_out_of_the_scan() {
+    let tree = TempDir::new("context");
+    for folder in [".git", "config", "src"] {
+        std::fs::create_dir(tree.path().join(folder)).unwrap();
+    }
+    let write = |path: &str, text: &str| std::fs::write(tree.path().join(path), text).unwrap();
+    write(
+        "config/webpack.config.js",
+        "module.exports = { entry: './src/start.ts' };\n",
+    );
+    write("src/start.ts", "console.log(1);\n");
+    std::os::unix::fs::symlink("../src", tree.path().join("config/src")).unwrap();
+    let args = [".", "--min-confidence", "0"];
+    assert_eq!(findings_of(tree.path(), &args).0, [""; 0]);
+    std::fs::remove_file(tree.path().join("config/src")).unwrap();
+    std::fs::create_dir(tree.path().join("config/src")).unwrap();
+    write("config/src/start.ts", "console.log(2);\n");
+    write(".gitignore", "config/src\n");
+    assert_eq!(findings_of(tree.path(), &args).0, [""; 0]);
 }

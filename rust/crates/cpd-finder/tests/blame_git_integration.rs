@@ -93,7 +93,6 @@ fn blame_names_the_author_of_each_line() {
 }
 
 #[test]
-#[ignore = "known bug: blame.rs reads author lines only where git porcelain prints them (a commit's first line) and keeps the last author seen, so a line of an earlier commit after a newer one is attributed to the newer author"]
 fn a_line_keeps_its_own_author_after_a_line_by_someone_else() {
     let (repo, a, b) = two_author_repo("interleaved");
     let mut clones = vec![CpdClone::exact(
