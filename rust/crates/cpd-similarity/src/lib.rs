@@ -819,8 +819,9 @@ impl<'a> Coverage<'a> {
 
 /// Leave out of the lines of each `--similarity` pair in `clones` the lines
 /// that the clones of the token passes there already hold in its files, so
-/// a line counts once. Statistics and the console read what remains (see
-/// [`CpdClone::matched_lines`]). Run it on the clones a report shows, after
+/// a line counts once. Statistics read what remains (see
+/// [`CpdClone::matched_lines`]), a report of one pair all its lines (see
+/// [`CpdClone::reported_lines`]). Run it on the clones a report shows, after
 /// `--kind` drops any.
 pub fn discount_token_lines(clones: &mut [CpdClone]) {
     let token_clone =

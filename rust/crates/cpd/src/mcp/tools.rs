@@ -322,7 +322,7 @@ fn clone_json(project: &Project, clone: &CpdClone) -> Value {
         "fileB": project.display_path(&b.source_id),
         "startB": b.start.line,
         "endB": b.end.line,
-        "lines": clone.fragment_lines(0),
+        "lines": clone.reported_lines(),
         "tokens": clone.token_count,
     });
     add_near_miss(&mut value, clone);
