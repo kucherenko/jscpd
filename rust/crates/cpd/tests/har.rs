@@ -69,10 +69,12 @@ fn clones_between_responses_are_named_by_their_urls() {
     let report = report(&dir);
     let duplicates = report["duplicates"].as_array().unwrap();
     assert_eq!(duplicates.len(), 1, "{report}");
-    let mut names = [
-        duplicates[0]["firstFile"]["name"].as_str().unwrap(),
-        duplicates[0]["secondFile"]["name"].as_str().unwrap(),
-    ];
+    // Windows writes these names with backslashes, as it does for files.
+    let name = |side: &str| {
+        let name = duplicates[0][side]["name"].as_str().unwrap();
+        name.replace('\\', "/")
+    };
+    let mut names = [name("firstFile"), name("secondFile")];
     names.sort_unstable();
     assert_eq!(names, ["cdn.example/cart.js", "cdn.example/home.js"]);
     // The fragment is read from the file while the folder is still there.

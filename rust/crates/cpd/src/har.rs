@@ -389,6 +389,10 @@ fn digest(text: &str) -> String {
 struct Names {
     files: HashSet<String>,
     folders: HashSet<String>,
+    /// The number to try next for a name that is taken, so that a page that
+    /// polls one URL all day does not count from 2 for every response. A
+    /// name once taken stays taken, so no lower number is ever free.
+    next: HashMap<String, usize>,
 }
 
 impl Names {
@@ -409,22 +413,27 @@ impl Names {
         let end = flat.rfind('.').filter(|dot| *dot > start);
         let (stem, extension) = flat.split_at(end.unwrap_or(flat.len()));
 
-        let numbered = (2..).filter_map(|n| {
-            let name = format!("{stem}-{n}{extension}");
-            // Asked first: it is cheap, and a page may poll one URL all day.
-            if !self.free(&name) {
-                return None;
-            }
-            Some(match alike(&name) {
-                true => name,
-                false => format!("{host}/{n}/{file}"),
-            })
-        });
-        let name = std::iter::once(flat.clone())
-            .filter(|flat| alike(flat))
-            .chain(numbered)
-            .find(|name| self.free(name))
-            .expect("the numbers do not end before a name is free");
+        let name = if alike(&flat) && self.free(&flat) {
+            flat.clone()
+        } else {
+            let key = flat.to_lowercase();
+            let mut n = self.next.get(&key).copied().unwrap_or(2);
+            let name = loop {
+                let numbered = format!("{stem}-{n}{extension}");
+                if self.free(&numbered) {
+                    if alike(&numbered) {
+                        break numbered;
+                    }
+                    let elsewhere = format!("{host}/{n}/{file}");
+                    if self.free(&elsewhere) {
+                        break elsewhere;
+                    }
+                }
+                n += 1;
+            };
+            self.next.insert(key, n + 1);
+            name
+        };
         self.files.insert(name.to_lowercase());
         self.folders
             .extend(folders(&name).map(|folder| folder.to_lowercase()));
@@ -638,6 +647,18 @@ mod tests {
                 "a.com/3/Makefile",
             ]
         );
+    }
+
+    #[test]
+    fn a_url_polled_all_day_keeps_its_names_in_order() {
+        let mut names = Names::default();
+        let taken: Vec<String> = (0..50_000)
+            .map(|_| names.take("a.com/poll.json", |_| true))
+            .collect();
+        assert_eq!(taken[0], "a.com/poll.json");
+        assert_eq!(taken[1], "a.com/poll-2.json");
+        // Counting from 2 for every name would take minutes to get here.
+        assert_eq!(taken[49_999], "a.com/poll-50000.json");
     }
 
     #[test]
