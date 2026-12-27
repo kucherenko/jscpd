@@ -190,9 +190,76 @@ impl<'a> Visit<'a> for KeywordNames {
     }
 }
 
+/// Whether an expression can end with a token of `kind`, so that a word
+/// after it is an operator (`a as B`) and not a name (`f(as)`).
+const fn ends_an_expression(kind: Kind) -> bool {
+    kind.is_literal()
+        || matches!(
+            kind,
+            Kind::Ident
+                | Kind::PrivateIdentifier
+                | Kind::This
+                | Kind::Super
+                | Kind::Undefined
+                | Kind::NoSubstitutionTemplate
+                | Kind::TemplateTail
+                | Kind::RParen
+                | Kind::RBrack
+                | Kind::RCurly
+                | Kind::Star
+        )
+        || is_sometimes_a_name(kind)
+}
+
+/// Whether the `(` at `open` starts the parameters of an arrow function. One
+/// that is not closed near by, as at the end of a chunk, is taken for it.
+fn opens_arrow_parameters(raw: &[(usize, usize, Kind)], open: usize) -> bool {
+    let mut depth = 0usize;
+    for (i, token) in raw.iter().enumerate().skip(open).take(512) {
+        match token.2 {
+            Kind::LParen => depth += 1,
+            Kind::RParen => depth -= 1,
+            _ => {}
+        }
+        if depth == 0 {
+            return raw
+                .get(i + 1)
+                .is_some_and(|t| matches!(t.2, Kind::Arrow | Kind::Colon));
+        }
+    }
+    true
+}
+
+/// Whether the name of a type, such as `string`, at `i` is a name of the
+/// code: `const string = 1`, `f(string)`. Where both are possible, as in
+/// `[string, number]`, it is taken for the type.
+fn type_reads_as_name(raw: &[(usize, usize, Kind)], i: usize) -> bool {
+    let kind_at = |i: usize| raw.get(i).map_or(Kind::Eof, |t| t.2);
+    let next = kind_at(i + 1);
+    let Some(before) = i.checked_sub(1).map(kind_at) else {
+        return false;
+    };
+    if matches!(next, Kind::Dot | Kind::QuestionDot | Kind::LParen) {
+        return true;
+    }
+    match before {
+        Kind::Const
+        | Kind::Let
+        | Kind::Var
+        | Kind::Function
+        | Kind::Return
+        | Kind::LCurly
+        | Kind::Typeof
+        | Kind::Bang => true,
+        Kind::LParen => !matches!(next, Kind::Pipe | Kind::Amp | Kind::LBrack),
+        Kind::Comma => matches!(next, Kind::Colon | Kind::Eq | Kind::RParen | Kind::RCurly),
+        Kind::Semicolon => matches!(next, Kind::Colon | Kind::Eq),
+        _ => false,
+    }
+}
+
 /// Whether the token at `i` of a source without a syntax tree is a name that
-/// is a keyword elsewhere, by the tokens around it. A name of a type, such as
-/// `string`, is taken for the type unless it is a member.
+/// is a keyword elsewhere, by the tokens around it.
 fn reads_as_name(raw: &[(usize, usize, Kind)], i: usize) -> bool {
     let kind_at = |i: usize| raw.get(i).map_or(Kind::Eof, |t| t.2);
     let (kind, next) = (kind_at(i), kind_at(i + 1));
@@ -203,36 +270,54 @@ fn reads_as_name(raw: &[(usize, usize, Kind)], i: usize) -> bool {
         // `import.meta` and `new.target` are keywords.
         return i == 1 || !matches!(kind_at(i - 2), Kind::Import | Kind::New);
     }
-    match kind {
-        Kind::Any
-        | Kind::BigInt
-        | Kind::Boolean
-        | Kind::Intrinsic
-        | Kind::Never
-        | Kind::Number
-        | Kind::Object
-        | Kind::String
-        | Kind::Symbol
-        | Kind::Unknown => false,
-        Kind::Async if next == Kind::LParen => false,
+    match (kind, next) {
+        (
+            Kind::Any
+            | Kind::BigInt
+            | Kind::Boolean
+            | Kind::Intrinsic
+            | Kind::Never
+            | Kind::Number
+            | Kind::Object
+            | Kind::String
+            | Kind::Symbol
+            | Kind::Unknown,
+            _,
+        ) => type_reads_as_name(raw, i),
+        (Kind::Async, Kind::LParen) => !opens_arrow_parameters(raw, i + 1),
+        (Kind::KeyOf, Kind::LParen) => false,
+        (Kind::As | Kind::Satisfies | Kind::Is | Kind::Of, Kind::LParen | Kind::LAngle) => {
+            i > 0 && !ends_an_expression(kind_at(i - 1))
+        }
+        // `from[0]` and `from * 2`, but `get [a]() {}` and `async *a() {}`.
+        (
+            Kind::From | Kind::Type | Kind::Source | Kind::Target | Kind::Out | Kind::Module,
+            Kind::LBrack,
+        )
+        | (Kind::From | Kind::Of | Kind::Source | Kind::Target, Kind::Star) => true,
         // A keyword stands before what it applies to, a name before an
         // operator, one spelled as a word included.
-        _ => match next {
+        (
+            _,
             Kind::As
             | Kind::From
             | Kind::In
             | Kind::Instanceof
             | Kind::Is
             | Kind::Of
-            | Kind::Satisfies => true,
+            | Kind::Satisfies,
+        ) => true,
+        (
+            _,
             Kind::Ident
             | Kind::PrivateIdentifier
-            | Kind::Str
             | Kind::LBrack
             | Kind::LCurly
-            | Kind::Star => false,
-            _ => !next.is_any_keyword(),
-        },
+            | Kind::Star
+            | Kind::TemplateHead
+            | Kind::NoSubstitutionTemplate,
+        ) => false,
+        _ => !next.is_any_keyword() && !next.is_literal(),
     }
 }
 

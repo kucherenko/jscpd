@@ -737,8 +737,9 @@ pub fn strips_annotations(format: &str) -> bool {
 /// Flag `@Name`, `@a.b.Name` and `@Name(...)` token runs so the detection
 /// path drops them (issue #998). Whitespace tokens inside a run are tolerated
 /// only between the name and its argument list. Returns one flag per token,
-/// or an empty vector when nothing matched.
-fn mark_annotations(tokens: &[Token]) -> Vec<bool> {
+/// or an empty vector when nothing matched. `own_keywords` is that of the
+/// format's [`NameRules`].
+fn mark_annotations(tokens: &[Token], own_keywords: bool) -> Vec<bool> {
     let n = tokens.len();
     let mut i = 0;
     let mut flags: Vec<bool> = Vec::new();
@@ -749,9 +750,9 @@ fn mark_annotations(tokens: &[Token]) -> Vec<bool> {
         // identifier.
         let starts_annotation = tokens[i].value == "@"
             && tokens[i].kind != TokenKind::Ignore
-            && tokens
-                .get(i + 1)
-                .is_some_and(|t| t.kind == TokenKind::Identifier && !is_common_keyword(&t.value));
+            && tokens.get(i + 1).is_some_and(|t| {
+                t.kind == TokenKind::Identifier && (own_keywords || !is_common_keyword(&t.value))
+            });
         if !starts_annotation {
             i += 1;
             continue;
@@ -846,7 +847,7 @@ pub fn tokenize_to_detection(
         _ => dispatch_tokenizer(format, source, options.mode),
     };
     let annotation = if options.ignore_annotations && strips_annotations(format) {
-        mark_annotations(&raw)
+        mark_annotations(&raw, NameRules::of(format).own_keywords)
     } else {
         Vec::new()
     };
@@ -1353,6 +1354,53 @@ mod tests {
         let part = hashes(&det(fragment, "typescript", &opts));
         assert!(part.len() > 60, "{}", part.len());
         assert!(whole.windows(part.len()).any(|w| w == part));
+    }
+
+    #[test]
+    fn a_word_in_a_fragment_is_the_name_it_is_in_its_source() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        for code in [
+            "async(value);",
+            "a = async (x) => x;",
+            "a = async (x: B): Promise<C> => x;",
+            "const string = 1; use(string);",
+            "function f(object: object, symbol = 1) { return object; }",
+            "const a = { string, number: 1, object };",
+            "if (typeof string !== 'string' || !object) f(a, string);",
+            "const a = from[b] * from * c + out[0];",
+            "const a = of(b); for (const c of (d)) f(of(c));",
+            "type A = keyof (B);",
+            "const a = b as (C);",
+            "const a = 3 as 2;",
+            "if (!satisfies(a, b)) f();",
+            "let a: [string, number]; let b: Map<string, number>;",
+            "class A { get [b]() { return 1; } async *c() {} }",
+        ] {
+            // The parser gives up on the first `}`.
+            let fragment = format!("}}\n{code}\n");
+            let whole = hashes(&det(
+                &format!("function f() {{\n{fragment}"),
+                "typescript",
+                &opts,
+            ));
+            let part = hashes(&det(&fragment, "typescript", &opts));
+            assert!(whole.ends_with(&part), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_decorator_can_have_the_name_of_a_keyword_of_another_language() {
+        for ignore_identifiers in [false, true] {
+            let mut opts = TokenizeOptions::new(Mode::Mild);
+            opts.ignore_annotations = true;
+            opts.ignore_identifiers = ignore_identifiers;
+            let plain = hashes(&det("class A {}", "typescript", &opts));
+            for name in ["Component", "end", "match", "ref"] {
+                let code = format!("@{name} class A {{}}");
+                assert_eq!(hashes(&det(&code, "typescript", &opts)), plain, "{name}");
+            }
+        }
     }
 
     #[test]
