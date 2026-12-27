@@ -209,7 +209,7 @@ Caching is opt-in in Nx: without `"cache": true`, Nx runs jscpd every time. Decl
 
 ### Package scripts or `cwd: "{projectRoot}"`
 
-If you define `"dup"` in each package's `package.json` `"scripts"` — or set `"cwd": "{projectRoot}"` on `nx:run-commands` — jscpd runs inside the package folder. It reads `.jscpd.json` from the current folder only, so it ignores the root config unless you pass `--config`. Add `--git-root` (or `"gitRoot": true` in `.jscpd.json`) so SARIF and CodeClimate paths start at the repository root instead of `src/...`.
+If you define `"dup"` in each package's `package.json` `"scripts"`, or set `"cwd": "{projectRoot}"` on `nx:run-commands`, jscpd runs inside the package folder. It reads `.jscpd.json` from the current folder only, so it ignores the root config unless you pass `--config`. Add `--git-root` (or `"gitRoot": true` in `.jscpd.json`) so SARIF and CodeClimate paths start at the repository root instead of `src/...`.
 
 `packages/a/package.json`:
 
