@@ -462,6 +462,7 @@ struct TempDir(PathBuf);
 impl TempDir {
     fn new() -> Result<Self, String> {
         static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        #[cfg_attr(not(unix), expect(unused_mut))]
         let mut builder = std::fs::DirBuilder::new();
         #[cfg(unix)]
         {
