@@ -468,7 +468,9 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     // --changed writes the baseline without --update-baseline.
     if let Some(baseline) = &opts.baseline
         && cli.baseline.is_none()
-        && options::is_inside_git_dir(baseline)
+        && (options::is_inside_git_dir(baseline)
+            // A link at the path itself is replaced where it stands.
+            || baseline.parent().is_some_and(options::is_inside_git_dir))
     {
         return Err(fatal(format!(
             "baseline: {baseline:?} is inside a .git folder, and a config file cannot put it there; use another path"

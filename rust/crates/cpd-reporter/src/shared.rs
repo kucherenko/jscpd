@@ -883,9 +883,15 @@ fn move_into_place(temporary: &Path, path: &Path, replaces_file: bool) -> std::i
             null,
         )
     };
-    match done {
-        0 => Err(std::io::Error::last_os_error()),
-        _ => Ok(()),
+    if done != 0 {
+        return Ok(());
+    }
+    let failed = std::io::Error::last_os_error();
+    // A replacement that stops halfway can have removed the old file, and the
+    // temporary one is then the only copy.
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == ErrorKind::NotFound => std::fs::rename(temporary, path),
+        _ => Err(failed),
     }
 }
 
