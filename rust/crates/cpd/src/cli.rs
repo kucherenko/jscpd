@@ -540,6 +540,10 @@ pub struct Cli {
     #[arg(long)]
     pub ignore_annotations: bool,
 
+    /// Leave the prose of Markdown files, fences of Markdown included, out of detection and of the line and token counts, so a gate on duplicated code does not count documentation. Other code blocks and YAML front matter are still compared, each with the code of its language
+    #[arg(long)]
+    pub no_prose: bool,
+
     /// Custom format-to-extension mappings (e.g. javascript:es,es6;dart:dt)
     #[arg(long)]
     pub formats_exts: Option<String>,
@@ -820,6 +824,8 @@ pub struct ConfigFile {
     pub ignore_literals: Option<bool>,
     #[serde(alias = "ignore-annotations")]
     pub ignore_annotations: Option<bool>,
+    #[serde(alias = "markdown-prose")]
+    pub markdown_prose: Option<bool>,
     #[serde(alias = "formats-exts")]
     pub formats_exts: Option<String>,
     #[serde(alias = "formats-names")]
@@ -1245,6 +1251,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignoreIdentifiers",
     "ignoreLiterals",
     "ignoreAnnotations",
+    "markdownProse",
     "formatsExts",
     "formatsNames",
     "crossFormats",
@@ -1263,6 +1270,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignore-identifiers",
     "ignore-literals",
     "ignore-annotations",
+    "markdown-prose",
     "no-gitignore",
     "follow-symlinks",
     "skip-local",
@@ -2849,6 +2857,22 @@ mod tests {
         ignore_annotations,
         "ignore-annotations"
     );
+
+    #[test]
+    fn no_prose_from_flag_or_config() {
+        let no_prose = |args: &[&str], config: &str| {
+            let config: ConfigFile = serde_json::from_str(config).unwrap();
+            let cli = Cli::parse_from(["cpd", "."].iter().chain(args));
+            crate::options::Options::from_cli_and_config(&cli, &config).no_prose
+        };
+        assert!(!no_prose(&[], "{}"));
+        assert!(!no_prose(&[], r#"{"markdownProse": true}"#));
+        assert!(no_prose(&[], r#"{"markdownProse": false}"#));
+        assert!(no_prose(&[], r#"{"markdown-prose": false}"#));
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"markdown-prose"));
+        assert!(no_prose(&["--no-prose"], "{}"));
+        assert!(no_prose(&["--no-prose"], r#"{"markdownProse": true}"#));
+    }
 
     #[test]
     fn formats_exts_propagates_to_options() {

@@ -67,6 +67,10 @@ pub struct TokenizeOptions {
     /// Drop `@Name`, `@a.b.Name` and `@Name(...)` annotation/decorator
     /// sequences before hashing, in formats listed by [`strips_annotations`].
     pub ignore_annotations: bool,
+    /// Leave the prose of a Markdown file out: its front matter and its code
+    /// fences are still tokenized, each in its own language, but for a fence
+    /// of Markdown (issue #1004).
+    pub no_prose: bool,
     /// Pre-compiled code-level regex patterns inherited from v4 `ignorePattern`.
     /// Before tokenization, these are matched against the source text and
     /// overlapping byte ranges are added to `ignore_ranges`.
@@ -86,6 +90,7 @@ impl TokenizeOptions {
             ignore_identifiers: false,
             ignore_literals: false,
             ignore_annotations: false,
+            no_prose: false,
             ignore_ranges: Vec::new(),
             code_ignore_regexes: Vec::new(),
             strip_types_formats: std::collections::HashSet::new(),
@@ -131,6 +136,7 @@ pub fn tokenize_block_to_detection(
         ignore_identifiers: options.ignore_identifiers,
         ignore_literals: options.ignore_literals,
         ignore_annotations: options.ignore_annotations,
+        no_prose: options.no_prose,
         code_ignore_regexes: Vec::new(),
         strip_types_formats: options.strip_types_formats.clone(),
     };

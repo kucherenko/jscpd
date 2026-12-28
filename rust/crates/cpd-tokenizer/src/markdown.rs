@@ -343,6 +343,31 @@ fn blocks_with_code(
         .collect()
 }
 
+/// The tokens of what `fences` leave of a Markdown file.
+fn prose_detection(
+    source: &str,
+    fences: &[MarkdownFence],
+    options: &TokenizeOptions,
+) -> Vec<DetectionToken> {
+    let sanitized = blank_ranges_preserve_newlines(
+        source,
+        &fences
+            .iter()
+            .map(|f| [f.block_start, f.block_end])
+            .collect::<Vec<_>>(),
+    );
+    let body_tokens = crate::generic::tokenize_generic(&sanitized, "markdown");
+    // Prose has words, not code identifiers. Keep their values while still
+    // applying the original normalization options to the embedded languages.
+    let prose_options = TokenizeOptions {
+        ignore_identifiers: false,
+        ..options.clone()
+    };
+    let mut tokens = tokens_to_detection(body_tokens, &prose_options, NameRules::default());
+    tokens.retain(|t| t.range[0] < t.range[1]);
+    tokens
+}
+
 pub fn tokenize_markdown_maps(source: &str, options: &TokenizeOptions) -> Vec<TokenMap> {
     if source.is_empty() {
         return Vec::new();
@@ -351,40 +376,27 @@ pub fn tokenize_markdown_maps(source: &str, options: &TokenizeOptions) -> Vec<To
     let ignore_ranges = collect_ignore_byte_ranges(source);
 
     let fences = markdown_blocks(source);
-
-    let sanitized = blank_ranges_preserve_newlines(
-        source,
-        &fences
-            .iter()
-            .map(|f| [f.block_start, f.block_end])
-            .collect::<Vec<_>>(),
-    );
-
     let line_index = LineIndex::new(source.as_bytes());
 
-    let body_tokens = crate::generic::tokenize_generic(&sanitized, "markdown");
-    // Prose has words, not code identifiers. Keep their values while still
-    // applying the original normalization options to the embedded languages.
-    let prose_options = TokenizeOptions {
-        ignore_identifiers: false,
-        ..options.clone()
-    };
-    let mut markdown_detection =
-        tokens_to_detection(body_tokens, &prose_options, NameRules::default());
-    markdown_detection.retain(|t| t.range[0] < t.range[1]);
-
     let mut maps = Vec::new();
-    if !markdown_detection.is_empty() {
-        maps.push(TokenMap {
-            format: "markdown".to_string(),
-            tokens: markdown_detection,
-        });
+    if !options.no_prose {
+        let prose = prose_detection(source, &fences, options);
+        if !prose.is_empty() {
+            maps.push(TokenMap {
+                format: "markdown".to_string(),
+                tokens: prose,
+            });
+        }
     }
 
     let mut embedded_maps: BTreeMap<String, Vec<DetectionToken>> = BTreeMap::new();
     for fence in &fences {
         let inner = &source[fence.inner_start..fence.inner_end];
         let resolved = resolve_format(&fence.format).unwrap_or("text");
+        // A fence of Markdown holds prose too.
+        if options.no_prose && resolved == "markdown" {
+            continue;
+        }
         let outer_ignored = ignore_ranges
             .iter()
             .any(|[rs, re]| fence.inner_start < *re && fence.inner_end > *rs);
@@ -413,6 +425,33 @@ pub fn tokenize_markdown_maps(source: &str, options: &TokenizeOptions) -> Vec<To
     }
 
     maps
+}
+
+/// The display tokens of a Markdown file with its prose removed, fences of
+/// Markdown and the fences the prose tells to ignore included: those a full
+/// scan of the blocks that stay gives, with line numbers that count only
+/// these blocks (see [`TokenizeOptions::no_prose`]).
+pub fn tokenize_markdown_code(source: &str, mode: Mode) -> Vec<Token> {
+    let mut blocks = markdown_blocks(source);
+    blocks.retain(|block| resolve_format(&block.format) != Some("markdown"));
+    // A region marked inside the blocks stays with them for the full scan.
+    let mut ignore_ranges = collect_ignore_byte_ranges(source);
+    let in_block = |at: usize| {
+        blocks
+            .iter()
+            .any(|block| (block.block_start..block.block_end).contains(&at))
+    };
+    ignore_ranges.retain(|[start, end]| !(in_block(*start) && in_block(*end - 1)));
+    blocks.retain(|block| {
+        !ignore_ranges
+            .iter()
+            .any(|[start, end]| (*start..*end).contains(&block.inner_start))
+    });
+    let code: String = blocks
+        .iter()
+        .map(|block| &source[block.block_start..block.block_end])
+        .collect();
+    crate::tokenizer::tokenize("markdown", &code, mode)
 }
 
 pub fn tokenize_markdown(source: &str, mode: Mode) -> Vec<Token> {

@@ -85,6 +85,9 @@ pub struct Options {
     pub blind_identifiers: bool,
     pub ignore_literals: bool,
     pub ignore_annotations: bool,
+    /// Leave the prose of Markdown files out (`--no-prose`, or
+    /// `markdownProse: false` in the config file).
+    pub no_prose: bool,
     pub formats_exts: HashMap<String, Vec<String>>,
     pub formats_names: HashMap<String, Vec<String>>,
     pub cross_formats: Vec<Vec<String>>,
@@ -350,6 +353,7 @@ impl Options {
             ignore_literals: cli.ignore_literals || config.ignore_literals.unwrap_or(false),
             ignore_annotations: cli.ignore_annotations
                 || config.ignore_annotations.unwrap_or(false),
+            no_prose: cli.no_prose || config.markdown_prose == Some(false),
             formats_exts,
             formats_names,
             cross_formats,
