@@ -11,8 +11,13 @@ const sarifPath = path.join(outputDir, `${reportName}.sarif`);
 // run, REPORTS_BEFORE brings that back, and an unchanged file is not read.
 // `lstat`, because jscpd replaces a link and does not write through it.
 function fileId(file) {
-  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
-  return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
+  try {
+    const stat = fs.lstatSync(file, { bigint: true });
+    return `${stat.ino}:${stat.mtimeNs}:${stat.size}`;
+  } catch {
+    // Not there, or in a folder this step can't read: the scan still runs.
+    return "";
+  }
 }
 
 if (process.argv[4] === "--before") {

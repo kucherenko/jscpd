@@ -869,9 +869,14 @@ fn move_into_place(temporary: &Path, path: &Path, replaces_file: bool) -> std::i
         return std::fs::rename(temporary, path);
     }
     let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-    // The full form of a path has no limit of 260 characters.
-    let replaced = wide(&path.canonicalize()?);
-    let replacement = wide(&temporary.canonicalize()?);
+    // The full form of a path has no limit of 260 characters. Only the folder
+    // is resolved: a link put at `path` by now must not lead to its target.
+    let folder = match path.parent() {
+        Some(folder) if folder != Path::new("") => folder.canonicalize()?,
+        _ => Path::new(".").canonicalize()?,
+    };
+    let full = |file: &Path| wide(&folder.join(file.file_name().unwrap_or_default()));
+    let (replaced, replacement) = (full(path), full(temporary));
     let null = std::ptr::null_mut();
     // SAFETY: both names end in a zero and outlive the call, and the other
     // pointers may be null.
@@ -1323,6 +1328,40 @@ mod replace_file_tests {
             replace_file(&path, |out| out.write_all(content.as_bytes())).unwrap();
             assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
         }
+    }
+
+    #[test]
+    fn a_file_that_goes_away_during_the_write_is_written_again() {
+        let dir = super::fixtures::tmp_dir("replace-gone");
+        let path = dir.join("report.csv");
+        std::fs::write(&path, "old").unwrap();
+        replace_file(&path, |out| {
+            std::fs::remove_file(&path)?;
+            out.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_link_put_there_during_the_write_is_not_followed() {
+        #[cfg(unix)]
+        use std::os::unix::fs::symlink;
+        #[cfg(windows)]
+        use std::os::windows::fs::symlink_file as symlink;
+        let dir = super::fixtures::tmp_dir("replace-swapped");
+        let (path, target) = (dir.join("report.csv"), dir.join("target"));
+        std::fs::write(&path, "old").unwrap();
+        std::fs::write(&target, "mine").unwrap();
+        // Windows can refuse to replace the link, but not write through it.
+        let _ = replace_file(&path, |out| {
+            std::fs::remove_file(&path)?;
+            symlink(&target, &path)?;
+            out.write_all(b"new")
+        });
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
     }
 
     #[cfg(windows)]
