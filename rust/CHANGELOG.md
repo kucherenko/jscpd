@@ -4,7 +4,11 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ---
 
-## Unreleased
+## 5.5.0
+
+### Security
+
+- **A scanned repository could make a report overwrite a file outside the report folder, and git then ran its command.** Reports were written through any link already at their path. A repository could commit `report/jscpd-report.csv` as a link into `.git` and choose part of the text through `.jscpd.json`, so the next `git status` after `jscpd .` ran a command of the repository's author. Reports, badges and the baseline now go to a new temporary file that is renamed into place, so a link is replaced and never followed. A config file can no longer set an `output` inside a `.git` folder; `--output` still can. Reported by Adam Palmer ([@adam-palmer1](https://github.com/adam-palmer1), [CWA Security](https://cwasec.com)). ([GHSA-x7fq-hvcv-7m6q](https://github.com/kucherenko/jscpd/security/advisories/GHSA-x7fq-hvcv-7m6q))
 
 ### Bug Fixes
 
@@ -53,6 +57,22 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 ### Dependencies
 
 - `tree-sitter-c-sharp` 0.25.0, which reads C# 15. Its grammar parses only the first branch of an `#if`, so `--similarity` and `--semantic` now read the `#elif` and `#else` branches in rounds of their own, and the methods in them are still compared. ([#1422](https://github.com/kucherenko/jscpd/pull/1422))
+
+### Thank You ❤️
+
+- [@adam-palmer1](https://github.com/adam-palmer1) (Adam Palmer, [CWA Security](https://cwasec.com)) for the private report of the reports written through links, with a full reproduction
+- [@arturict](https://github.com/arturict) for the `--ignore` globs, the CodeClimate paths, the XML line count and the `--blame` authors ([#1406](https://github.com/kucherenko/jscpd/pull/1406), [#1416](https://github.com/kucherenko/jscpd/pull/1416), [#1417](https://github.com/kucherenko/jscpd/pull/1417), [#1427](https://github.com/kucherenko/jscpd/pull/1427), [#1428](https://github.com/kucherenko/jscpd/pull/1428))
+- [@robin11030o](https://github.com/robin11030o) for absolute scan paths with `--ignore` and the line counts of the console, Markdown and JSON reports ([#1384](https://github.com/kucherenko/jscpd/pull/1384), [#1385](https://github.com/kucherenko/jscpd/pull/1385))
+- [@lkjsxc](https://github.com/lkjsxc) for less memory in clone matching and the JSON report, and for faster reports ([#1407](https://github.com/kucherenko/jscpd/pull/1407), [#1409](https://github.com/kucherenko/jscpd/pull/1409), [#1412](https://github.com/kucherenko/jscpd/pull/1412))
+- [@md384](https://github.com/md384) for halving the memory of a scan ([#1305](https://github.com/kucherenko/jscpd/pull/1305))
+- [@Manoj7ar](https://github.com/Manoj7ar) for `--dead-code` over a subfolder ([#1386](https://github.com/kucherenko/jscpd/pull/1386))
+- [@Kernel-Hunter](https://github.com/Kernel-Hunter) for the percent-encoded SARIF paths ([#1405](https://github.com/kucherenko/jscpd/pull/1405))
+- [@DaniilPak](https://github.com/DaniilPak) for the Xcode line count ([#1415](https://github.com/kucherenko/jscpd/pull/1415))
+- [@himanshujain112](https://github.com/himanshujain112) for Markdown prose with `--ignore-identifiers` ([#1404](https://github.com/kucherenko/jscpd/pull/1404))
+- [@abrahamguo](https://github.com/abrahamguo) for the names `--ignore-identifiers` did not rename and the Markdown report ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1430](https://github.com/kucherenko/jscpd/pull/1430))
+- [@ds1s1s1](https://github.com/ds1s1s1) for the Nx recipe ([#1429](https://github.com/kucherenko/jscpd/pull/1429))
+
+---
 
 ## 5.4.4
 

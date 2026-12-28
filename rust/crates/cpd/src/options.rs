@@ -565,6 +565,61 @@ pub fn report_name_problem(name: &str) -> Option<String> {
     None
 }
 
+/// Whether a report folder lies in a `.git` folder, by its own text or
+/// through a link. git runs what files in there say, so a config file,
+/// which comes with the scanned repository, may not send reports to it.
+pub fn is_inside_git_dir(dir: &std::path::Path) -> bool {
+    let names_git = |path: &std::path::Path| {
+        path.components()
+            .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+    };
+    if names_git(dir) {
+        return true;
+    }
+    let Ok(dir) = std::path::absolute(dir) else {
+        return false;
+    };
+    // The folder may not exist yet: its nearest existing parent tells where
+    // links lead. `.git` can be a link itself, to a folder of another name.
+    dir.ancestors()
+        .find_map(|parent| parent.canonicalize().ok())
+        .is_some_and(|real| {
+            names_git(&real)
+                || dir
+                    .ancestors()
+                    .filter_map(|parent| parent.join(".git").canonicalize().ok())
+                    .any(|git| real.starts_with(git))
+        })
+}
+
+#[cfg(test)]
+mod git_dir_tests {
+    use super::is_inside_git_dir;
+    use std::path::Path;
+
+    #[test]
+    fn a_git_folder_is_found_by_name_and_through_a_link() {
+        for dir in [".git", ".git/x/../../report", "a/.GIT/hooks"] {
+            assert!(is_inside_git_dir(Path::new(dir)), "{dir}");
+        }
+        for dir in ["report", "../reports", ".github/report", "x.git/report"] {
+            assert!(!is_inside_git_dir(Path::new(dir)), "{dir}");
+        }
+        #[cfg(unix)]
+        {
+            let root = crate::testing::project(&[(".git/HEAD", "")]);
+            std::os::unix::fs::symlink(".git", root.join("report")).unwrap();
+            assert!(is_inside_git_dir(&root.join("report")));
+            assert!(is_inside_git_dir(&root.join("report/new/deep")));
+            std::fs::rename(root.join(".git"), root.join("metadata")).unwrap();
+            std::os::unix::fs::symlink("metadata", root.join(".git")).unwrap();
+            assert!(is_inside_git_dir(&root.join("report/new")));
+            assert!(!is_inside_git_dir(&root.join("other")));
+            std::fs::remove_dir_all(&root).ok();
+        }
+    }
+}
+
 #[cfg(test)]
 mod report_name_tests {
     use super::report_name_problem;

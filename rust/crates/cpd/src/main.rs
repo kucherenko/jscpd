@@ -459,6 +459,12 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     if let Some(problem) = options::report_name_problem(&opts.report_name) {
         return Err(fatal(format!("--report-name: {problem}")));
     }
+    if cli.output.is_none() && options::is_inside_git_dir(&opts.output_dir) {
+        return Err(fatal(format!(
+            "output: {:?} is inside a .git folder, and a config file cannot send reports there; use another folder",
+            opts.output_dir
+        )));
+    }
     Ok(opts)
 }
 
