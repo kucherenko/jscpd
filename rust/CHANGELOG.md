@@ -38,7 +38,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--ignore-identifiers` did not rename some JavaScript and TypeScript names.** A variable named `from`, `type`, `get`, `string`, `end` or `match` was kept as if it were a keyword, so it matched no other name and cut the clone: the same function with `[from, to]` in one file and `[first, last]` in the other was not found. Such a word is now renamed where it is a name and kept where it is a keyword, as in `import a from 'b'`. In JavaScript and TypeScript, `--ignore-annotations` now also drops a decorator with a name such as `@match`. ([#1430](https://github.com/kucherenko/jscpd/pull/1430), thanks [@abrahamguo](https://github.com/abrahamguo))
 
-- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look.
+- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435))
 
 ### Other
 
