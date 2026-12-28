@@ -166,7 +166,7 @@ fn find_sfc_blocks(source: &str, file_format: &str) -> Vec<SfcBlock> {
 }
 
 fn find_tag_bounds(
-    _source: &str,
+    source: &str,
     source_lower: &str,
     tag: &str,
     from: usize,
@@ -184,9 +184,71 @@ fn find_tag_bounds(
         return None;
     }
     let tag_end = source_lower[open_start..].find('>')? + open_start + 1;
-    let close_start = source_lower[tag_end..].find(&close_needle)? + tag_end;
+    // Only an HTML template nests: Vue reads one in another language as text
+    // up to the first closing tag.
+    let html_template = tag == "template"
+        && detect_block_format(&source[after_tag_name..tag_end], tag, true) == "html";
+    let close_start = if html_template {
+        find_template_close(source_lower, tag_end)?
+    } else {
+        source_lower[tag_end..].find(&close_needle)? + tag_end
+    };
 
     Some((open_start, tag_end, close_start))
+}
+
+/// Start of the `</template>` that closes the block whose body begins at
+/// `from`, past the ones of the `<template v-if>` and `<template #slot>`
+/// elements inside it. When the tags do not balance, the last `</template>`.
+fn find_template_close(source_lower: &str, from: usize) -> Option<usize> {
+    let names_template = |rest: &str| {
+        rest.strip_prefix("template")
+            .and_then(|after| after.bytes().next())
+            .is_some_and(|b| b.is_ascii_whitespace() || matches!(b, b'>' | b'/'))
+    };
+    let mut depth = 0usize;
+    let mut last_close = None;
+    let mut pos = from;
+    while let Some(found) = source_lower[pos..].find('<') {
+        let start = pos + found;
+        let rest = &source_lower[start + 1..];
+        pos = start + 1;
+        if let Some(comment) = rest.strip_prefix("!--") {
+            if let Some(end) = comment.find("-->") {
+                pos += "!--".len() + end + "-->".len();
+            }
+        } else if rest.strip_prefix('/').is_some_and(names_template) {
+            if depth == 0 {
+                return Some(start);
+            }
+            depth -= 1;
+            last_close = Some(start);
+        } else if names_template(rest) {
+            let Some(end) = open_tag_end(rest) else {
+                continue;
+            };
+            if !rest[..end].ends_with('/') {
+                depth += 1;
+            }
+            pos += end + 1;
+        }
+    }
+    last_close
+}
+
+/// Offset of the `>` that ends the opening tag `tag` starts with, past any
+/// `>` in a quoted attribute value.
+fn open_tag_end(tag: &str) -> Option<usize> {
+    let mut quote = None;
+    tag.bytes().position(|b| {
+        match quote {
+            Some(q) if b == q => quote = None,
+            Some(_) => {}
+            None if matches!(b, b'"' | b'\'') => quote = Some(b),
+            None => return b == b'>',
+        }
+        false
+    })
 }
 
 fn find_sfc_tag_block(
@@ -477,6 +539,47 @@ const x: number = 5;
             "wrapper tags alone must not form an html map: {:?}",
             maps.iter().map(|m| m.format.as_str()).collect::<Vec<_>>()
         );
+    }
+
+    /// The body of the template block of a Vue file, which both the detection
+    /// and the display path must give.
+    fn vue_template_body(source: &str) -> &str {
+        let (_, range) = embedded_blocks(source, "vue").swap_remove(0);
+        let shown = extract_blocks(source, "vue").swap_remove(0);
+        assert_eq!(shown.content, source[range.clone()]);
+        &source[range]
+    }
+
+    #[test]
+    fn vue_template_runs_past_the_templates_nested_in_it() {
+        for body in [
+            r#"<a/><template v-if="x"><b/></template><c/>"#,
+            r#"<template #a><template #b>1</template></template><c/>"#,
+            r#"<template #a>1</template><template #b>2</template><c/>"#,
+            r#"<template v-if="n > 1">1</template><c/>"#,
+            r#"<template v-if="n > 1" /><c/>"#,
+            r#"<TEMPLATE #a>1</TEMPLATE ><c/>"#,
+            "<!-- <template> --><c/>",
+            "<!-- </template> --><c/>",
+            "<template-card>1</template-card><c/>",
+        ] {
+            let source = format!("<template>{body}</template>\n<script>\nlet a = 1;\n</script>\n");
+            assert_eq!(vue_template_body(&source), body);
+            assert_eq!(embedded_blocks(&source, "vue").len(), 2, "{body}");
+        }
+    }
+
+    #[test]
+    fn vue_template_that_does_not_balance_ends_at_the_last_closing_tag() {
+        let source = "<template><template #a><b/></template>\n<script>\nlet a = 1;\n</script>\n";
+        assert_eq!(vue_template_body(source), "<template #a><b/>");
+        assert_eq!(embedded_blocks(source, "vue").len(), 2);
+    }
+
+    #[test]
+    fn vue_pug_template_is_text_up_to_the_first_closing_tag() {
+        let source = "<template lang=\"pug\">\np a <template> tag\n</template>\n<script>\nlet a = 1;\n</script>\n";
+        assert_eq!(vue_template_body(source), "\np a <template> tag\n");
     }
 
     #[test]
