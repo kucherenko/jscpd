@@ -518,6 +518,10 @@ runs:
           ARGS+=($INPUT_EXTRA_ARGS)
         fi
 
+        # The reports an earlier run left there, so that they are not taken
+        # for those of this run
+        echo "reports-before=$(node "$GITHUB_ACTION_PATH/.github/actions/jscpd/parse-output.js" "$INPUT_OUTPUT" "$INPUT_REPORT_NAME" --before)" >> "$GITHUB_OUTPUT"
+
         # Run the detection, capture exit code for threshold/exit-code handling
         # Post-steps use `if: always()` so they execute regardless of exit code
         jscpd "${ARGS[@]}" || EXIT_CODE=$?
@@ -527,6 +531,8 @@ runs:
       id: parse-output
       if: always()
       shell: bash
+      env:
+        REPORTS_BEFORE: ${{ steps.run-jscpd.outputs.reports-before }}
       run: node "${{ github.action_path }}/.github/actions/jscpd/parse-output.js" "${{ inputs.output }}" "${{ inputs.report-name }}"
 
     - name: Upload SARIF to GitHub Code Scanning

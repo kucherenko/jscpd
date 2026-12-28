@@ -6,6 +6,24 @@ const reportName = process.argv[3] || "jscpd-report";
 const reportPath = path.join(outputDir, `${reportName}.json`);
 const sarifPath = path.join(outputDir, `${reportName}.sarif`);
 
+// A run that could not write a report leaves the one of an earlier run in a
+// reused output folder. `--before` prints which files are there before the
+// run, REPORTS_BEFORE brings that back, and an unchanged file is not read.
+function fileId(file) {
+  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
+}
+
+if (process.argv[4] === "--before") {
+  console.log(JSON.stringify([fileId(reportPath), fileId(sarifPath)]));
+  process.exit(0);
+}
+
+// Empty when the run step did not start, so whatever is there is old.
+const before = process.env.REPORTS_BEFORE;
+const [jsonBefore, sarifBefore] = before ? JSON.parse(before) : [];
+const isNew = (file, id) => before && fileId(file) !== "" && fileId(file) !== id;
+
 const defaults = {
   "duplication-percentage": "0",
   "clones-found": "0",
@@ -26,6 +44,16 @@ function setOutput(name, value) {
 }
 
 try {
+  if (fs.existsSync(reportPath) && !isNew(reportPath, jsonBefore)) {
+    console.log(
+      `::warning::jscpd did not write ${reportPath} in this run, the file there is from an earlier one: the outputs are zeros.`,
+    );
+    for (const [name, value] of Object.entries(defaults)) {
+      setOutput(name, value);
+    }
+    process.exit(0);
+  }
+
   if (!fs.existsSync(reportPath)) {
     console.log(`jscpd report not found at ${reportPath}, using defaults`);
     // Not silent: a reportName in .jscpd.json renames the files this step
@@ -58,7 +86,7 @@ try {
   setOutput("total-lines", String(total.lines ?? 0));
   setOutput("files-count", String(total.sources ?? 0));
   setOutput("report-path", outputDir);
-  setOutput("sarif-path", fs.existsSync(sarifPath) ? sarifPath : "");
+  setOutput("sarif-path", isNew(sarifPath, sarifBefore) ? sarifPath : "");
 } catch (err) {
   console.log(`Error parsing jscpd report: ${err.message}`);
   for (const [name, value] of Object.entries(defaults)) {

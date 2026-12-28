@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::IsTerminal;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use super::cli::{DeadCodeSetting, IdentifierMatching};
 use cpd_core::summary::SummaryMetric;
@@ -565,31 +565,59 @@ pub fn report_name_problem(name: &str) -> Option<String> {
     None
 }
 
-/// Whether a report folder lies in a `.git` folder, by its own text or
-/// through a link. git runs what files in there say, so a config file,
-/// which comes with the scanned repository, may not send reports to it.
-pub fn is_inside_git_dir(dir: &std::path::Path) -> bool {
-    let names_git = |path: &std::path::Path| {
+/// Whether a report folder lies in a git folder, by its own text or through
+/// a link, or can't be told from one because a link in it is broken. git runs
+/// what files in there say, so a config file, which comes with the scanned
+/// repository, may not send reports to it.
+pub fn is_inside_git_dir(dir: &Path) -> bool {
+    let names_git = |path: &Path| {
         path.components()
             .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
     };
     if names_git(dir) {
         return true;
     }
-    let Ok(dir) = std::path::absolute(dir) else {
-        return false;
+    // An empty path is the working directory, and `absolute` refuses it.
+    let dir = std::path::absolute(Path::new(".").join(dir));
+    let Some(real) = dir.ok().and_then(|dir| resolve(&dir)) else {
+        return true;
     };
-    // The folder may not exist yet: its nearest existing parent tells where
-    // links lead. `.git` can be a link itself, to a folder of another name.
-    dir.ancestors()
-        .find_map(|parent| parent.canonicalize().ok())
-        .is_some_and(|real| {
-            names_git(&real)
-                || dir
-                    .ancestors()
-                    .filter_map(|parent| parent.join(".git").canonicalize().ok())
-                    .any(|git| real.starts_with(git))
-        })
+    // A worktree, a submodule and a bare repository keep the git folder under
+    // another name, so it is known by its content. A checkout can lie inside
+    // a bare repository: from its root up there is nothing to protect.
+    names_git(&real)
+        || real
+            .ancestors()
+            .take_while(|parent| parent.join(".git").symlink_metadata().is_err())
+            .any(is_git_dir)
+}
+
+/// Where an absolute path leads once its missing folders are made, step by
+/// step as the system walks it: a `..` leaves the target of a link, not the
+/// link. `None` when a link on the way is broken, since a missing folder made
+/// later could mend it.
+fn resolve(path: &Path) -> Option<PathBuf> {
+    let mut real = PathBuf::new();
+    for part in path.components() {
+        if part == Component::ParentDir {
+            real.pop();
+            continue;
+        }
+        real.push(part);
+        match real.canonicalize() {
+            Ok(target) => real = target,
+            Err(_) if real.is_symlink() => return None,
+            Err(_) => {}
+        }
+    }
+    Some(real)
+}
+
+/// The test git itself uses, with the `commondir` file of a worktree.
+fn is_git_dir(dir: &Path) -> bool {
+    dir.join("HEAD").symlink_metadata().is_ok()
+        && (dir.join("commondir").is_file()
+            || dir.join("objects").is_dir() && dir.join("refs").is_dir())
 }
 
 #[cfg(test)]
@@ -602,19 +630,46 @@ mod git_dir_tests {
         for dir in [".git", ".git/x/../../report", "a/.GIT/hooks"] {
             assert!(is_inside_git_dir(Path::new(dir)), "{dir}");
         }
-        for dir in ["report", "../reports", ".github/report", "x.git/report"] {
+        for dir in ["", "report", "../reports", ".github/report", "x.git/report"] {
             assert!(!is_inside_git_dir(Path::new(dir)), "{dir}");
         }
         #[cfg(unix)]
         {
-            let root = crate::testing::project(&[(".git/HEAD", "")]);
-            std::os::unix::fs::symlink(".git", root.join("report")).unwrap();
-            assert!(is_inside_git_dir(&root.join("report")));
-            assert!(is_inside_git_dir(&root.join("report/new/deep")));
+            use std::os::unix::fs::symlink;
+            let root = crate::testing::project(&[
+                (".git/HEAD", ""),
+                (".git/objects/x", ""),
+                (".git/refs/x", ""),
+                ("worktree/HEAD", ""),
+                ("worktree/commondir", ""),
+                ("bare/HEAD", ""),
+                ("bare/objects/x", ""),
+                ("bare/refs/x", ""),
+                ("bare/checkout/.git", "gitdir: ../worktrees/checkout"),
+            ]);
+            symlink(".git", root.join("report")).unwrap();
+            symlink("worktree", root.join("linked")).unwrap();
+            // Broken until a run makes the folder `missing`.
+            symlink("missing/../.git/refs", root.join("later")).unwrap();
+            let inside = |dir: &str| is_inside_git_dir(&root.join(dir));
+            for dir in [
+                "report",
+                "report/new/deep",
+                "missing/../report/refs/heads",
+                "missing/../later",
+                "linked",
+                "linked/new",
+                "bare/hooks",
+            ] {
+                assert!(inside(dir), "{dir}");
+            }
+            for dir in ["other", "missing/../other", "bare/checkout/report"] {
+                assert!(!inside(dir), "{dir}");
+            }
             std::fs::rename(root.join(".git"), root.join("metadata")).unwrap();
-            std::os::unix::fs::symlink("metadata", root.join(".git")).unwrap();
-            assert!(is_inside_git_dir(&root.join("report/new")));
-            assert!(!is_inside_git_dir(&root.join("other")));
+            symlink("metadata", root.join(".git")).unwrap();
+            assert!(inside("report/new"));
+            assert!(!inside("other"));
             std::fs::remove_dir_all(&root).ok();
         }
     }

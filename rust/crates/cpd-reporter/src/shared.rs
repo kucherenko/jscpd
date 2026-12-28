@@ -813,6 +813,9 @@ pub fn write_report_file_with(
 /// scanned repository can commit a link where jscpd writes, so a link at
 /// `path` is replaced, never followed: its target may be a file git or a
 /// shell runs. A run stopped halfway leaves the old file whole.
+///
+/// On Windows a regular file is written in place: a new file would take the
+/// access rules of the folder, and open up a report kept private.
 pub fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
@@ -821,6 +824,19 @@ pub fn replace_file(
         .ok()
         .filter(std::fs::Metadata::is_file)
         .map(|old| old.permissions());
+    #[cfg(windows)]
+    if old.is_some() {
+        use std::os::windows::fs::OpenOptionsExt;
+        // Opens a link put there since the check above, not its target.
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let file = OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        let mut out = BufWriter::new(file);
+        return write(&mut out).and_then(|()| out.flush());
+    }
     let (temporary, file) = temporary_beside(path, old.as_ref())?;
     let mut out = BufWriter::new(file);
     let written = write(&mut out)
@@ -1200,6 +1216,7 @@ mod replace_file_tests {
     use super::replace_file;
     use std::io::Write;
 
+    #[cfg(not(windows))]
     #[test]
     fn a_failed_write_keeps_the_old_file_and_leaves_no_temporary_one() {
         let dir = super::fixtures::tmp_dir("replace-failed");
@@ -1249,6 +1266,31 @@ mod replace_file_tests {
         })
         .unwrap();
         assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_replaced_file_keeps_its_access_rules() {
+        let dir = super::fixtures::tmp_dir("replace-acl");
+        let path = dir.join("report.csv");
+        std::fs::write(&path, "a longer old report").unwrap();
+        let icacls = |args: &[&str]| {
+            let out = std::process::Command::new("icacls")
+                .arg(&path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        let inherited = icacls(&[]);
+        let user = std::env::var("USERNAME").unwrap();
+        icacls(&["/inheritance:r", "/grant:r", &format!("{user}:F")]);
+        let private = icacls(&[]);
+        assert_ne!(private, inherited);
+        replace_file(&path, |out| out.write_all(b"new")).unwrap();
+        assert_eq!(icacls(&[]), private);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
     }
 }
