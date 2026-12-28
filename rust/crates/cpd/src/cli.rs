@@ -824,6 +824,7 @@ pub struct ConfigFile {
     pub ignore_literals: Option<bool>,
     #[serde(alias = "ignore-annotations")]
     pub ignore_annotations: Option<bool>,
+    #[serde(alias = "markdown-prose")]
     pub markdown_prose: Option<bool>,
     #[serde(alias = "formats-exts")]
     pub formats_exts: Option<String>,
@@ -1269,6 +1270,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignore-identifiers",
     "ignore-literals",
     "ignore-annotations",
+    "markdown-prose",
     "no-gitignore",
     "follow-symlinks",
     "skip-local",
@@ -2866,6 +2868,8 @@ mod tests {
         assert!(!no_prose(&[], "{}"));
         assert!(!no_prose(&[], r#"{"markdownProse": true}"#));
         assert!(no_prose(&[], r#"{"markdownProse": false}"#));
+        assert!(no_prose(&[], r#"{"markdown-prose": false}"#));
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"markdown-prose"));
         assert!(no_prose(&["--no-prose"], "{}"));
         assert!(no_prose(&["--no-prose"], r#"{"markdownProse": true}"#));
     }

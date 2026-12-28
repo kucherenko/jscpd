@@ -8,7 +8,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### New Features
 
-- **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. Prose stays on by default. ([#1004](https://github.com/kucherenko/jscpd/issues/1004))
+- **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. The percentage can go up, since the prose leaves the total too. Prose stays on by default. By [@leninworld](https://github.com/leninworld). ([#1004](https://github.com/kucherenko/jscpd/issues/1004), [#1438](https://github.com/kucherenko/jscpd/pull/1438))
 
 ### Security
 

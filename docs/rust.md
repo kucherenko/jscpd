@@ -504,6 +504,8 @@ jscpd --no-prose --threshold 5 .
 
 A file without blocks is then not analyzed, and the lines and tokens of the prose are not counted. A fence of Markdown (` ```md `) is left out like the prose around it. jscpd reads a fence as a block only when it starts in the first column and is closed; any other, such as one indented in a list item, is part of the prose. `--min-lines` and `--max-lines` still count every line: those of the whole file, and for `--min-lines` those between the first and the last line of a clone that spans several fences.
 
+The prose leaves the total line count too, so the percentage can go up when most of the duplication is in code. Check your `--threshold` after you turn `--no-prose` on. See [`fixtures/no-prose-demo`](../fixtures/no-prose-demo/README.md) for a runnable example.
+
 ### Ignoring source regions
 
 Use `--ignore-pattern` (or `ignorePattern` in `.jscpd.json`) when only part of a file should be excluded. Each regular expression is matched against the raw source text before tokenization, and tokens that overlap a match are omitted from clone detection. This matches the v4 behavior; v5 uses [Rust regex syntax](https://docs.rs/regex/latest/regex/#syntax), which does not support look-around or backreferences. A pattern that fails to compile is skipped with a warning. Files with Windows line endings (CRLF) are matched at the same positions as any other; see [`fixtures/crlf-demo`](../fixtures/crlf-demo/README.md).
