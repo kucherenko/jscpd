@@ -573,13 +573,23 @@ pub fn is_inside_git_dir(dir: &std::path::Path) -> bool {
         path.components()
             .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
     };
+    if names_git(dir) {
+        return true;
+    }
+    let Ok(dir) = std::path::absolute(dir) else {
+        return false;
+    };
     // The folder may not exist yet: its nearest existing parent tells where
-    // links lead.
-    names_git(dir)
-        || dir
-            .ancestors()
-            .find_map(|parent| parent.canonicalize().ok())
-            .is_some_and(|real| names_git(&real))
+    // links lead. `.git` can be a link itself, to a folder of another name.
+    dir.ancestors()
+        .find_map(|parent| parent.canonicalize().ok())
+        .is_some_and(|real| {
+            names_git(&real)
+                || dir
+                    .ancestors()
+                    .filter_map(|parent| parent.join(".git").canonicalize().ok())
+                    .any(|git| real.starts_with(git))
+        })
 }
 
 #[cfg(test)]
@@ -601,6 +611,10 @@ mod git_dir_tests {
             std::os::unix::fs::symlink(".git", root.join("report")).unwrap();
             assert!(is_inside_git_dir(&root.join("report")));
             assert!(is_inside_git_dir(&root.join("report/new/deep")));
+            std::fs::rename(root.join(".git"), root.join("metadata")).unwrap();
+            std::os::unix::fs::symlink("metadata", root.join(".git")).unwrap();
+            assert!(is_inside_git_dir(&root.join("report/new")));
+            assert!(!is_inside_git_dir(&root.join("other")));
             std::fs::remove_dir_all(&root).ok();
         }
     }

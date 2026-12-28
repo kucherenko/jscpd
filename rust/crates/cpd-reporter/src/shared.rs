@@ -817,14 +817,18 @@ pub fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let (temporary, file) = temporary_beside(path)?;
+    let old = std::fs::symlink_metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_file)
+        .map(|old| old.permissions());
+    let (temporary, file) = temporary_beside(path, old.as_ref())?;
     let mut out = BufWriter::new(file);
     let written = write(&mut out)
         // Dropping the writer would hide the error of the last write.
         .and_then(|()| out.flush())
-        .and_then(|()| match std::fs::symlink_metadata(path) {
-            Ok(old) if old.is_file() => std::fs::set_permissions(&temporary, old.permissions()),
-            _ => Ok(()),
+        .and_then(|()| match old {
+            Some(old) => std::fs::set_permissions(&temporary, old),
+            None => Ok(()),
         });
     // Windows does not rename a file that is still open.
     drop(out);
@@ -837,17 +841,26 @@ pub fn replace_file(
 
 /// A new file in the folder of `path`. `create_new` refuses a name that is
 /// taken, by a link too, so a link committed under a guessed name is passed
-/// over.
-fn temporary_beside(path: &Path) -> std::io::Result<(std::path::PathBuf, File)> {
+/// over. The file starts with no more access than `old`, the permissions of
+/// the file it replaces: a private report stays private while it is written.
+fn temporary_beside(
+    path: &Path,
+    old: Option<&std::fs::Permissions>,
+) -> std::io::Result<(std::path::PathBuf, File)> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if let Some(old) = old {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        options.mode(old.mode() & 0o777);
+    }
+    #[cfg(not(unix))]
+    let _ = old;
     let mut attempt = 0u32;
     loop {
         let name = format!(".jscpd-{}-{attempt}.tmp", std::process::id());
         let temporary = path.with_file_name(name);
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-        {
+        match options.open(&temporary) {
             Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt < 1000 => attempt += 1,
             opened => return opened.map(|file| (temporary, file)),
         }
@@ -1216,6 +1229,27 @@ mod replace_file_tests {
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "report");
         assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_file_is_private_while_it_is_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = super::fixtures::tmp_dir("replace-private");
+        let path = dir.join("report.csv");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let mode =
+            |file: &std::path::Path| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        replace_file(&path, |out| {
+            for entry in std::fs::read_dir(&dir)? {
+                assert_eq!(mode(&entry?.path()), 0o600);
+            }
+            out.write_all(b"new")
+        })
+        .unwrap();
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
     }
 }
 

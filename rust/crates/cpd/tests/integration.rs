@@ -6297,9 +6297,14 @@ fn no_report_is_written_through_a_link() {
     ];
     // The first pass shows which files the reports are; each of them is then
     // a link to the same target.
-    for args in runs {
-        run(args);
-    }
+    let run_all = || {
+        for args in runs {
+            let out = run(args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+        }
+    };
+    run_all();
     let files: Vec<PathBuf> = std::fs::read_dir(&report)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -6311,9 +6316,7 @@ fn no_report_is_written_through_a_link() {
         std::fs::remove_file(file).unwrap();
         std::os::unix::fs::symlink(&target, file).unwrap();
     }
-    for args in runs {
-        run(args);
-    }
+    run_all();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
     for file in &files {
         let meta = std::fs::symlink_metadata(file).unwrap();
@@ -6341,6 +6344,21 @@ fn only_the_flag_can_send_reports_into_a_git_folder() {
             .output()
             .expect("failed to run cpd")
     };
+    // From inside `.git`, a folder that doesn't exist yet has no `.git` in
+    // its own path.
+    std::fs::write(
+        root.join(".git/.jscpd.json"),
+        r#"{"reporters": ["json"], "output": "report"}"#,
+    )
+    .unwrap();
+    let inside = Command::new(cpd_bin())
+        .arg("../a.js")
+        .current_dir(root.join(".git"))
+        .output()
+        .expect("failed to run cpd");
+    assert!(!inside.status.success());
+    assert!(!root.join(".git/report").exists());
+
     let refused = run(&["."]);
     let stderr = String::from_utf8_lossy(&refused.stderr);
     assert_eq!(refused.status.code(), Some(1), "{stderr}");
