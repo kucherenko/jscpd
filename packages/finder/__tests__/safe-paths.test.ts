@@ -1,5 +1,5 @@
 import {describe, it, expect, beforeEach, afterEach} from 'vitest';
-import {lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'fs';
+import {chmodSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync} from 'fs';
 import {tmpdir} from 'os';
 import {join} from 'path';
 import {isPluginName, replaceFileSync} from '../src';
@@ -41,5 +41,14 @@ describe('replaceFileSync', () => {
     expect(readFileSync(target, 'utf8')).toBe('mine');
     expect(readFileSync(path, 'utf8')).toBe('report');
     expect(lstatSync(path).isSymbolicLink()).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32')('keeps the permissions of a private file', () => {
+    const path = join(dir, 'report.csv');
+    writeFileSync(path, 'old');
+    chmodSync(path, 0o600);
+    replaceFileSync(path, 'new');
+    expect(lstatSync(path).mode & 0o777).toBe(0o600);
+    expect(readFileSync(path, 'utf8')).toBe('new');
   });
 });
