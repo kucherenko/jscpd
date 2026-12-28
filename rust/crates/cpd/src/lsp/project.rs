@@ -455,6 +455,14 @@ mod tests {
     }
 
     #[test]
+    fn ignore_add_on_the_server_adds_to_a_project_configs_ignore() {
+        let dir = config_dir("ignore-add", r#"{"ignore": ["a"]}"#);
+        let project = project_of(&dir, Some(&dir), &["--ignore", "x", "--ignore-add", "b"]);
+        assert_eq!(project.options.ignore, ["a", "b"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn a_config_that_is_not_an_object_is_left_out() {
         let dir = config_dir("not-object", "[1, 2]");
         let project = project_of(&dir, Some(&dir), &["--min-tokens", "33"]);

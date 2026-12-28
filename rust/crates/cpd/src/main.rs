@@ -436,7 +436,11 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     }
     // The walk skips a glob that fails to compile: the files --ignore was to
     // leave out are scanned, and --pattern lets every file through.
-    let globs = opts.ignore.iter().map(|glob| ("--ignore", glob));
+    let (ignore, added) = opts.ignore.split_at(opts.ignore.len() - opts.ignore_added);
+    let globs = ignore
+        .iter()
+        .map(|glob| ("--ignore", glob))
+        .chain(added.iter().map(|glob| ("--ignore-add", glob)));
     for (flag, glob) in globs.chain(opts.pattern.iter().map(|glob| ("--pattern", glob))) {
         if let Err(e) = globset::Glob::new(glob) {
             eprintln!(
