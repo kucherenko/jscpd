@@ -75,6 +75,15 @@ describe('jscpd reporters', () => {
     });
   });
 
+  describe('reporter names', () => {
+
+    it('should not load a reporter by path', async () => {
+      const log = (console.log as any);
+      await jscpd(['', '', pathToFixtures + '/clike/file2.c', '--reporters', '../../demo']);
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('not a package name'));
+    });
+  });
+
   describe('Console Full', () => {
     const loggedLines = (log: any): string[] =>
       log.mock.calls

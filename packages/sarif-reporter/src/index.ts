@@ -1,7 +1,7 @@
 import type {IClone, IOptions, IStatistic, ITokenLocation} from '@jscpd/core';
-import type {IReporter} from "@jscpd/finder";
+import {type IReporter, replaceFileSync} from "@jscpd/finder";
 import {join} from 'path';
-import {ensureDirSync, readJsonSync, writeFileSync} from "fs-extra";
+import {ensureDirSync, readJsonSync} from "fs-extra";
 import {green} from "colors/safe";
 import {SarifBuilder, SarifResultBuilder, SarifRuleBuilder, SarifRunBuilder} from "node-sarif-builder";
 
@@ -80,7 +80,7 @@ export default class SarifReporter implements IReporter {
       sarifBuilder.addRun(sarifRunBuilder);
       const sarifJsonString = sarifBuilder.buildSarifJsonString({ indent: false });
       ensureDirSync(this.options.output);
-      writeFileSync(path, sarifJsonString);
+      replaceFileSync(path, sarifJsonString);
 
       console.log(green(`SARIF report saved to ${path}`));
     }

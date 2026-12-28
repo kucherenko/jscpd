@@ -1,5 +1,6 @@
 import {getOption, IClone, IOptions, IStatistic} from "@jscpd/core";
-import {ensureDirSync, writeFileSync} from "fs-extra";
+import {ensureDirSync} from "fs-extra";
+import {replaceFileSync} from "../utils/replace-file";
 import {green} from "colors/safe";
 import {join} from "path";
 import {convertStatisticToArray} from "../utils/reports";
@@ -24,7 +25,7 @@ ${markdownTable([
     ])}
 `;
     ensureDirSync(getOption('output', this.options));
-    writeFileSync(getOption('output', this.options) + '/jscpd-report.md', report);
+    replaceFileSync(getOption('output', this.options) + '/jscpd-report.md', report);
     console.log(green(`Markdown report saved to ${join(this.options.output as string, 'jscpd-report.md')}`));
   }
 }

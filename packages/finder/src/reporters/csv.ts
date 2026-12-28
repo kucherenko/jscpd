@@ -1,6 +1,7 @@
 import {IReporter} from '..';
 import {getOption, IClone, IOptions, IStatistic} from "@jscpd/core";
-import {ensureDirSync, writeFileSync} from "fs-extra";
+import {ensureDirSync} from "fs-extra";
+import {replaceFileSync} from "../utils/replace-file";
 import {green} from "colors/safe";
 import {join} from "path";
 import {convertStatisticToArray} from "../utils/reports";
@@ -19,7 +20,7 @@ export class CSVReporter implements IReporter {
     ].map((arr) => arr.join(',')).join('\n');
 
     ensureDirSync(getOption('output', this.options));
-    writeFileSync(getOption('output', this.options) + '/jscpd-report.csv', report);
+    replaceFileSync(getOption('output', this.options) + '/jscpd-report.csv', report);
     console.log(green(`CSV report saved to ${join(this.options?.output as string, 'jscpd-report.csv')}`));
   }
 

@@ -1,7 +1,7 @@
 import {join} from 'path';
 import type {IClone, IOptions, IStatistic} from '@jscpd/core';
-import {IReporter, JsonReporter} from "@jscpd/finder";
-import {copySync, readJsonSync, writeFileSync} from "fs-extra";
+import {IReporter, JsonReporter, replaceFileSync} from "@jscpd/finder";
+import {copySync, readJsonSync} from "fs-extra";
 import {green, red} from "colors/safe";
 import * as pug from "pug";
 
@@ -19,8 +19,8 @@ export default class HtmlReporter implements IReporter {
       try {
         copySync(join(__dirname, '../public'), destination, {overwrite: true});
         const index = join(destination, 'index.html');
-        writeFileSync(index, result)
-        writeFileSync(join(destination, 'jscpd-report.json'),
+        replaceFileSync(index, result)
+        replaceFileSync(join(destination, 'jscpd-report.json'),
           JSON.stringify(json, null, '  ')
         );
         console.log(green(`HTML report saved to ${join(this.options.output, 'html/')}`));

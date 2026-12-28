@@ -1,5 +1,5 @@
-import {writeFileSync} from 'fs';
 import {ensureDirSync} from 'fs-extra';
+import {replaceFileSync} from '../utils/replace-file';
 import {IReporter} from '..';
 import {getOption, IClone, IOptions} from '@jscpd/core';
 import {escapeXml, getPath} from '../utils/reports';
@@ -32,7 +32,7 @@ export class XmlReporter implements IReporter {
 		xmlDoc += '</pmd-cpd>';
 
 		ensureDirSync(getOption('output', this.options));
-		writeFileSync(getOption('output', this.options) + '/jscpd-report.xml', xmlDoc);
+		replaceFileSync(getOption('output', this.options) + '/jscpd-report.xml', xmlDoc);
 		console.log(green(`XML report saved to ${join(this.options.output as string, 'jscpd-report.xml')}`));
 	}
 }

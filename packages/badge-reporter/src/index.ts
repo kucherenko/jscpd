@@ -1,9 +1,9 @@
 import {IClone, IOptions, IStatistic} from '@jscpd/core';
-import {IReporter} from "@jscpd/finder";
+import {IReporter, replaceFileSync} from "@jscpd/finder";
 import {badgen} from "badgen";
 import {join} from 'path';
-import {ensureDirSync, writeFileSync} from "fs-extra";
-import {green} from "colors/safe";
+import {ensureDirSync} from "fs-extra";
+import {green, yellow} from "colors/safe";
 
 export default class BadgeReporter implements IReporter {
   constructor(private options: IOptions) {
@@ -20,8 +20,14 @@ export default class BadgeReporter implements IReporter {
         ...badgeOptions
       });
       const path = badgeOptions.path ? badgeOptions.path : join(this.options.output, 'jscpd-badge.svg');
+      // The path comes from the config file of the scanned repository, and so
+      // does the text of the badge: together they could write a shell or git file.
+      if (!/\.svg$/i.test(path)) {
+        console.log(yellow(`warning: badge not saved, its path must end in .svg: ${path}`));
+        return;
+      }
       ensureDirSync(this.options.output);
-      writeFileSync(path, badge);
+      replaceFileSync(path, badge);
       console.log(green(`Badge saved to ${path}`));
     }
   }

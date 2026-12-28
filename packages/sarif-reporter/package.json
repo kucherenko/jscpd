@@ -49,13 +49,13 @@
     "url": "https://github.com/kucherenko/jscpd/issues"
   },
   "dependencies": {
+    "@jscpd/finder": "workspace:*",
     "colors": "^1.4.0",
     "fs-extra": "^11.3.6",
     "node-sarif-builder": "^5.0.0"
   },
   "devDependencies": {
     "@jscpd/core": "workspace:*",
-    "@jscpd/finder": "workspace:*",
     "@jscpd/tsconfig": "workspace:*",
     "@types/fs-extra": "^11.0.4",
     "@types/node": "^26.3.0",
