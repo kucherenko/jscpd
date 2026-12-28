@@ -6,6 +6,32 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## 5.5.0
 
+### Less memory, faster reports
+
+A scan needs about half the memory, and big repositories save even more. The clones and the reports are the same.
+
+| Peak memory | Before | After |
+|---|---|---|
+| PostHog, 91 million tokens, on a GitHub runner with 16 GB | does not fit | 3.5 GB |
+| Another project, 78,000 TypeScript files | 10.7 GB | 4.9 GB |
+
+| Time to scan PostHog and write the report | Before | After |
+|---|---|---|
+| `--reporters json` | 17.8 s | 16.3 s |
+| `--reporters xml` | 33.1 s | 26.3 s |
+| `--reporters sarif` | 35.6 s | 31.1 s |
+| `--reporters codeclimate` | 25.8 s | 21.9 s |
+
+What changed:
+
+- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
+
+- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1412](https://github.com/kucherenko/jscpd/pull/1412), thanks [@lkjsxc](https://github.com/lkjsxc))
+
 ### Security
 
 - **A scanned repository could make a report overwrite a file outside the report folder, and git then ran its command.** Reports were written through any link already at their path. A repository could commit `report/jscpd-report.csv` as a link into `.git` and choose part of the text through `.jscpd.json`, so the next `git status` after `jscpd .` ran a command of the repository's author. Reports, badges and the baseline now go to a new temporary file that is renamed into place, so a link is replaced and never followed. A config file can no longer set an `output` inside a `.git` folder; `--output` still can. Reported by Adam Palmer ([@adam-palmer1](https://github.com/adam-palmer1), [CWA Security](https://cwasec.com)). ([GHSA-x7fq-hvcv-7m6q](https://github.com/kucherenko/jscpd/security/advisories/GHSA-x7fq-hvcv-7m6q))
@@ -43,14 +69,6 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 - **`--ignore-identifiers` did not rename some JavaScript and TypeScript names.** A variable named `from`, `type`, `get`, `string`, `end` or `match` was kept as if it were a keyword, so it matched no other name and cut the clone: the same function with `[from, to]` in one file and `[first, last]` in the other was not found. Such a word is now renamed where it is a name and kept where it is a keyword, as in `import a from 'b'`. In JavaScript and TypeScript, `--ignore-annotations` now also drops a decorator with a name such as `@match`. ([#1430](https://github.com/kucherenko/jscpd/pull/1430), thanks [@abrahamguo](https://github.com/abrahamguo))
 
 ### Other
-
-- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
-
-- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
-
-- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
-
-- **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1412](https://github.com/kucherenko/jscpd/pull/1412), thanks [@lkjsxc](https://github.com/lkjsxc))
 
 - [`docs/monorepos.md`](../docs/monorepos.md) has an Nx recipe: a target per project and one at the root, the `inputs` and `outputs` that keep the Nx cache right, and a gate for new clones with `nx affected` and `--baseline-from-ref`. ([#1429](https://github.com/kucherenko/jscpd/pull/1429), thanks [@ds1s1s1](https://github.com/ds1s1s1))
 
