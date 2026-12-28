@@ -4,6 +4,20 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ---
 
+## Unreleased
+
+### Security
+
+- **A config file could still make jscpd write into a git folder.** 5.5.0 refuses an `output` inside `.git`, but `missing/../report` with `report` linked to `.git` passed when `missing` did not exist, and so did a link to the git folder of a worktree or of a repository made with `--separate-git-dir`, which has another name. jscpd now follows the path the way the system does and knows a git folder by its content. `baseline` had no such check, and `--changed` with `"baseline": ".git/config"` replaced that file. Only a config file is limited, `--output` and `--baseline` work as before. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+### Bug Fixes
+
+- **On Windows a report replaced in 5.5.0 lost its access rules.** The new file took those of the folder, so a report kept private became readable for everyone who can read the folder. A replaced report, badge or baseline keeps the rules of the old file now. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+- **The GitHub Action could show the numbers of an earlier run.** When jscpd could not write its report and the output folder still had an old one, the outputs came from the old file, and an old SARIF file was uploaded to code scanning. The Action now reads only the files this run wrote. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+---
+
 ## 5.5.0
 
 ### Less memory, faster reports
