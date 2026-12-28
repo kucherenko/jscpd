@@ -3,8 +3,8 @@
 use cpd_core::models::{CloneKind, CpdClone, Fragment, SimilarityMethod, StatRow, Statistics};
 use std::collections::BTreeMap;
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::Path;
 
 /// ANSI terminal styling that respects `--no-colors`.
@@ -804,12 +804,54 @@ pub fn write_report_file_with(
 ) -> Result<std::path::PathBuf, std::io::Error> {
     std::fs::create_dir_all(output_dir)?;
     let path = output_dir.join(filename);
-    let mut out = BufWriter::new(File::create(&path)?);
-    write(&mut out)?;
-    // Dropping the writer would hide the error of the last write.
-    out.flush()?;
+    replace_file(&path, write)?;
     print_saved_report(style, label, &path);
     Ok(path)
+}
+
+/// Write the file at `path` through a temporary file renamed into place. A
+/// scanned repository can commit a link where jscpd writes, so a link at
+/// `path` is replaced, never followed: its target may be a file git or a
+/// shell runs. A run stopped halfway leaves the old file whole.
+pub fn replace_file(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let (temporary, file) = temporary_beside(path)?;
+    let mut out = BufWriter::new(file);
+    let written = write(&mut out)
+        // Dropping the writer would hide the error of the last write.
+        .and_then(|()| out.flush())
+        .and_then(|()| match std::fs::symlink_metadata(path) {
+            Ok(old) if old.is_file() => std::fs::set_permissions(&temporary, old.permissions()),
+            _ => Ok(()),
+        });
+    // Windows does not rename a file that is still open.
+    drop(out);
+    written
+        .and_then(|()| std::fs::rename(&temporary, path))
+        .inspect_err(|_| {
+            let _ = std::fs::remove_file(&temporary);
+        })
+}
+
+/// A new file in the folder of `path`. `create_new` refuses a name that is
+/// taken, by a link too, so a link committed under a guessed name is passed
+/// over.
+fn temporary_beside(path: &Path) -> std::io::Result<(std::path::PathBuf, File)> {
+    let mut attempt = 0u32;
+    loop {
+        let name = format!(".jscpd-{}-{attempt}.tmp", std::process::id());
+        let temporary = path.with_file_name(name);
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+        {
+            Err(e) if e.kind() == ErrorKind::AlreadyExists && attempt < 1000 => attempt += 1,
+            opened => return opened.map(|file| (temporary, file)),
+        }
+    }
 }
 
 /// Print the opt-in blocks that follow a console-style report: the
@@ -1137,6 +1179,43 @@ mod path_tests {
     #[test]
     fn path_from_base_keeps_a_backslash_in_a_file_name() {
         assert_eq!(path_in_src(r"sub/a\b.ts"), r"src/sub/a\b.ts");
+    }
+}
+
+#[cfg(test)]
+mod replace_file_tests {
+    use super::replace_file;
+    use std::io::Write;
+
+    #[test]
+    fn a_failed_write_keeps_the_old_file_and_leaves_no_temporary_one() {
+        let dir = super::fixtures::tmp_dir("replace-failed");
+        let path = dir.join("report.csv");
+        std::fs::write(&path, "old").unwrap();
+        let failed = replace_file(&path, |out| {
+            out.write_all(b"half")?;
+            Err(std::io::Error::other("stopped"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn links_at_the_path_and_at_the_temporary_name_are_not_followed() {
+        let dir = super::fixtures::tmp_dir("replace-link");
+        let target = dir.join("target");
+        std::fs::write(&target, "mine").unwrap();
+        let path = dir.join("report.csv");
+        let guessed = dir.join(format!(".jscpd-{}-0.tmp", std::process::id()));
+        for link in [&path, &guessed] {
+            std::os::unix::fs::symlink(&target, link).unwrap();
+        }
+        replace_file(&path, |out| out.write_all(b"report")).unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "report");
+        assert!(!std::fs::symlink_metadata(&path).unwrap().is_symlink());
     }
 }
 
