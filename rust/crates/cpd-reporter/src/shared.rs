@@ -869,7 +869,9 @@ fn move_into_place(temporary: &Path, path: &Path, replaces_file: bool) -> std::i
         return std::fs::rename(temporary, path);
     }
     let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
-    let (replaced, replacement) = (wide(path), wide(temporary));
+    // The full form of a path has no limit of 260 characters.
+    let replaced = wide(&path.canonicalize()?);
+    let replacement = wide(&temporary.canonicalize()?);
     let null = std::ptr::null_mut();
     // SAFETY: both names end in a zero and outlive the call, and the other
     // pointers may be null.
@@ -1310,6 +1312,17 @@ mod replace_file_tests {
         .unwrap();
         assert_eq!(mode(&path), 0o600);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+    }
+
+    #[test]
+    fn a_file_at_a_long_path_is_replaced() {
+        let dir = super::fixtures::tmp_dir("replace-long").join("long-folder-name/".repeat(20));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("report.csv");
+        for content in ["first", "second"] {
+            replace_file(&path, |out| out.write_all(content.as_bytes())).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), content);
+        }
     }
 
     #[cfg(windows)]
