@@ -6,6 +6,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## Unreleased
 
+### New Features
+
+- **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. Prose stays on by default. ([#1004](https://github.com/kucherenko/jscpd/issues/1004))
+
 ### Security
 
 - **A config file could still make jscpd write into a git folder.** 5.5.0 refuses an `output` inside `.git`, but `missing/../report` with `report` linked to `.git` passed when `missing` did not exist, and so did a link to the git folder of a worktree or of a repository made with `--separate-git-dir`, which has another name. jscpd now follows the path the way the system does and knows a git folder by its content. `baseline` had no such check, and `--changed` with `"baseline": ".git/config"` replaced that file. Only a config file is limited, `--output` and `--baseline` work as before. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))

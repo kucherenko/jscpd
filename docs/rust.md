@@ -102,6 +102,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--ignore-identifiers[=MATCHING]` | | Treat identifiers as equal, so clones that differ only in variable, function or type names are found. Alone or as `=consistent`, two fragments match only when every name stands for one name on the other side; `=blind` lets any name match any other, in `--similarity` too, as jscpd 5.4 did. See [Type-2 clones](#type-2-clones-renamed-identifiers-literals-and-annotations) | off |
 | `--ignore-literals` | | Treat all string literals as equal and all numeric literals as equal | off |
 | `--ignore-annotations` | | Skip annotations and decorators (`@Name`, `@Name(...)`) before detection | off |
+| `--no-prose` | | Leave the prose of Markdown files out of detection and of the line and token counts. See [Markdown prose](#markdown-prose) | off |
 | `--max-gap-lines` | | Merge clones of one file pair separated by at most N unmatched lines in both files into one near-miss clone reported as `similar`. See [Type-3 clones](#type-3-clones-near-miss-merging-with---max-gap-lines) | 0 (off) |
 | `--similarity` | | Report pairs of functions whose structure is similar as `similar` clones: the share of subtrees their normalized syntax trees have in common reaches RATIO, a number in `(0, 1]`, 0.8 when the flag has no value. Covers JavaScript, TypeScript, Python, Java, Kotlin, Scala, C#, Go, Rust, C, C++, PHP, Ruby, Swift and Clojure, including the code blocks of Markdown files and the scripts of Vue, Svelte and Astro files. See [function similarity](#function-level-similarity-with---similarity) | off |
 | `--min-nodes` | | The fewest nodes of a normalized syntax tree a function needs for `--similarity` to compare it | 20 |
@@ -480,6 +481,7 @@ Options can also come from a `.jscpd.json` config file (camelCase keys; existing
   "ignoreIdentifiers": false,
   "ignoreLiterals": false,
   "ignoreAnnotations": false,
+  "markdownProse": true,
   "maxGapLines": 0,
   "gitignore": true,
   "mode": "mild"
@@ -491,6 +493,16 @@ Isolation groups use the nested-array form in the config file: `"skipIsolated": 
 The `boundaries` key holds rules that keep the code of a module, a folder, a file or a method out of other places; see [Boundaries](#boundaries).
 
 Config discovery order: `--config <path>` → `.jscpd.json` → `.config/jscpd.json` (the [dot-config convention](https://dot-config.github.io/), also accepts `.config/.jscpd.json`) → the `jscpd` key in `package.json`. A found config file that cannot be read or is not valid JSON is passed over with a warning for the next one in this order; when every config file found is broken, the run stops with exit code 1, as it does for a broken `--config` file. A `package.json` that is not valid JSON is only a warning, since it may hold no `jscpd` key.
+
+### Markdown prose
+
+A Markdown file is read as its prose, compared with other Markdown, and its blocks: each code fence and the YAML front matter is compared with the code of its own language. With `--no-prose` (or `"markdownProse": false` in `.jscpd.json`) only the blocks are read, so a gate on duplicated code does not count documentation:
+
+```bash
+jscpd --no-prose --threshold 5 .
+```
+
+A file without blocks is then not analyzed, and the lines and tokens of the prose are not counted. A fence of Markdown (` ```md `) is left out like the prose around it. jscpd reads a fence as a block only when it starts in the first column and is closed; any other, such as one indented in a list item, is part of the prose. `--min-lines` and `--max-lines` still count every line: those of the whole file, and for `--min-lines` those between the first and the last line of a clone that spans several fences.
 
 ### Ignoring source regions
 

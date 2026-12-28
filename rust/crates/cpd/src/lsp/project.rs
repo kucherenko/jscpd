@@ -292,6 +292,9 @@ fn cli_as_defaults(cli: &Cli, config: &ConfigFile) -> Cli {
     if config.format.is_some() {
         cli.format.clear();
     }
+    if config.markdown_prose.is_some() {
+        cli.no_prose = false;
+    }
     if config.mode.is_some() {
         cli.skip_comments = false;
     }
