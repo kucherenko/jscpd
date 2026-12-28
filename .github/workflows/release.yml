@@ -192,51 +192,38 @@ jobs:
       - name: Build
         run: pnpm build
 
-      - name: Publish packages
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          # changeset publish does not take --provenance; npm reads it from the
-          # environment (uses the job's id-token: write grant).
-          NPM_CONFIG_PROVENANCE: "true"
-        run: pnpm publish-packages
+      # Trusted publishing (OIDC) needs npm 11.5.1 or later. npm tries OIDC
+      # first and falls back to NODE_AUTH_TOKEN. Each package needs this
+      # repository and `release.yml` as its trusted publisher on npmjs.com.
+      - name: Update npm for trusted publishing
+        run: npm install -g npm@11.21.3
 
-      # `jscpd` ships from two lines (4.x TypeScript on this branch, 5.x Rust
-      # wrapper from `master`) and `changeset publish` always tags `latest`,
-      # stealing it from 5.x whenever a 4.x maintenance release goes out.
-      # Re-point `latest` at the newest 5.x on the registry and keep
-      # `latest-4` on the newest 4.x. The check reads the registry, not the
-      # repo, so it is correct no matter which branch published. (Same logic
-      # as npm-dist-tags.yml, which can be dispatched manually.)
-      - name: Keep jscpd `latest` on v5
+      # Publishes every package whose version is not on npm yet, so a rerun
+      # resumes a stopped release. `jscpd` also ships the 5.x line from
+      # `master`, which owns its `latest` tag: 4.x goes out under `latest-4`.
+      - name: Publish packages
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
-          versions=$(npm view jscpd versions --json)
-          newest() {
-            echo "$versions" | node -e "
-              let d=''; process.stdin.on('data',c=>d+=c); process.stdin.on('end',()=>{
-                const major = process.argv[1];
-                const vs = JSON.parse(d)
-                  .filter(v => v.startsWith(major + '.') && !v.includes('-'))
-                  .sort((a, b) => {
-                    const pa = a.split('.').map(Number), pb = b.split('.').map(Number);
-                    return (pa[0]-pb[0]) || (pa[1]-pb[1]) || (pa[2]-pb[2]);
-                  });
-                process.stdout.write(vs[vs.length-1] || '');
-              })" "$1"
-          }
-          v5=$(newest 5)
-          v4=$(newest 4)
-          current=$(npm dist-tag ls jscpd | awk -F': ' '/^latest:/{print $2}')
-          echo "current latest=$current, newest v5=$v5, newest v4=$v4"
-          if [ -n "$v4" ]; then
-            npm dist-tag add "jscpd@$v4" latest-4
-          fi
-          if [ -n "$v5" ] && [ "$current" != "$v5" ]; then
-            npm dist-tag add "jscpd@$v5" latest
-          fi
+          mkdir -p "$RUNNER_TEMP/tarballs"
+          for dir in packages/core packages/tokenizer packages/finder packages/*/ apps/*/; do
+            dir="${dir%/}"
+            [ "$(node -p "require('./$dir/package.json').private || false")" = "true" ] && continue
+            name=$(node -p "require('./$dir/package.json').name")
+            version=$(node -p "require('./$dir/package.json').version")
+            file="$RUNNER_TEMP/tarballs/$(echo "$name" | tr -d '@' | tr '/' '-')-$version.tgz"
+            if [ -f "$file" ] || npm view "$name@$version" version >/dev/null 2>&1; then
+              echo "$name@$version is published"
+              continue
+            fi
+            tag=latest
+            if [ "$name" = "jscpd" ]; then
+              tag=latest-4
+            fi
+            # pnpm replaces the workspace: versions of the dependencies.
+            (cd "$dir" && pnpm pack --pack-destination "$RUNNER_TEMP/tarballs")
+            npm publish "$file" --access public --provenance --tag "$tag"
+          done
           npm dist-tag ls jscpd
 
   # ─── GitHub release ──────────────────────────────────────────────
