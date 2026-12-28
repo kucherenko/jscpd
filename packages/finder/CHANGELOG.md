@@ -1,5 +1,17 @@
 # @jscpd/finder
 
+## 4.3.1
+
+### Patch Changes
+
+- 7cb3534: Security: the `.jscpd.json` or `package.json` of a scanned repository could run its author's code.
+  
+  - `reporters` and `store` accept only package names. A name with a path in it made jscpd load a JavaScript file from the scanned repository. Reported by Adam Palmer (@adam-palmer1, CWA Security, https://cwasec.com), GHSA-5hqx-2736-gjcr.
+  - Reports are written to a new temporary file that is renamed into place, so a link at the path of a report is replaced and never followed. Reported by Adam Palmer (@adam-palmer1, CWA Security, https://cwasec.com), GHSA-x7fq-hvcv-7m6q.
+  - The `path` of the badge must end in `.svg`.
+- 94f027d: Align clone fragments with the reported line numbers: a clone range can start mid-line and end just after a line terminator, so reporters rendered a truncated first line and a trailing empty line. The displayed fragment is now snapped to whole lines; token ranges, clone locations and statistics are unchanged. ([#916](https://github.com/kucherenko/jscpd/pull/916))
+- b33f6b9: Fix file discovery on Windows when paths use native separators. `fast-glob` treats a backslash as an escape character, so a scan path or ignore pattern containing `\` — whether typed by the user (`D:\project\src`) or produced by `path.join()` / `path.resolve()` — silently matched nothing and jscpd reported no files. Separators are now normalized to `/` before patterns reach `fast-glob`; POSIX behaviour is unchanged, since a backslash is a legal filename character there. ([#602](https://github.com/kucherenko/jscpd/issues/602))
+
 ## 4.3.0
 
 ### Minor Changes

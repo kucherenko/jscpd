@@ -6,16 +6,15 @@ import { buildClone } from './helpers/clone-builder';
 
 vi.mock('fs-extra', () => ({
   ensureDirSync: vi.fn(),
-  writeFileSync: vi.fn(),
   readFileSync: vi.fn(),
 }));
 
-vi.mock('fs', () => ({
-  writeFileSync: vi.fn(),
+vi.mock('../src/utils/replace-file', () => ({
+  replaceFileSync: vi.fn(),
 }));
 
-import { ensureDirSync, writeFileSync } from 'fs-extra';
-import { writeFileSync as fsWriteFileSync } from 'fs';
+import { ensureDirSync } from 'fs-extra';
+import { replaceFileSync } from '../src/utils/replace-file';
 
 function buildStatistic(): IStatistic {
   return {
@@ -210,7 +209,7 @@ describe('ConsoleFullReporter', () => {
 describe('CSVReporter', () => {
   beforeEach(() => {
     vi.mocked(ensureDirSync).mockClear();
-    vi.mocked(writeFileSync).mockClear();
+    vi.mocked(replaceFileSync).mockClear();
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -225,11 +224,11 @@ describe('CSVReporter', () => {
     expect(vi.mocked(ensureDirSync)).toHaveBeenCalledWith(options.output);
   });
 
-  it('calls writeFileSync with path ending in jscpd-report.csv', async () => {
+  it('calls replaceFileSync with path ending in jscpd-report.csv', async () => {
     const { CSVReporter } = await import('../src/reporters/csv');
     const reporter = new CSVReporter(options);
     reporter.report([buildClone()], buildStatistic());
-    const calls = vi.mocked(writeFileSync).mock.calls;
+    const calls = vi.mocked(replaceFileSync).mock.calls;
     expect(calls.some((c) => String(c[0]).endsWith('jscpd-report.csv'))).toBe(true);
   });
 });
@@ -237,7 +236,7 @@ describe('CSVReporter', () => {
 describe('JsonReporter', () => {
   beforeEach(() => {
     vi.mocked(ensureDirSync).mockClear();
-    vi.mocked(writeFileSync).mockClear();
+    vi.mocked(replaceFileSync).mockClear();
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -267,11 +266,11 @@ describe('JsonReporter', () => {
     expect(result.duplicates[0].tokens).toBe(68);
   });
 
-  it('calls writeFileSync with path ending in jscpd-report.json', async () => {
+  it('calls replaceFileSync with path ending in jscpd-report.json', async () => {
     const { JsonReporter } = await import('../src/reporters/json');
     const reporter = new JsonReporter(options);
     reporter.report([buildClone()], buildStatistic());
-    const calls = vi.mocked(writeFileSync).mock.calls;
+    const calls = vi.mocked(replaceFileSync).mock.calls;
     expect(calls.some((c) => String(c[0]).endsWith('jscpd-report.json'))).toBe(true);
   });
 });
@@ -279,7 +278,7 @@ describe('JsonReporter', () => {
 describe('MarkdownReporter', () => {
   beforeEach(() => {
     vi.mocked(ensureDirSync).mockClear();
-    vi.mocked(writeFileSync).mockClear();
+    vi.mocked(replaceFileSync).mockClear();
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -287,11 +286,11 @@ describe('MarkdownReporter', () => {
     vi.restoreAllMocks();
   });
 
-  it('calls writeFileSync with path ending in jscpd-report.md', async () => {
+  it('calls replaceFileSync with path ending in jscpd-report.md', async () => {
     const { MarkdownReporter } = await import('../src/reporters/markdown');
     const reporter = new MarkdownReporter(options);
     reporter.report([buildClone()], buildStatistic());
-    const calls = vi.mocked(writeFileSync).mock.calls;
+    const calls = vi.mocked(replaceFileSync).mock.calls;
     expect(calls.some((c) => String(c[0]).endsWith('jscpd-report.md'))).toBe(true);
   });
 });
@@ -299,7 +298,7 @@ describe('MarkdownReporter', () => {
 describe('XmlReporter', () => {
   beforeEach(() => {
     vi.mocked(ensureDirSync).mockClear();
-    vi.mocked(fsWriteFileSync).mockClear();
+    vi.mocked(replaceFileSync).mockClear();
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -307,19 +306,19 @@ describe('XmlReporter', () => {
     vi.restoreAllMocks();
   });
 
-  it('calls writeFileSync with path ending in jscpd-report.xml', async () => {
+  it('calls replaceFileSync with path ending in jscpd-report.xml', async () => {
     const { XmlReporter } = await import('../src/reporters/xml');
     const reporter = new XmlReporter(options);
     reporter.report([buildClone()]);
-    const calls = vi.mocked(fsWriteFileSync).mock.calls;
+    const calls = vi.mocked(replaceFileSync).mock.calls;
     expect(calls.some((c) => String(c[0]).endsWith('jscpd-report.xml'))).toBe(true);
   });
 
-  it('writeFileSync content contains <pmd-cpd>', async () => {
+  it('replaceFileSync content contains <pmd-cpd>', async () => {
     const { XmlReporter } = await import('../src/reporters/xml');
     const reporter = new XmlReporter(options);
     reporter.report([buildClone()]);
-    const calls = vi.mocked(fsWriteFileSync).mock.calls;
+    const calls = vi.mocked(replaceFileSync).mock.calls;
     const xmlCall = calls.find((c) => String(c[0]).endsWith('jscpd-report.xml'));
     expect(xmlCall).toBeDefined();
     expect(String(xmlCall![1])).toContain('<pmd-cpd>');

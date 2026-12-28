@@ -1,4 +1,5 @@
-import {ensureDirSync, writeFileSync} from 'fs-extra';
+import {ensureDirSync} from 'fs-extra';
+import {replaceFileSync} from '../utils/replace-file';
 import {getOption, IBlamedLines, IClone, IOptions, IStatistic, ITokenLocation} from '@jscpd/core';
 import {getPath} from '../utils/reports';
 import {green} from 'colors/safe';
@@ -48,7 +49,7 @@ export class JsonReporter implements IReporter {
   public report(clones: IClone[], statistic: IStatistic): void {
     const json = this.generateJson(clones, statistic);
     ensureDirSync(getOption('output', this.options));
-    writeFileSync(getOption('output', this.options) + '/jscpd-report.json', JSON.stringify(json, null, '  '));
+    replaceFileSync(getOption('output', this.options) + '/jscpd-report.json', JSON.stringify(json, null, '  '));
     console.log(green(`JSON report saved to ${join(this.options.output as string, 'jscpd-report.json')}`));
   }
 

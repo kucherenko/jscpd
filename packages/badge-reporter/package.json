@@ -1,6 +1,6 @@
 {
   "name": "@jscpd/badge-reporter",
-  "version": "4.2.5",
+  "version": "4.2.6",
   "description": "Reporter for jscpd. Generate a badges with copy/paste level.",
   "keywords": [
     "jscpd",

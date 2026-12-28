@@ -3,6 +3,7 @@ import {
   ConsoleReporter,
   CSVReporter,
   InFilesDetector,
+  isPluginName,
   JsonReporter,
   MarkdownReporter,
   SilentReporter,
@@ -36,6 +37,8 @@ export function registerReporters(options: IOptions, detector: InFilesDetector):
   options.reporters.forEach((reporter: string) => {
     if (reporter in reporters) {
       detector.registerReporter(new reporters[reporter](options));
+    } else if (!isPluginName(reporter)) {
+      console.log(yellow(`warning: reporter ${JSON.stringify(reporter)} skipped: it is not a package name`));
     } else {
       try {
         const reporterClass = require(`@jscpd/${reporter}-reporter`).default;

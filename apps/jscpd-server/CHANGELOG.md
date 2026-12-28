@@ -1,5 +1,21 @@
 # jscpd-server
 
+## 4.3.1
+
+### Patch Changes
+
+- 7cb3534: Security: the `.jscpd.json` or `package.json` of a scanned repository could run its author's code.
+  
+  - `reporters` and `store` accept only package names. A name with a path in it made jscpd load a JavaScript file from the scanned repository. Reported by Adam Palmer (@adam-palmer1, CWA Security, https://cwasec.com), GHSA-5hqx-2736-gjcr.
+  - Reports are written to a new temporary file that is renamed into place, so a link at the path of a report is replaced and never followed. Reported by Adam Palmer (@adam-palmer1, CWA Security, https://cwasec.com), GHSA-x7fq-hvcv-7m6q.
+  - The `path` of the badge must end in `.svg`.
+- Updated dependencies [7cb3534]
+- Updated dependencies [94f027d]
+- Updated dependencies [b33f6b9]
+  - @jscpd/finder@4.3.1
+  - @jscpd/html-reporter@4.2.6
+  - jscpd-sarif-reporter@4.2.6
+
 ## 4.3.0
 
 ### Minor Changes

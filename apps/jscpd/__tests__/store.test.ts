@@ -21,4 +21,11 @@ describe('getStore', () => {
     expect(mockError).toHaveBeenCalledWith(expect.stringContaining('nonexistent-store-xyz'));
     mockError.mockRestore();
   });
+
+  it('should not load a store by path', () => {
+    const mockError = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(getStore('../../demo')).toBeInstanceOf(MemoryStore);
+    expect(mockError).toHaveBeenCalledWith(expect.stringContaining('not a package name'));
+    mockError.mockRestore();
+  });
 });

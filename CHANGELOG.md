@@ -241,6 +241,23 @@ npm-only release: republished the `cpd` package so its `optionalDependencies` po
 
 ---
 
+## 4.3.1
+
+### Security
+
+The `.jscpd.json` or `package.json` of a scanned repository could run its author's code when you ran `jscpd .` in it. Update if you scan code you did not write.
+
+- **`reporters` and `store` could load JavaScript from the scanned repository.** A name with a path in it, such as `../../demo`, went into `require` as it was. Only package names are accepted now, others are skipped with a warning, in `jscpd-server` too. Reported by Adam Palmer ([@adam-palmer1](https://github.com/adam-palmer1), [CWA Security](https://cwasec.com)). ([GHSA-5hqx-2736-gjcr](https://github.com/kucherenko/jscpd/security/advisories/GHSA-5hqx-2736-gjcr))
+- **Reports were written through links.** A repository could commit `report/jscpd-report.csv` as a link to a file git or a shell runs. Reports now go to a new temporary file that is renamed into place, so a link is replaced and never followed. Reported by Adam Palmer. ([GHSA-x7fq-hvcv-7m6q](https://github.com/kucherenko/jscpd/security/advisories/GHSA-x7fq-hvcv-7m6q))
+- **The badge could be written to any file.** `reportersOptions.badge.path` must now end in `.svg`.
+
+### Bug Fixes
+
+- **jscpd found no files on Windows when a path had backslashes.** Paths and ignore patterns with `\` now work there. ([#602](https://github.com/kucherenko/jscpd/issues/602))
+- **The fragment of a clone started and ended in the middle of a line.** Reports now show whole lines. Line numbers and statistics stay the same. ([#916](https://github.com/kucherenko/jscpd/pull/916))
+
+---
+
 ## 4.3.0 — 2026-08-13
 
 ### New Features
