@@ -1,5 +1,8 @@
 import type {IClone, IOptions, IStatistic, ITokenLocation} from '@jscpd/core';
-import {type IReporter, replaceFileSync} from "@jscpd/finder";
+import type {IReporter} from "@jscpd/finder";
+// A relative path, so the build puts this one function into the bundle and the
+// package does not depend on the whole of `@jscpd/finder`.
+import {replaceFileSync} from "../../finder/src/utils/replace-file";
 import {join} from 'path';
 import {ensureDirSync, readJsonSync} from "fs-extra";
 import {green} from "colors/safe";

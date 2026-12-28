@@ -199,9 +199,6 @@ importers:
 
   packages/badge-reporter:
     dependencies:
-      '@jscpd/finder':
-        specifier: workspace:*
-        version: link:../finder
       badgen:
         specifier: ^3.3.2
         version: 3.3.2
@@ -215,6 +212,9 @@ importers:
       '@jscpd/core':
         specifier: workspace:*
         version: link:../core
+      '@jscpd/finder':
+        specifier: workspace:*
+        version: link:../finder
       '@jscpd/tsconfig':
         specifier: workspace:*
         version: link:../tsconfig
@@ -448,9 +448,6 @@ importers:
 
   packages/sarif-reporter:
     dependencies:
-      '@jscpd/finder':
-        specifier: workspace:*
-        version: link:../finder
       colors:
         specifier: ^1.4.0
         version: 1.4.0
@@ -464,6 +461,9 @@ importers:
       '@jscpd/core':
         specifier: workspace:*
         version: link:../core
+      '@jscpd/finder':
+        specifier: workspace:*
+        version: link:../finder
       '@jscpd/tsconfig':
         specifier: workspace:*
         version: link:../tsconfig
