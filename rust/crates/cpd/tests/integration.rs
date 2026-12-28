@@ -6366,5 +6366,16 @@ fn only_the_flag_can_send_reports_into_a_git_folder() {
     assert!(!root.join(".git/x").exists());
     assert!(run(&[".", "--output", ".git/x"]).status.success());
     assert!(root.join(".git/x/jscpd-report.json").is_file());
+
+    // --changed writes the baseline file without another flag.
+    let config = r#"{"reporters": ["silent"], "baseline": ".git/config"}"#;
+    std::fs::write(root.join(".jscpd.json"), config).unwrap();
+    std::fs::write(root.join(".git/config"), "mine").unwrap();
+    let refused = run(&[".", "--changed"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("baseline: "), "{stderr}");
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    let kept = std::fs::read_to_string(root.join(".git/config")).unwrap();
+    assert_eq!(kept, "mine");
     let _ = std::fs::remove_dir_all(&root);
 }

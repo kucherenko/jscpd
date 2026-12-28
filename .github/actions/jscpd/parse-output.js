@@ -9,8 +9,9 @@ const sarifPath = path.join(outputDir, `${reportName}.sarif`);
 // A run that could not write a report leaves the one of an earlier run in a
 // reused output folder. `--before` prints which files are there before the
 // run, REPORTS_BEFORE brings that back, and an unchanged file is not read.
+// `lstat`, because jscpd replaces a link and does not write through it.
 function fileId(file) {
-  const stat = fs.statSync(file, { bigint: true, throwIfNoEntry: false });
+  const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
   return stat ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
 }
 
@@ -31,7 +32,7 @@ const defaults = {
   "total-lines": "0",
   "files-count": "0",
   "report-path": outputDir,
-  "sarif-path": "",
+  "sarif-path": isNew(sarifPath, sarifBefore) ? sarifPath : "",
 };
 
 function setOutput(name, value) {
@@ -86,7 +87,7 @@ try {
   setOutput("total-lines", String(total.lines ?? 0));
   setOutput("files-count", String(total.sources ?? 0));
   setOutput("report-path", outputDir);
-  setOutput("sarif-path", isNew(sarifPath, sarifBefore) ? sarifPath : "");
+  setOutput("sarif-path", defaults["sarif-path"]);
 } catch (err) {
   console.log(`Error parsing jscpd report: ${err.message}`);
   for (const [name, value] of Object.entries(defaults)) {

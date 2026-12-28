@@ -520,7 +520,8 @@ runs:
 
         # The reports an earlier run left there, so that they are not taken
         # for those of this run
-        echo "reports-before=$(node "$GITHUB_ACTION_PATH/.github/actions/jscpd/parse-output.js" "$INPUT_OUTPUT" "$INPUT_REPORT_NAME" --before)" >> "$GITHUB_OUTPUT"
+        BEFORE=$(node "$GITHUB_ACTION_PATH/.github/actions/jscpd/parse-output.js" "$INPUT_OUTPUT" "$INPUT_REPORT_NAME" --before)
+        echo "reports-before=$BEFORE" >> "$GITHUB_OUTPUT"
 
         # Run the detection, capture exit code for threshold/exit-code handling
         # Post-steps use `if: always()` so they execute regardless of exit code

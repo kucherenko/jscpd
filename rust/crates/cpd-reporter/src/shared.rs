@@ -813,9 +813,6 @@ pub fn write_report_file_with(
 /// scanned repository can commit a link where jscpd writes, so a link at
 /// `path` is replaced, never followed: its target may be a file git or a
 /// shell runs. A run stopped halfway leaves the old file whole.
-///
-/// On Windows a regular file is written in place: a new file would take the
-/// access rules of the folder, and open up a report kept private.
 pub fn replace_file(
     path: &Path,
     write: impl FnOnce(&mut BufWriter<File>) -> std::io::Result<()>,
@@ -824,20 +821,8 @@ pub fn replace_file(
         .ok()
         .filter(std::fs::Metadata::is_file)
         .map(|old| old.permissions());
-    #[cfg(windows)]
-    if old.is_some() {
-        use std::os::windows::fs::OpenOptionsExt;
-        // Opens a link put there since the check above, not its target.
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let file = OpenOptions::new()
-            .write(true)
-            .truncate(true)
-            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)?;
-        let mut out = BufWriter::new(file);
-        return write(&mut out).and_then(|()| out.flush());
-    }
     let (temporary, file) = temporary_beside(path, old.as_ref())?;
+    let replaces_file = old.is_some();
     let mut out = BufWriter::new(file);
     let written = write(&mut out)
         // Dropping the writer would hide the error of the last write.
@@ -849,10 +834,59 @@ pub fn replace_file(
     // Windows does not rename a file that is still open.
     drop(out);
     written
-        .and_then(|()| std::fs::rename(&temporary, path))
+        .and_then(|()| move_into_place(&temporary, path, replaces_file))
         .inspect_err(|_| {
             let _ = std::fs::remove_file(&temporary);
         })
+}
+
+#[cfg(not(windows))]
+fn move_into_place(temporary: &Path, path: &Path, _replaces_file: bool) -> std::io::Result<()> {
+    std::fs::rename(temporary, path)
+}
+
+/// A renamed file has the access rules of its folder on Windows, which could
+/// open up a report kept private. `ReplaceFileW` gives it those of the file
+/// it replaces.
+#[cfg(windows)]
+fn move_into_place(temporary: &Path, path: &Path, replaces_file: bool) -> std::io::Result<()> {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn ReplaceFileW(
+            replaced: *const u16,
+            replacement: *const u16,
+            backup: *const u16,
+            flags: u32,
+            exclude: *mut c_void,
+            reserved: *mut c_void,
+        ) -> i32;
+    }
+
+    if !replaces_file {
+        return std::fs::rename(temporary, path);
+    }
+    let wide = |path: &Path| -> Vec<u16> { path.as_os_str().encode_wide().chain([0]).collect() };
+    let (replaced, replacement) = (wide(path), wide(temporary));
+    let null = std::ptr::null_mut();
+    // SAFETY: both names end in a zero and outlive the call, and the other
+    // pointers may be null.
+    let done = unsafe {
+        ReplaceFileW(
+            replaced.as_ptr(),
+            replacement.as_ptr(),
+            std::ptr::null(),
+            0,
+            null,
+            null,
+        )
+    };
+    match done {
+        0 => Err(std::io::Error::last_os_error()),
+        _ => Ok(()),
+    }
 }
 
 /// A new file in the folder of `path`. `create_new` refuses a name that is
@@ -870,8 +904,12 @@ fn temporary_beside(
         use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
         options.mode(old.mode() & 0o777);
     }
-    #[cfg(not(unix))]
-    let _ = old;
+    // Nobody else can open the file before it has the rules of the old one.
+    #[cfg(windows)]
+    if old.is_some() {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(0);
+    }
     let mut attempt = 0u32;
     loop {
         let name = format!(".jscpd-{}-{attempt}.tmp", std::process::id());
@@ -1216,7 +1254,6 @@ mod replace_file_tests {
     use super::replace_file;
     use std::io::Write;
 
-    #[cfg(not(windows))]
     #[test]
     fn a_failed_write_keeps_the_old_file_and_leaves_no_temporary_one() {
         let dir = super::fixtures::tmp_dir("replace-failed");
@@ -1285,8 +1322,8 @@ mod replace_file_tests {
             String::from_utf8_lossy(&out.stdout).into_owned()
         };
         let inherited = icacls(&[]);
-        let user = std::env::var("USERNAME").unwrap();
-        icacls(&["/inheritance:r", "/grant:r", &format!("{user}:F")]);
+        // Everyone, by the id that is the same in every language.
+        icacls(&["/grant", "*S-1-1-0:R"]);
         let private = icacls(&[]);
         assert_ne!(private, inherited);
         replace_file(&path, |out| out.write_all(b"new")).unwrap();

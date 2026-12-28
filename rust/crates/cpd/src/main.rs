@@ -461,8 +461,17 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     }
     if cli.output.is_none() && options::is_inside_git_dir(&opts.output_dir) {
         return Err(fatal(format!(
-            "output: {:?} is inside a .git folder or leads through a broken link, and a config file cannot send reports there; use another folder",
+            "output: {:?} is inside a .git folder, and a config file cannot send reports there; use another folder",
             opts.output_dir
+        )));
+    }
+    // --changed writes the baseline without --update-baseline.
+    if let Some(baseline) = &opts.baseline
+        && cli.baseline.is_none()
+        && options::is_inside_git_dir(baseline)
+    {
+        return Err(fatal(format!(
+            "baseline: {baseline:?} is inside a .git folder, and a config file cannot put it there; use another path"
         )));
     }
     Ok(opts)
