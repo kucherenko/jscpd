@@ -8,6 +8,7 @@
   "awk": {"awk":"2 files, 1 clones"},
   "basic": {"basic":"2 files, 1 clones"},
   "bicep": {"bicep":"2 files, 1 clones"},
+  "blood": {"blood":"2 files, 2 clones"},
   "brainfuck": {"brainfuck":"4 files, 4 clones"},
   "cfml": {"cfml":"2 files, 1 clones"},
   "cfscript": {"cfscript":"2 files, 1 clones"},

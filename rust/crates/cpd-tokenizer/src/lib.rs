@@ -1,3 +1,4 @@
+mod blood;
 pub mod embedded;
 pub mod formats;
 pub mod generic;
