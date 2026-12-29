@@ -802,6 +802,7 @@ pub struct ConfigFile {
     pub ignore_pattern: Option<Vec<String>>,
     #[serde(alias = "ignore")]
     pub ignore: Option<Vec<String>>,
+    #[serde(alias = "ignore-add")]
     pub ignore_add: Option<Vec<String>>,
     pub pattern: Option<String>,
     pub reporters: Option<Vec<String>>,
@@ -1300,6 +1301,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "formats-names",
     "cross-formats",
     "ignore-pattern",
+    "ignore-add",
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
@@ -4234,7 +4236,9 @@ mod tests {
             ["e", "b"]
         );
         assert_eq!(ignore(&["--ignore-add", "b"], "{}"), ["b"]);
+        assert_eq!(ignore(&[], r#"{"ignore-add": ["e"]}"#), ["e"]);
         assert!(KNOWN_CONFIG_FIELDS.contains(&"ignoreAdd"));
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"ignore-add"));
     }
 
     // Real-world config validation: db-ux-design-system/core-web pattern
