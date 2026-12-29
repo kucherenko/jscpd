@@ -117,6 +117,7 @@ The `edn` reporter writes every pair to `jscpd-report.edn`, the pairs a token cl
 
 ```bash
 jscpd fixtures/similarity-demo/renamed --similarity -r edn -o report
+cat report/jscpd-report.edn
 # {:candidates [
 #  {:score 1.0
 #   :language "python"

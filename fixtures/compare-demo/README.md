@@ -4,7 +4,7 @@ A billing module halfway through a port from Python to TypeScript. `python/` is 
 
 `--compare` pairs functions with the `--semantic` model, so download it once before running the commands below (CodeRankEmbed, 548 MB):
 
-```bash
+```bash needs=model
 jscpd --semantic-download
 ```
 
@@ -26,6 +26,9 @@ Run the commands from this directory. From the repository root, jscpd would also
 
 ```bash
 cd fixtures/compare-demo
+```
+
+```bash needs=model
 jscpd --compare python typescript
 ```
 
@@ -85,7 +88,7 @@ The file tables give each file's paired functions, the mean similarity of their 
 
 ## Every pair
 
-```bash
+```bash needs=model
 jscpd --compare python typescript -r console-full
 ```
 
@@ -117,7 +120,7 @@ The TypeScript tests are `it('line total sums quantity times price', () => …)`
 
 A `--pattern` that picks the test files of both languages compares the tests alone:
 
-```bash
+```bash needs=model
 jscpd --compare python typescript --pattern "**/{test_*.py,*.test.ts}"
 ```
 
@@ -141,7 +144,7 @@ Only in python (1):
 
 ## JSON and Markdown
 
-```bash
+```bash needs=model
 jscpd --compare python typescript -r json,markdown -o report
 ```
 
@@ -154,7 +157,7 @@ The JSON report has one entry per side (`path`, `functions`, `matched`, `percent
 
 ## Migration map
 
-```bash
+```bash needs=model
 jscpd --compare python typescript -r html -o report
 ```
 
@@ -167,7 +170,7 @@ Open `report/jscpd-compare.html` in a browser; it needs no network. The map open
 ## Without --compare
 
 ```bash
-jscpd .
+jscpd python typescript
 # Found 0 clones.
 ```
 

@@ -29,7 +29,7 @@ The model runs inside jscpd. jscpd downloads it once into the user cache
 directory (548 MB from huggingface.co) and checks it against its pinned
 SHA-256:
 
-```bash
+```bash needs=model
 jscpd --semantic-download
 ```
 
@@ -77,7 +77,7 @@ under it, so the default scan leaves them out. The closest pair of unrelated
 functions within one language in this demo scores 0.50, so a bar of 0.55
 reports both duplicates and nothing else:
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo --semantic --semantic-same-threshold 0.55
 # Found 10 clones.
 ```
@@ -86,7 +86,7 @@ jscpd fixtures/semantic-demo --semantic --semantic-same-threshold 0.55
 `isEmail` within one. jina-embeddings-v2-base-code, the other model jscpd
 runs, reports both pairs at its own default bars:
 
-```bash
+```bash needs=model
 jscpd --semantic-download jina-embeddings-v2-base-code
 jscpd fixtures/semantic-demo --semantic --semantic-model jina-embeddings-v2-base-code
 # Found 10 clones.
@@ -94,7 +94,7 @@ jscpd fixtures/semantic-demo --semantic --semantic-model jina-embeddings-v2-base
 
 ## Commands
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo
 # Found 0 clones.
 
@@ -114,7 +114,7 @@ jscpd fixtures/semantic-demo --semantic
 written twice in one language, `cross` for the rules written once per side.
 The default bars leave out the two same-language pairs, as described above:
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo --semantic --semantic-scope same
 # Found 0 clones.
 
@@ -128,7 +128,7 @@ jscpd fixtures/semantic-demo --semantic --semantic-scope cross
 Scanning the two halves as two paths with `--skip-local` gives the same
 pairs as `cross`, the code written once on each side:
 
-```bash
+```bash needs=model
 jscpd --semantic --skip-local fixtures/semantic-demo/backend fixtures/semantic-demo/frontend
 # Found 8 clones.
 ```
@@ -137,14 +137,14 @@ A stricter threshold keeps the closest pairs. It raises the bar within one
 language by the model's gap, 0.225 for CodeRankEmbed, to 0.825 here, and
 keeps the four pairs across languages that score 0.6 or more:
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo --semantic --semantic-threshold 0.6
 # Found 4 clones.
 ```
 
 For an agent, `-r ai` prints one line per pair:
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo --semantic -r ai
 # backend/src/feeds.rs:10-22 ~ frontend/src/lib/components/ArticleCard.svelte:typescript:7-16 [~0.55 semantic]
 ```
@@ -160,7 +160,7 @@ of the output says so. `--semantic-rebuild-cache` embeds all 38 functions
 again and replaces the cached vectors with the new ones; the run after it
 reads them from the cache again:
 
-```bash
+```bash needs=model
 jscpd fixtures/semantic-demo --semantic
 # Semantic clones (experimental): 38 functions, all embeddings cached (nomic-ai/CodeRankEmbed)
 # Found 8 clones.
@@ -195,7 +195,7 @@ API. Ollama has no copy of CodeRankEmbed, so the default model of an API is
 jina-embeddings-v2-base-code under its Ollama name, and it gives the same 10
 pairs as jscpd's own copy:
 
-```bash
+```bash needs=model
 ollama pull unclemusclez/jina-embeddings-v2-base-code
 jscpd fixtures/semantic-demo --semantic --semantic-url http://localhost:11434/v1
 # Found 10 clones.
@@ -206,7 +206,7 @@ the list that `jscpd --semantic-models` prints. Qwen3-Embedding-0.6B finds
 seven of the eight rules, all but the article preview, and no pair within
 one language:
 
-```bash
+```bash needs=model
 ollama pull qwen3-embedding:0.6b
 jscpd fixtures/semantic-demo --semantic --semantic-url http://localhost:11434/v1 --semantic-model qwen3-embedding:0.6b
 # Found 7 clones.
@@ -228,7 +228,7 @@ file keeps the other settings:
 }
 ```
 
-```bash
+```bash needs=model
 JSCPD_SEMANTIC_API_KEY=sk-… jscpd fixtures/semantic-demo --semantic-url https://api.openai.com/v1
 ```
 

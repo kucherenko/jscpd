@@ -21,9 +21,6 @@ jscpd fixtures/xml-report-demo --reporters xml,console --output report
 #    escapes/banner.js [5:28 - 18:2]
 # Found 1 clones.
 # XML report saved to report/jscpd-report.xml
-
-xmllint --noout report/jscpd-report.xml
-# (no output: the document is well-formed)
 ```
 
 Inside the report the escape and form-feed bytes are replaced by U+FFFD, the
