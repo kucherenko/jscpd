@@ -286,6 +286,8 @@ fn well_formed_tag_end(tag: &str) -> Option<usize> {
         }
         match b {
             b'>' => return Some(at),
+            // Another tag, such as the closing one.
+            b'<' if at > 0 => return None,
             b'"' | b'\'' if !tag[..at].trim_ascii_end().ends_with('=') => return None,
             _ => {}
         }
@@ -704,6 +706,7 @@ const x: number = 5;
         for body in [
             "\nlet a = 1;\n",
             "\nlet a = \"hello\";\n",
+            "\n// \"\nlet a = 1;\n",
             "\nlet a = \"\"; const f = () => 1;\n",
             "\nlet a = \" x\"; const f = () => 1;\n",
             "\nimport b from \"b\"; const a = \"x\"; if (a > b) f();\n",
