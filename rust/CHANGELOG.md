@@ -8,6 +8,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### New Features
 
+- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters and `--baseline` work as on files, and `--threshold` is compared with the percentage of duplicated tokens, since a minified bundle is one line. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280), [#1413](https://github.com/kucherenko/jscpd/pull/1413), thanks [@jssrom](https://github.com/jssrom))
+
 - **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. The percentage can go up, since the prose leaves the total too. Prose stays on by default. By [@leninworld](https://github.com/leninworld). ([#1004](https://github.com/kucherenko/jscpd/issues/1004), [#1438](https://github.com/kucherenko/jscpd/pull/1438))
 
 ### Security
