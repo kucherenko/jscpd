@@ -63,6 +63,9 @@ pub struct RunConfig {
     pub blind_identifiers: bool,
     pub ignore_literals: bool,
     pub ignore_annotations: bool,
+    /// Leave the prose of Markdown files out of detection and
+    /// of the line and token counts (`--no-prose`, issue #1004).
+    pub no_prose: bool,
     pub formats_exts: std::collections::HashMap<String, Vec<String>>,
     pub formats_names: std::collections::HashMap<String, Vec<String>>,
     pub pattern: Option<String>,
@@ -125,6 +128,7 @@ impl Default for RunConfig {
             blind_identifiers: false,
             ignore_literals: false,
             ignore_annotations: false,
+            no_prose: false,
             formats_exts: std::collections::HashMap::new(),
             formats_names: std::collections::HashMap::new(),
             pattern: None,
@@ -515,6 +519,7 @@ pub struct FilePreparer<'a> {
     names: Names,
     ignore_literals: bool,
     ignore_annotations: bool,
+    no_prose: bool,
     want_functions: bool,
     /// Read the units of test files too (see [`RunConfig::similarity_tests`]).
     function_tests: bool,
@@ -537,6 +542,12 @@ pub fn splits_blocks(format: &str) -> bool {
     MULTI_FORMAT_EXTS.contains(&format)
 }
 
+/// Whether [`tokenize_to_detection_maps`] reads a file of `format` as
+/// Markdown.
+fn is_markdown(format: &str) -> bool {
+    matches!(format, "markdown" | "md")
+}
+
 impl<'a> FilePreparer<'a> {
     pub fn new(config: &'a RunConfig) -> Self {
         Self {
@@ -553,6 +564,7 @@ impl<'a> FilePreparer<'a> {
             },
             ignore_literals: config.ignore_literals,
             ignore_annotations: config.ignore_annotations,
+            no_prose: config.no_prose,
             want_functions: config.similarity_threshold().is_some(),
             function_tests: config.similarity_tests,
             // Pre-compile code-level ignore regex patterns once for all
@@ -611,6 +623,7 @@ impl<'a> FilePreparer<'a> {
             ignore_identifiers: self.ignore_identifiers,
             ignore_literals: self.ignore_literals,
             ignore_annotations: self.ignore_annotations,
+            no_prose: self.no_prose,
             ignore_ranges: code_ranges,
             code_ignore_regexes: self.code_ignore_regexes.clone(),
             strip_types_formats: self.strip_types_formats.clone(),
@@ -668,7 +681,10 @@ impl<'a> FilePreparer<'a> {
             // display tokens of a component leave out code its blocks hold,
             // such as Astro's frontmatter, so the file stays when its blocks
             // reach the limit together.
-            let tokens = cpd_tokenizer::tokenizer::tokenize(format, content, self.mode);
+            let tokens = match self.no_prose && is_markdown(format) {
+                true => cpd_tokenizer::markdown::tokenize_markdown_code(content, self.mode),
+                false => cpd_tokenizer::tokenizer::tokenize(format, content, self.mode),
+            };
             let block_tokens: usize = maps.iter().map(|map| map.tokens.len()).sum();
             if tokens.len().max(block_tokens) < self.min_tokens {
                 let mut sources = vec![SourceStats::of(&SourceFile {

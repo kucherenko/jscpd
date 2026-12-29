@@ -5624,3 +5624,126 @@ fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A scanned repository can commit links where the reports go; no reporter
+/// writes through them (GHSA-x7fq-hvcv-7m6q).
+#[cfg(unix)]
+#[test]
+fn no_report_is_written_through_a_link() {
+    let root = std::env::temp_dir().join(format!("cpd-report-links-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let report = root.join("report");
+    std::fs::create_dir_all(&report).unwrap();
+    std::fs::write(root.join("a.js"), "const a = 1;\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(cpd_bin())
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("failed to run cpd")
+    };
+    let runs: [&[&str]; 3] = [
+        &[
+            ".",
+            "-r",
+            "json,csv,xml,html,markdown,sarif,badge,edn,codeclimate,openmetrics",
+        ],
+        &[".", "--dead-code", "-r", "json,csv,xml,html,markdown,sarif"],
+        &[".", "--dashboard", "-r", "json,html,markdown"],
+    ];
+    // The first pass shows which files the reports are; each of them is then
+    // a link to the same target.
+    let run_all = || {
+        for args in runs {
+            let out = run(args);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert!(out.status.success(), "{args:?}: {stderr}");
+        }
+    };
+    run_all();
+    let files: Vec<PathBuf> = std::fs::read_dir(&report)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(files.len() >= 15, "{files:?}");
+    let target = root.join("target");
+    std::fs::write(&target, "mine").unwrap();
+    for file in &files {
+        std::fs::remove_file(file).unwrap();
+        std::os::unix::fs::symlink(&target, file).unwrap();
+    }
+    run_all();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "mine");
+    for file in &files {
+        let meta = std::fs::symlink_metadata(file).unwrap();
+        assert!(meta.is_file(), "{} is still a link", file.display());
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The config file comes with the scanned repository, the flag does not.
+#[test]
+fn only_the_flag_can_send_reports_into_a_git_folder() {
+    let root = std::env::temp_dir().join(format!("cpd-report-in-git-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join("a.js"), "const a = 1;\n").unwrap();
+    std::fs::write(
+        root.join(".jscpd.json"),
+        r#"{"reporters": ["json"], "output": ".git/x"}"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        Command::new(cpd_bin())
+            .args(args)
+            .current_dir(&root)
+            .output()
+            .expect("failed to run cpd")
+    };
+    // From inside `.git`, a folder that doesn't exist yet has no `.git` in
+    // its own path.
+    std::fs::write(
+        root.join(".git/.jscpd.json"),
+        r#"{"reporters": ["json"], "output": "report"}"#,
+    )
+    .unwrap();
+    let inside = Command::new(cpd_bin())
+        .arg("../a.js")
+        .current_dir(root.join(".git"))
+        .output()
+        .expect("failed to run cpd");
+    assert!(!inside.status.success());
+    assert!(!root.join(".git/report").exists());
+
+    let refused = run(&["."]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("inside a .git folder"), "{stderr}");
+    assert!(!root.join(".git/x").exists());
+    assert!(run(&[".", "--output", ".git/x"]).status.success());
+    assert!(root.join(".git/x/jscpd-report.json").is_file());
+
+    // --changed writes the baseline file without another flag.
+    let config = r#"{"reporters": ["silent"], "baseline": ".git/config"}"#;
+    std::fs::write(root.join(".jscpd.json"), config).unwrap();
+    std::fs::write(root.join(".git/config"), "mine").unwrap();
+    let refused = run(&[".", "--changed"]);
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("baseline: "), "{stderr}");
+    assert_eq!(refused.status.code(), Some(1), "{stderr}");
+    let kept = std::fs::read_to_string(root.join(".git/config")).unwrap();
+    assert_eq!(kept, "mine");
+    // The file is replaced where it stands, so a link to a harmless one from
+    // inside `.git` doesn't make it harmless.
+    #[cfg(unix)]
+    {
+        std::fs::rename(root.join(".git/config"), root.join("elsewhere")).unwrap();
+        std::os::unix::fs::symlink("../elsewhere", root.join(".git/config")).unwrap();
+        std::os::unix::fs::symlink(".git", root.join("alias")).unwrap();
+        std::fs::write(root.join(".jscpd.json"), config.replace(".git", "alias")).unwrap();
+        let refused = run(&[".", "--changed"]);
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("baseline: "), "{stderr}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

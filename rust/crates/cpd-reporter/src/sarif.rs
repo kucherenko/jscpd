@@ -2,14 +2,13 @@
 // SARIF 2.1.0 reporter: writes jscpd-report.sarif.
 
 use crate::context::ReportContext;
-use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::reporter::{Reporter, ReporterError, ReporterOptions, ThresholdCheck};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report, uri_path};
+use crate::shared::{Style, clone_pair_hash, path_from_base, uri_path, write_report_file};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -60,7 +59,7 @@ pub struct SarifReporter {
     style: Style,
     tool_version: String,
     error_tokens: Option<u32>,
-    threshold: Option<f64>,
+    threshold: ThresholdCheck,
     /// `--report-name` with this report's extension.
     file_name: String,
     /// The folder URIs start from when a scan path lies inside it, from
@@ -77,7 +76,7 @@ impl SarifReporter {
             style: Style::new(opts.no_colors),
             tool_version: opts.tool_version.clone(),
             error_tokens: opts.sarif_error_tokens,
-            threshold: opts.threshold,
+            threshold: ThresholdCheck::new(opts),
             file_name: opts.report_file("sarif"),
             base: opts.sarif_root.clone(),
         }
@@ -164,12 +163,7 @@ impl Reporter for SarifReporter {
         ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        fs::create_dir_all(output_dir)?;
-        let path = output_dir.join(&self.file_name);
-
-        let over_threshold = self
-            .threshold
-            .is_some_and(|t| ctx.stats.total.percentage > t);
+        let over_threshold = self.threshold.exceeded(&ctx.stats.total);
 
         // Artifact identity: (URI root, URI) so that the same relative path
         // under two scan roots outside `base` gets distinct artifact entries.
@@ -204,7 +198,9 @@ impl Reporter for SarifReporter {
                 }
             };
             let mut loc = json!({ "uri": uri_path(&uri), "index": idx });
-            if let Some(root) = root {
+            // A recording is scanned in a temporary folder, gone when the
+            // report is read: its URIs stand alone.
+            if let Some(root) = root.filter(|_| ctx.repeats.is_none()) {
                 let is_base = match &base_root {
                     Some(base) => *base == root,
                     None => roots.is_empty(),
@@ -338,8 +334,7 @@ impl Reporter for SarifReporter {
 
         let content = serde_json::to_string_pretty(&sarif)
             .map_err(|e| ReporterError::Format(e.to_string()))?;
-        fs::write(&path, content)?;
-        print_saved_report(&self.style, "SARIF", &path);
+        write_report_file(output_dir, &self.file_name, content, &self.style, "SARIF")?;
         Ok(())
     }
 }
@@ -391,7 +386,7 @@ mod tests {
                 .unwrap()
                 .to_owned();
             let path = dir.join(name);
-            fs::write(&path, &lines).unwrap();
+            std::fs::write(&path, &lines).unwrap();
             fragment.source_id = path.to_string_lossy().into_owned();
         }
     }

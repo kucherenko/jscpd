@@ -103,6 +103,10 @@ impl Reporter for AiReporter {
             println!("---");
             crate::boundaries_render::print_boundaries_compact(boundaries, &self.style);
         }
+        if let Some(repeats) = ctx.repeats.filter(|r| !r.is_empty()) {
+            println!("---");
+            crate::repeats_render::print_repeats_compact(repeats, &self.style);
+        }
         if let Some(summary) = ctx.summary {
             println!("---");
             crate::summary_render::print_summary_compact(summary);

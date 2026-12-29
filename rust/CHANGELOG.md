@@ -6,6 +6,60 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ## Unreleased
 
+### New Features
+
+- **`--har` finds duplicated code in a recorded page.** `jscpd --har page.har` scans the text responses of a HAR file, exported from DevTools or written by Playwright's `recordHar`, as files named by their URLs. Formats come from the MIME type, or from the URL when it says nothing, as for a file. Filters, reporters and `--baseline` work as on files, and `--threshold` is compared with the percentage of duplicated tokens, since a minified bundle is one line. A body received more than once is listed with its count, size and bytes over the network, in the console and under `repeatedResponses` in the JSON report. See [Recorded pages](../docs/rust.md#recorded-pages). ([#1280](https://github.com/kucherenko/jscpd/issues/1280), [#1413](https://github.com/kucherenko/jscpd/pull/1413), thanks [@jssrom](https://github.com/jssrom))
+
+- **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. The percentage can go up, since the prose leaves the total too. Prose stays on by default. By [@leninworld](https://github.com/leninworld). ([#1004](https://github.com/kucherenko/jscpd/issues/1004), [#1438](https://github.com/kucherenko/jscpd/pull/1438))
+
+### Security
+
+- **A config file could still make jscpd write into a git folder.** 5.5.0 refuses an `output` inside `.git`, but `missing/../report` with `report` linked to `.git` passed when `missing` did not exist, and so did a link to the git folder of a worktree or of a repository made with `--separate-git-dir`, which has another name. jscpd now follows the path the way the system does and knows a git folder by its content. `baseline` had no such check, and `--changed` with `"baseline": ".git/config"` replaced that file. Only a config file is limited, `--output` and `--baseline` work as before. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+### Bug Fixes
+
+- **On Windows a report replaced in 5.5.0 lost its access rules.** The new file took those of the folder, so a report kept private became readable for everyone who can read the folder. A replaced report, badge or baseline keeps the rules of the old file now. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+- **The GitHub Action could show the numbers of an earlier run.** When jscpd could not write its report and the output folder still had an old one, the outputs came from the old file, and an old SARIF file was uploaded to code scanning. The Action now reads only the files this run wrote. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
+
+- **`jscpd --lsp` dropped the project config when the editor spelled a key differently.** With `minTokens` in `.jscpd.json` and `min-tokens` in the editor's settings, or `deadCode` and `basta`, the config was refused with "duplicate field" and the project ran on the defaults. Both spellings are one setting now and the editor's value wins, also for `followSymlinks` over `noSymlinks`. ([#1441](https://github.com/kucherenko/jscpd/pull/1441))
+
+- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
+
+---
+
+## 5.5.0
+
+### Less memory, faster reports
+
+A scan needs about half the memory, and big repositories save even more. The clones and the reports are the same.
+
+| Peak memory | Before | After |
+|---|---|---|
+| PostHog, 91 million tokens, on a GitHub runner with 16 GB | does not fit | 3.5 GB |
+| Another project, 78,000 TypeScript files | 10.7 GB | 4.9 GB |
+
+| Time to scan PostHog and write the report | Before | After |
+|---|---|---|
+| `--reporters json` | 17.8 s | 16.3 s |
+| `--reporters xml` | 33.1 s | 26.3 s |
+| `--reporters sarif` | 35.6 s | 31.1 s |
+| `--reporters codeclimate` | 25.8 s | 21.9 s |
+
+What changed:
+
+- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
+
+- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+- **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1412](https://github.com/kucherenko/jscpd/pull/1412), thanks [@lkjsxc](https://github.com/lkjsxc))
+
+### Security
+
+- **A scanned repository could make a report overwrite a file outside the report folder, and git then ran its command.** Reports were written through any link already at their path. A repository could commit `report/jscpd-report.csv` as a link into `.git` and choose part of the text through `.jscpd.json`, so the next `git status` after `jscpd .` ran a command of the repository's author. Reports, badges and the baseline now go to a new temporary file that is renamed into place, so a link is replaced and never followed. A config file can no longer set an `output` inside a `.git` folder; `--output` still can. Reported by Adam Palmer ([@adam-palmer1](https://github.com/adam-palmer1), [CWA Security](https://cwasec.com)). ([GHSA-x7fq-hvcv-7m6q](https://github.com/kucherenko/jscpd/security/advisories/GHSA-x7fq-hvcv-7m6q))
+
 ### Bug Fixes
 
 - **Markdown prose no longer matches merely because its words can be renamed.** Both `--ignore-identifiers` modes preserve words outside fenced code, while exact prose copies and renamed code in fenced blocks remain detectable. Reported by [@abrahamguo](https://github.com/abrahamguo). ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1404](https://github.com/kucherenko/jscpd/pull/1404), thanks [@himanshujain112](https://github.com/himanshujain112))
@@ -40,19 +94,27 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Other
 
-- **Matching clones takes less memory on big trees.** Detection kept a table entry for every run of `--min-tokens` tokens in the scan, though most of them occur once and can match nothing. It now finds the runs that repeat first, in two bits per slot, and stores only those. On the PostHog tree (91 million tokens, 66,765 sources) the peak went from 16.5 GB to 14.1 GB with the same clones; the rest is mostly the display tokens of the scanned files. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1407](https://github.com/kucherenko/jscpd/pull/1407), thanks [@lkjsxc](https://github.com/lkjsxc))
-
-- **A scan needs about half the memory.** jscpd kept the text of every token of every scanned file until the end of the run, though after a file is read only its counts are used: tokens, lines and complexity. It now keeps the counts and drops the tokens. On a TypeScript codebase of 78,000 files the peak went from 10.7 GB to 4.9 GB with the same report. Rust callers of the crates: `RunResult.sources` and `compute_summary` now work with `SourceStats` instead of `SourceFile`. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1305](https://github.com/kucherenko/jscpd/pull/1305), thanks [@md384](https://github.com/md384))
-
-- **The JSON report takes almost no memory of its own.** The reporter held every clone with its fragment, every file it read them from and the finished text until the file was written. It now writes the clones one at a time and keeps one source file. On the PostHog tree (80,026 clones, a 244 MB report) the peak with `--reporters json` went from 4.9 GB to 3.5 GB, the same as without a report, and the report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1409](https://github.com/kucherenko/jscpd/pull/1409), thanks [@lkjsxc](https://github.com/lkjsxc))
-
-- **Big reports are written faster.** For every fragment the JSON, XML, SARIF and CodeClimate reporters walked its file from the first line, and all but JSON copied the whole file first. They now note where its lines start when they read a file, as the HTML report does. On the PostHog tree (80,026 clones) a run with `--reporters xml` went from 33.1 s to 26.3 s, `sarif` from 35.6 s to 31.1 s, `codeclimate` from 25.8 s to 21.9 s and `json` from 17.8 s to 16.3 s, with the same reports. ([#1412](https://github.com/kucherenko/jscpd/pull/1412), thanks [@lkjsxc](https://github.com/lkjsxc))
-
 - [`docs/monorepos.md`](../docs/monorepos.md) has an Nx recipe: a target per project and one at the root, the `inputs` and `outputs` that keep the Nx cache right, and a gate for new clones with `nx affected` and `--baseline-from-ref`. ([#1429](https://github.com/kucherenko/jscpd/pull/1429), thanks [@ds1s1s1](https://github.com/ds1s1s1))
 
 ### Dependencies
 
 - `tree-sitter-c-sharp` 0.25.0, which reads C# 15. Its grammar parses only the first branch of an `#if`, so `--similarity` and `--semantic` now read the `#elif` and `#else` branches in rounds of their own, and the methods in them are still compared. ([#1422](https://github.com/kucherenko/jscpd/pull/1422))
+
+### Thank You ❤️
+
+- [@adam-palmer1](https://github.com/adam-palmer1) (Adam Palmer, [CWA Security](https://cwasec.com)) for the private report of the reports written through links, with a full reproduction
+- [@arturict](https://github.com/arturict) for the `--ignore` globs, the CodeClimate paths, the XML line count and the `--blame` authors ([#1406](https://github.com/kucherenko/jscpd/pull/1406), [#1416](https://github.com/kucherenko/jscpd/pull/1416), [#1417](https://github.com/kucherenko/jscpd/pull/1417), [#1427](https://github.com/kucherenko/jscpd/pull/1427), [#1428](https://github.com/kucherenko/jscpd/pull/1428))
+- [@robin11030o](https://github.com/robin11030o) for absolute scan paths with `--ignore` and the line counts of the console, Markdown and JSON reports ([#1384](https://github.com/kucherenko/jscpd/pull/1384), [#1385](https://github.com/kucherenko/jscpd/pull/1385))
+- [@lkjsxc](https://github.com/lkjsxc) for less memory in clone matching and the JSON report, and for faster reports ([#1407](https://github.com/kucherenko/jscpd/pull/1407), [#1409](https://github.com/kucherenko/jscpd/pull/1409), [#1412](https://github.com/kucherenko/jscpd/pull/1412))
+- [@md384](https://github.com/md384) for halving the memory of a scan ([#1305](https://github.com/kucherenko/jscpd/pull/1305))
+- [@Manoj7ar](https://github.com/Manoj7ar) for `--dead-code` over a subfolder ([#1386](https://github.com/kucherenko/jscpd/pull/1386))
+- [@Kernel-Hunter](https://github.com/Kernel-Hunter) for the percent-encoded SARIF paths ([#1405](https://github.com/kucherenko/jscpd/pull/1405))
+- [@DaniilPak](https://github.com/DaniilPak) for the Xcode line count ([#1415](https://github.com/kucherenko/jscpd/pull/1415))
+- [@himanshujain112](https://github.com/himanshujain112) for Markdown prose with `--ignore-identifiers` ([#1404](https://github.com/kucherenko/jscpd/pull/1404))
+- [@abrahamguo](https://github.com/abrahamguo) for the names `--ignore-identifiers` did not rename and the Markdown report ([#1403](https://github.com/kucherenko/jscpd/issues/1403), [#1430](https://github.com/kucherenko/jscpd/pull/1430))
+- [@ds1s1s1](https://github.com/ds1s1s1) for the Nx recipe ([#1429](https://github.com/kucherenko/jscpd/pull/1429))
+
+---
 
 ## 5.4.4
 

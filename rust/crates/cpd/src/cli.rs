@@ -270,6 +270,16 @@ pub struct Cli {
     #[arg(value_name = "PATH")]
     pub paths: Vec<PathBuf>,
 
+    /// Scan the responses of a recorded page load, a HAR file exported from
+    /// the browser's DevTools or written by Playwright's recordHar, instead
+    /// of files on disk: every text response is a file named by its URL.
+    /// Responses received more than once are listed after the clones.
+    /// --min-lines is 0 and --max-size has no limit unless they are set,
+    /// and --threshold is a percentage of tokens, not lines, since a
+    /// minified bundle is one long line
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["paths", "absolute", "baseline_from_ref", "changed", "changed_only", "blame", "history", "history_since", "dead_code", "compare", "complexity", "dashboard", "health", "mcp", "lsp"])]
+    pub har: Option<PathBuf>,
+
     /// Minimum number of tokens to consider a duplicate
     #[arg(long, short = 'k')]
     pub min_tokens: Option<usize>,
@@ -539,6 +549,10 @@ pub struct Cli {
     /// Skip annotations and decorators (@Name, @Name(...)) in Java, Kotlin, Scala, Groovy, Python, Dart, Swift, JavaScript and TypeScript
     #[arg(long)]
     pub ignore_annotations: bool,
+
+    /// Leave the prose of Markdown files, fences of Markdown included, out of detection and of the line and token counts, so a gate on duplicated code does not count documentation. Other code blocks and YAML front matter are still compared, each with the code of its language
+    #[arg(long)]
+    pub no_prose: bool,
 
     /// Custom format-to-extension mappings (e.g. javascript:es,es6;dart:dt)
     #[arg(long)]
@@ -811,6 +825,7 @@ pub struct ConfigFile {
     #[serde(alias = "no-colors")]
     pub no_colors: Option<bool>,
     pub absolute: Option<bool>,
+    #[serde(alias = "git-root")]
     pub git_root: Option<bool>,
     #[serde(alias = "ignore-case")]
     pub ignore_case: Option<bool>,
@@ -820,6 +835,8 @@ pub struct ConfigFile {
     pub ignore_literals: Option<bool>,
     #[serde(alias = "ignore-annotations")]
     pub ignore_annotations: Option<bool>,
+    #[serde(alias = "markdown-prose")]
+    pub markdown_prose: Option<bool>,
     #[serde(alias = "formats-exts")]
     pub formats_exts: Option<String>,
     #[serde(alias = "formats-names")]
@@ -1241,10 +1258,12 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "noColors",
     "absolute",
     "gitRoot",
+    "git-root",
     "ignoreCase",
     "ignoreIdentifiers",
     "ignoreLiterals",
     "ignoreAnnotations",
+    "markdownProse",
     "formatsExts",
     "formatsNames",
     "crossFormats",
@@ -1263,6 +1282,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignore-identifiers",
     "ignore-literals",
     "ignore-annotations",
+    "markdown-prose",
     "no-gitignore",
     "follow-symlinks",
     "skip-local",
@@ -1422,6 +1442,44 @@ fn check_v4_migration(field: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The one name of a config key that has several: `min-tokens` is
+/// `minTokens`, and `formats` and `basta` are the aliases of `ConfigFile`
+/// that are other words.
+pub(crate) fn setting_name(key: &str) -> String {
+    let mut words = key.split('-');
+    let mut name = words.next().unwrap_or_default().to_string();
+    for word in words {
+        let mut chars = word.chars();
+        name.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+        name.push_str(chars.as_str());
+    }
+    match name.as_str() {
+        "formats" => "format".to_string(),
+        "basta" => "deadCode".to_string(),
+        _ => name,
+    }
+}
+
+/// Turn v4's `noSymlinks` / `noSymLinks` (bool) into `followSymlinks`, its
+/// opposite. With both spellings the first one counts.
+pub(crate) fn normalize_no_symlinks(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let no_symlinks = obj.remove("noSymlinks");
+    let no_sym_links = obj.remove("noSymLinks");
+    if let Some(val) = no_symlinks.or(no_sym_links) {
+        let inverted = match val {
+            serde_json::Value::Bool(b) => !b,
+            _ => true,
+        };
+        obj.entry("followSymlinks".to_string())
+            .and_modify(|e| {
+                if let serde_json::Value::Bool(existing) = e {
+                    *existing = *existing && inverted;
+                }
+            })
+            .or_insert_with(|| serde_json::Value::Bool(inverted));
+    }
+}
+
 /// Normalize v4 config fields in a JSON value before deserializing to ConfigFile.
 ///
 /// Handles:
@@ -1476,23 +1534,7 @@ fn normalize_v4_config(value: &mut serde_json::Value) {
     // "ignorePattern" which is code-level regex). Both are kept as distinct fields
     // in ConfigFile — no merging needed.
 
-    // "noSymlinks" / "noSymLinks" (bool) → inverted "followSymlinks"
-    let no_symlinks_val = obj
-        .remove("noSymlinks")
-        .or_else(|| obj.remove("noSymLinks"));
-    if let Some(val) = no_symlinks_val {
-        let inverted = match val {
-            serde_json::Value::Bool(b) => !b,
-            _ => true,
-        };
-        obj.entry("followSymlinks".to_string())
-            .and_modify(|e| {
-                if let serde_json::Value::Bool(existing) = e {
-                    *existing = *existing && inverted;
-                }
-            })
-            .or_insert_with(|| serde_json::Value::Bool(inverted));
-    }
+    normalize_no_symlinks(obj);
 
     // "formatsExts" / "formats-exts" type coercion: accept array or object, convert to string
     for key in &["formatsExts", "formats-exts"] {
@@ -2829,6 +2871,22 @@ mod tests {
     );
 
     #[test]
+    fn no_prose_from_flag_or_config() {
+        let no_prose = |args: &[&str], config: &str| {
+            let config: ConfigFile = serde_json::from_str(config).unwrap();
+            let cli = Cli::parse_from(["cpd", "."].iter().chain(args));
+            crate::options::Options::from_cli_and_config(&cli, &config).no_prose
+        };
+        assert!(!no_prose(&[], "{}"));
+        assert!(!no_prose(&[], r#"{"markdownProse": true}"#));
+        assert!(no_prose(&[], r#"{"markdownProse": false}"#));
+        assert!(no_prose(&[], r#"{"markdown-prose": false}"#));
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"markdown-prose"));
+        assert!(no_prose(&["--no-prose"], "{}"));
+        assert!(no_prose(&["--no-prose"], r#"{"markdownProse": true}"#));
+    }
+
+    #[test]
     fn formats_exts_propagates_to_options() {
         let cli = Cli::parse_from(["cpd", "--formats-exts", "javascript:es,es6;dart:dt", "."]);
         let config = ConfigFile::default();
@@ -3212,6 +3270,37 @@ mod tests {
     #[ignore = "known bug: summary, summaryTop, summaryBy and fail-on-empty are applied from the config but warned about as unknown fields"]
     fn summary_keys_in_the_config_are_not_warned_about_as_unknown() {
         assert_eq!(keys_warned_about_as_unknown(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_editor_and_the_config_can_spell_every_key_differently() {
+        // Two spellings of one key left side by side are a "duplicate field",
+        // which costs the project its whole config.
+        let keys = config_file_keys();
+        // A spelling the parser does not know would take the value of the
+        // one it does.
+        for key in &keys {
+            let kebab = key.chars().fold(String::new(), |mut kebab, c| {
+                if c.is_ascii_uppercase() {
+                    kebab.push('-');
+                }
+                kebab.push(c.to_ascii_lowercase());
+                kebab
+            });
+            assert!(keys.contains(&kebab.as_str()), "{key} has no {kebab}");
+        }
+        for config_key in &keys {
+            for editor_key in &keys {
+                let spelled = serde_json::json!({ *config_key: null, *editor_key: null });
+                let one_field = serde_json::from_value::<ConfigFile>(spelled)
+                    .is_err_and(|e| e.to_string().contains("duplicate field"));
+                assert_eq!(
+                    setting_name(config_key) == setting_name(editor_key),
+                    one_field || config_key == editor_key,
+                    "{config_key} and {editor_key}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -4218,5 +4307,37 @@ mod tests {
         assert_eq!(opts(&["cpd", "."]), None);
         assert_eq!(opts(&["cpd", "--workers", "0", "."]), None);
         assert_eq!(opts(&["cpd", "--workers", "3", "."]), Some(3));
+    }
+
+    #[test]
+    fn har_scans_minified_bundles_unless_told_otherwise() {
+        let options = |args: &[&str], config: &str| {
+            let cli = Cli::parse_from([&["cpd", "--har", "page.har"], args].concat());
+            let config: ConfigFile = serde_json::from_str(config).unwrap();
+            crate::options::Options::from_cli_and_config(&cli, &config)
+        };
+        let opts = options(&[], "{}");
+        assert_eq!((opts.min_lines, opts.max_size), (0, None));
+        let opts = options(&["--min-lines", "3", "--max-size", "1kb"], "{}");
+        assert_eq!((opts.min_lines, opts.max_size), (3, Some(1024)));
+        let opts = options(&[], r#"{"minLines": 4, "maxSize": "2kb"}"#);
+        assert_eq!((opts.min_lines, opts.max_size), (4, Some(2048)));
+    }
+
+    #[test]
+    fn har_refuses_paths_and_the_modes_that_need_a_project() {
+        for args in [
+            &["src"][..],
+            &["--changed"],
+            &["--blame"],
+            &["--history"],
+            &["--dead-code"],
+            &["--baseline-from-ref", "main"],
+            &["--mcp"],
+            &["--lsp"],
+        ] {
+            let args = [&["cpd", "--har", "page.har"], args].concat();
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
     }
 }
