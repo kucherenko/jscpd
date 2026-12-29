@@ -213,6 +213,16 @@ pub(crate) fn markdown_text(text: &str) -> String {
 /// with a coloured grade chip and simple tables, no external stylesheet.
 pub(crate) const CSS: &str = "body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;max-width:960px;margin:2rem auto;padding:0 1rem;color:#1a1a1a}h1,h2{border-bottom:1px solid #eee;padding-bottom:.3rem}table{border-collapse:collapse;width:100%;margin:.5rem 0 1.5rem}th,td{padding:.4rem .6rem;text-align:left;border-bottom:1px solid #eee}th{color:#666;font-weight:600}.muted{color:#666}.grade{display:inline-block;min-width:1.6rem;text-align:center;border-radius:.3rem;padding:.1rem .5rem;color:#fff;font-weight:700}.grade-A{background:#27ae60}.grade-B{background:#7cb342}.grade-C{background:#f1c40f;color:#1a1a1a}.grade-D{background:#f39c12}.grade-E{background:#e74c3c}.grade-na{background:#9f9f9f}";
 
+/// What could not be measured, each with its reason.
+fn skipped_names(health: &Health) -> String {
+    health
+        .skipped
+        .iter()
+        .map(|s| format!("{} ({})", label(s.id), s.reason))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The health section as GitHub-flavoured Markdown: score line, a table of
 /// sub-scores, then what could not be measured.
 pub fn markdown_section(health: &Health) -> String {
@@ -239,13 +249,7 @@ pub fn markdown_section(health: &Health) -> String {
         md.push('\n');
     }
     if !health.skipped.is_empty() {
-        let names = health
-            .skipped
-            .iter()
-            .map(|s| format!("{} ({})", label(s.id), s.reason))
-            .collect::<Vec<_>>()
-            .join(", ");
-        md.push_str(&format!("Not measured: {names}\n\n"));
+        md.push_str(&format!("Not measured: {}\n\n", skipped_names(health)));
     }
     md
 }
@@ -299,15 +303,9 @@ pub fn html_section(health: &Health) -> String {
         html.push_str("</tbody>\n</table>\n");
     }
     if !health.skipped.is_empty() {
-        let names = health
-            .skipped
-            .iter()
-            .map(|s| format!("{} ({})", label(s.id), s.reason))
-            .collect::<Vec<_>>()
-            .join(", ");
         html.push_str(&format!(
             "<p class=\"muted\">Not measured: {}</p>\n",
-            escape(&names)
+            escape(&skipped_names(health))
         ));
     }
     html

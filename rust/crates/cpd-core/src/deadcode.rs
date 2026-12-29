@@ -211,6 +211,17 @@ pub struct Finding {
 }
 
 impl Finding {
+    /// The order findings are reported in: whole files first, then by path,
+    /// then down the file.
+    pub fn report_order(&self, other: &Self) -> std::cmp::Ordering {
+        let key = |f: &Self| f.category != Category::UnusedFile;
+        key(self)
+            .cmp(&key(other))
+            .then_with(|| self.path.cmp(&other.path))
+            .then_with(|| self.start.line.cmp(&other.start.line))
+            .then_with(|| self.name.cmp(&other.name))
+    }
+
     /// Confidence as a coarse bucket, for reporters that cannot show a number.
     pub fn level(&self) -> ConfidenceLevel {
         ConfidenceLevel::of(self.confidence)
@@ -406,6 +417,51 @@ pub struct Stats {
 }
 
 impl Stats {
+    /// The counters that follow from `findings`: how many there are of each
+    /// category, the lines they cover and their share of `total_lines`. The
+    /// others are zero, for the caller to fill in.
+    pub fn of(findings: &[Finding], total_lines: u32) -> Self {
+        let mut by_category: Vec<CategoryCount> = Vec::new();
+        for finding in findings {
+            match by_category
+                .iter_mut()
+                .find(|c| c.category == finding.category)
+            {
+                Some(existing) => {
+                    existing.count += 1;
+                    existing.lines += finding.lines;
+                }
+                None => by_category.push(CategoryCount {
+                    category: finding.category,
+                    count: 1,
+                    lines: finding.lines,
+                }),
+            }
+        }
+        by_category.sort_by_key(|c| c.category);
+
+        // Findings can overlap, so their lines are capped at the lines there
+        // are: the percentage cannot exceed 100 on a file whose every
+        // declaration is dead.
+        let dead_lines = by_category
+            .iter()
+            .map(|c| c.lines)
+            .sum::<u32>()
+            .min(total_lines);
+        Self {
+            by_category,
+            dead_lines,
+            total_lines,
+            percentage: if total_lines == 0 {
+                0.0
+            } else {
+                (f64::from(dead_lines) / f64::from(total_lines)) * 100.0
+            },
+            detection_date: crate::time::now_iso8601(),
+            ..Self::default()
+        }
+    }
+
     /// Findings reported, across every category.
     pub fn total_findings(&self) -> u32 {
         self.by_category.iter().map(|c| c.count).sum()

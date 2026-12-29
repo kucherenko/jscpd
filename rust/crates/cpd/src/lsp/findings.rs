@@ -474,15 +474,9 @@ pub fn comment_syntax(format: &str) -> Option<(&'static str, &'static str)> {
         "lolcode" => ("BTW ", ""),
         "mizar" => (":: ", ""),
         "rest" => (".. ", ""),
-        "css" => ("/* ", " */"),
-        "markdown" | "markup" | "vue" | "svelte" | "astro" | "wiki" => ("<!-- ", " -->"),
-        "django" => ("{# ", " #}"),
-        "ebnf" => ("(* ", " *)"),
-        "erb" => ("<%# ", " %>"),
-        "ftl" => ("<#-- ", " -->"),
-        "inform7" => ("[ ", " ]"),
         "liquid" => ("{% comment %} ", " {% endcomment %}"),
-        _ => return None,
+        // The rest have block comments only.
+        _ => return block_comment_syntax(format),
     })
 }
 
