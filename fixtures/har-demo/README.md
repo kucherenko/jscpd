@@ -24,8 +24,12 @@ from the repository root, at default thresholds.
 ```bash
 jscpd --har fixtures/har-demo/shop.har
 # Warning: --har: skipped 1 text response of a type jscpd has no format for: text/x-component (1)
-# cdn.example/bus.js ~ widgets.example/vendor/bus.js
-# shop.example/assets/cart.js ~ shop.example/assets/home.js
+# Clone found (javascript)
+#  - cdn.example/bus.js [1:1 - 1:231] (1 lines, 140 tokens)
+#    widgets.example/vendor/bus.js [1:1 - 1:231]
+# Clone found (javascript)
+#  - shop.example/assets/cart.js [1:140 - 1:509] (1 lines, 165 tokens)
+#    shop.example/assets/home.js [1:1 - 1:370]
 # Found 2 clones.
 #
 # Repeated responses:

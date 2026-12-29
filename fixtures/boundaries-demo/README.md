@@ -33,7 +33,7 @@ copies than a clone report does.
 The rules compare functions with the embedding model of `--semantic`, with
 or without that flag. Download it once, 548 MB into the user cache folder:
 
-```bash
+```bash needs=model
 jscpd --semantic-download
 ```
 
@@ -54,14 +54,15 @@ and their paths start in the demo folder, next to the config file.
 
 ## The check
 
-```bash
+```bash needs=model
 jscpd --config fixtures/boundaries-demo/.jscpd.json fixtures/boundaries-demo
+# (exit 1)
 ```
 
 The clone report comes first, as usual: three exact clones of the discount.
 After its table, the console reporter lists what the rule found:
 
-```text
+```text output
 Boundaries:
 money: 3 copies outside the boundary
   web/src/checkout/discount.ts:8-17 applyDiscount
@@ -74,7 +75,7 @@ money: 3 copies outside the boundary
 
 jscpd then writes this line to stderr and exits with code 1:
 
-```text
+```text output
 ERROR: jscpd found 3 copies of protected code outside their boundaries (money: 3)
 ```
 
@@ -134,6 +135,10 @@ only, needs no model and prints no warning:
 
 ```bash
 jscpd --config fixtures/boundaries-demo/no-semantic.jscpd.json fixtures/boundaries-demo
+# money: 2 copies outside the boundary
+# ...
+# ERROR: jscpd found 2 copies of protected code outside their boundaries (money: 2)
+# (exit 1)
 ```
 
 The report says `money: 2 copies outside the boundary`, the same two copies
