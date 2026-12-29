@@ -110,7 +110,7 @@ jscpd --changed src --no-colors --no-tips
 # Found 2 clones (1 new).
 
 jscpd --changed src --no-colors --no-tips --fail-on-new-clones 0
-# ... the same two clones ...
+# ...
 # Found 2 clones (1 new).
 # ERROR: jscpd found 1 new clones not in the baseline (allowed: 0)
 # (exit code 1)

@@ -106,7 +106,7 @@ jscpd fixtures/semantic-demo --semantic
 # Clone found (rust, semantic ~0.49)
 #  - backend/src/pagination.rs [14:1 - 36:2] (23 lines, 172 tokens)
 #    frontend/src/lib/components/Pager.svelte:typescript [12:3 - 30:4]
-# ... six more pairs ...
+# ...
 # Found 8 clones.
 ```
 
@@ -195,7 +195,7 @@ API. Ollama has no copy of CodeRankEmbed, so the default model of an API is
 jina-embeddings-v2-base-code under its Ollama name, and it gives the same 10
 pairs as jscpd's own copy:
 
-```bash needs=model
+```bash needs=ollama
 ollama pull unclemusclez/jina-embeddings-v2-base-code
 jscpd fixtures/semantic-demo --semantic --semantic-url http://localhost:11434/v1
 # Found 10 clones.
@@ -206,7 +206,7 @@ the list that `jscpd --semantic-models` prints. Qwen3-Embedding-0.6B finds
 seven of the eight rules, all but the article preview, and no pair within
 one language:
 
-```bash needs=model
+```bash needs=ollama
 ollama pull qwen3-embedding:0.6b
 jscpd fixtures/semantic-demo --semantic --semantic-url http://localhost:11434/v1 --semantic-model qwen3-embedding:0.6b
 # Found 7 clones.
@@ -228,7 +228,7 @@ file keeps the other settings:
 }
 ```
 
-```bash needs=model
+```sh
 JSCPD_SEMANTIC_API_KEY=sk-… jscpd fixtures/semantic-demo --semantic-url https://api.openai.com/v1
 ```
 

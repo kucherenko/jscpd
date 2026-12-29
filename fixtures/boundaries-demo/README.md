@@ -56,6 +56,10 @@ and their paths start in the demo folder, next to the config file.
 
 ```bash needs=model
 jscpd --config fixtures/boundaries-demo/.jscpd.json fixtures/boundaries-demo
+# money: 3 copies outside the boundary
+# ...
+# ERROR: jscpd found 3 copies of protected code outside their boundaries (money: 3)
+# (exit 1)
 ```
 
 The clone report comes first, as usual: three exact clones of the discount.

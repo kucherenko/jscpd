@@ -15,15 +15,17 @@ import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const COUNTS = path.join(ROOT, "scripts/fixture-counts.json");
 const TIMEOUT_MS = 120_000;
+// Embedding on a slow machine takes minutes.
+const MODEL_TIMEOUT_MS = 30 * 60_000;
 
 /// The `bash` blocks of a README and the `text output` blocks after them:
-/// [{ line, needs, steps: [{ line, code, expected: [{ line, text }] }] }]
+/// [{ line, needs, steps: [{ line, commands: [code], expected: [{ line, text }] }] }]
 export function parseReadme(markdown) {
   const blocks = [];
   const lines = markdown.split(/\r?\n/);
@@ -46,7 +48,11 @@ export function parseReadme(markdown) {
   return blocks;
 }
 
-/// Splits a block into commands. The comment lines right below a command are
+/// A line that goes on with the command of the line before it.
+const continues = (before, text) =>
+  /(\\|\||&&|\{|\(|\bdo|\bthen|\belse)\s*$/.test(before) || /^(\s|\}|\)|do\b|done\b|then\b|else\b|fi\b)/.test(text);
+
+/// Splits a block into steps, the commands up to an output. The comment lines right below a command are
 /// its output; a comment after a blank line is a note for the reader.
 function parseSteps(body, firstLine) {
   const steps = [];
@@ -55,19 +61,20 @@ function parseSteps(body, firstLine) {
   body.forEach((text, n) => {
     const line = firstLine + n;
     if (heredoc) {
-      step.code += `${text}\n`;
+      step.commands[step.commands.length - 1] += `${text}\n`;
       if (text.trim() === heredoc) heredoc = null;
     } else if (text.startsWith("#")) {
       if (step) step.expected.push({ line, text: text.replace(/^# ?/, "") });
     } else if (!text.trim()) {
       if (step?.expected.length) step = null;
-      else if (step) step.code += "\n";
     } else {
       if (!step || step.expected.length) {
-        step = { line, code: "", expected: [] };
+        step = { line, commands: [], expected: [] };
         steps.push(step);
       }
-      step.code += `${text}\n`;
+      const last = step.commands.length - 1;
+      if (last >= 0 && continues(step.commands[last], text)) step.commands[last] += `${text}\n`;
+      else step.commands.push(`${text}\n`);
       heredoc = text.match(/<<-?\s*['"]?(\w+)['"]?/)?.[1] ?? null;
     }
   });
@@ -86,7 +93,7 @@ function lineMatcher(expected) {
 }
 
 /// What is wrong with the result of a step, or null.
-export function checkStep(step, { stdout, stderr, code }) {
+export function checkStep(step, { stdout, stderr, codes }) {
   let wantedCode = 0;
   // Two streams have no common order, so each keeps its own place.
   const streams = [stdout, stderr].map((text) => ({
@@ -99,7 +106,7 @@ export function checkStep(step, { stdout, stderr, code }) {
       wantedCode = Number(exit[1]);
       continue;
     }
-    if (!text.trim() || /^(\.\.\.|…)/.test(text.trim())) continue;
+    if (/^(\.\.\.|…)?$/.test(text.trim())) continue;
     // "Found 1 clones.   (a note)" is the line and a note.
     const wanted = [text, text.replace(/\s{2,}\(.*\)$/, "")].map(lineMatcher);
     const found = streams.some((stream) => {
@@ -109,21 +116,23 @@ export function checkStep(step, { stdout, stderr, code }) {
     });
     if (!found) return { line, problem: `not in the output: ${text.trim()}` };
   }
-  if (code !== wantedCode) {
-    return { line: step.line, problem: `exit code ${code}, the README says ${wantedCode}` };
-  }
-  return null;
+  // Only the last command has an output to say (exit N) in.
+  const wrong = codes.findIndex((code, i) => code !== (i === codes.length - 1 ? wantedCode : 0));
+  if (wrong < 0) return null;
+  const says = wrong === codes.length - 1 ? wantedCode : 0;
+  const command = codes.length > 1 ? ` of ${step.commands[wrong].split("\n")[0]}` : "";
+  return { line: step.line, problem: `exit code ${codes[wrong]}${command}, the README says ${says}` };
 }
 
-function run(command, args, options) {
+function run(command, args, { timeout = TIMEOUT_MS, ...options }) {
   return new Promise((resolve) => {
     // Its own process group, so that the timeout also ends what bash started.
     const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true, ...options });
     let output = "";
     const timer = setTimeout(() => {
-      output += `stopped after ${TIMEOUT_MS / 1000} s`;
+      output += `stopped after ${timeout / 1000} s`;
       process.kill(-child.pid, "SIGKILL");
-    }, TIMEOUT_MS);
+    }, timeout);
     child.stdout.on("data", (d) => (output += d));
     child.stderr.on("data", (d) => (output += d));
     child.on("error", (error) => resolve({ code: 1, output: String(error) }));
@@ -136,30 +145,45 @@ function run(command, args, options) {
 
 /// The fixtures and the root config as git sees them, so that a command can
 /// write next to a demo without touching the checkout.
-function copyRepo(target) {
+function copyRepo(target, env) {
   const files = execFileSync(
     "git",
     ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "fixtures", ".jscpd.json", ".gitignore"],
-    { cwd: ROOT, encoding: "utf8", maxBuffer: 1 << 28 },
+    { cwd: ROOT, env, encoding: "utf8", maxBuffer: 1 << 28 },
   );
   for (const file of new Set(files.split("\0").filter(Boolean))) {
     const from = path.join(ROOT, file);
     if (!fs.existsSync(from)) continue;
     fs.cpSync(from, path.join(target, file), { recursive: true, verbatimSymlinks: true });
   }
-  execFileSync("git", ["init", "-q"], { cwd: target });
+  execFileSync("git", ["init", "-q"], { cwd: target, env });
 }
 
 /// The folder with the jscpd to check: built from this checkout, installed
-/// from npm into `tmp`, or the one of a path.
+/// from npm into `tmp`, or a link to the file of a path.
 export function findJscpd(spec, tmp, exec = execFileSync) {
   if (spec === "source") {
-    const cwd = path.join(ROOT, "rust");
-    exec("cargo", ["build", "--release", "--locked", "-p", "jscpd", "-p", "basta"], { cwd, stdio: "inherit" });
-    return path.resolve(cwd, process.env.CARGO_TARGET_DIR ?? "target", "release");
+    // cargo says where it put them: the target folder can be set in many places.
+    const args = ["build", "--release", "--locked", "-p", "jscpd", "-p", "basta", "--message-format=json-render-diagnostics"];
+    const messages = exec("cargo", args, {
+      cwd: path.join(ROOT, "rust"),
+      encoding: "utf8",
+      maxBuffer: 1 << 28,
+      stdio: ["ignore", "pipe", "inherit"],
+    });
+    const built = messages.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+    return path.dirname(built.find((m) => m.executable && m.target.name === "jscpd").executable);
   }
-  if (spec.includes("/")) return path.dirname(path.resolve(spec));
-  const flags = ["--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--loglevel=error"];
+  if (spec.includes("/")) {
+    const file = fs.realpathSync(spec);
+    if (!fs.statSync(file).isFile()) throw new Error("not a file");
+    fs.mkdirSync(tmp, { recursive: true });
+    fs.symlinkSync(file, path.join(tmp, "jscpd"));
+    const basta = path.join(path.dirname(file), "basta");
+    if (fs.existsSync(basta)) fs.symlinkSync(basta, path.join(tmp, "basta"));
+    return tmp;
+  }
+  const flags = ["--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--loglevel=error"];
   exec("npm", ["install", ...flags, `jscpd@${spec}`], { stdio: ["ignore", "ignore", "inherit"] });
   return path.join(tmp, "node_modules/.bin");
 }
@@ -169,7 +193,7 @@ async function checkReadme(demo, { env, tmp, features, verbose }) {
   const readme = `fixtures/${demo}/README.md`;
   const blocks = parseReadme(fs.readFileSync(path.join(ROOT, readme), "utf8"));
   // basta is a package of its own, a jscpd from npm comes without it.
-  const runsBasta = ({ steps }) => steps.some(({ code }) => /(^|[|;&(])\s*basta\s/m.test(code));
+  const runsBasta = ({ steps }) => steps.some(({ commands }) => /(^|[|;&(])\s*basta\s/m.test(commands.join("")));
   if (!features.has("basta")) blocks.filter(runsBasta).forEach((b) => (b.needs ??= "basta"));
   const skipped = blocks.filter((b) => b.needs && !features.has(b.needs));
   const steps = blocks.filter((b) => !skipped.includes(b)).flatMap((b) => b.steps);
@@ -178,11 +202,14 @@ async function checkReadme(demo, { env, tmp, features, verbose }) {
   const out = path.join(tmp, demo, "out");
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(out);
-  copyRepo(repo);
+  copyRepo(repo, env);
   const script = steps
-    .map((step, i) => `{\n${step.code}} >"$OUT/${i}.out" 2>"$OUT/${i}.err"\necho $? >"$OUT/${i}.code"\n`)
+    .flatMap(({ commands }, i) =>
+      commands.map((code) => `{\n${code}} >>"$OUT/${i}.out" 2>>"$OUT/${i}.err"\necho $? >>"$OUT/${i}.codes"\n`),
+    )
     .join("");
-  const session = await run("bash", ["-c", script], { cwd: repo, env: { ...env, OUT: out } });
+  const timeout = features.has("model") ? MODEL_TIMEOUT_MS : TIMEOUT_MS;
+  const session = await run("bash", ["-c", script], { cwd: repo, env: { ...env, OUT: out }, timeout });
 
   const read = (i, kind) => {
     const file = path.join(out, `${i}.${kind}`);
@@ -190,12 +217,12 @@ async function checkReadme(demo, { env, tmp, features, verbose }) {
   };
   const failures = [];
   steps.forEach((step, i) => {
-    const code = read(i, "code");
-    const result = { stdout: read(i, "out"), stderr: read(i, "err"), code: Number(code) };
-    const failure = code
+    const codes = read(i, "codes").split("\n").filter(Boolean).map(Number);
+    const result = { stdout: read(i, "out"), stderr: read(i, "err"), codes };
+    const failure = codes.length === step.commands.length
       ? checkStep(step, result)
       : { line: step.line, problem: `the session ended before this command finished. ${session.output}` };
-    if (verbose) console.log(`${failure ? "FAIL" : "  ok"} ${readme}:${step.line} ${step.code.trim().split("\n")[0]}`);
+    if (verbose) console.log(`${failure ? "FAIL" : "  ok"} ${readme}:${step.line} ${step.commands[0].split("\n")[0]}`);
     if (failure) failures.push({ ...failure, readme, step, result });
   });
   return { steps: steps.length, skipped, failures };
@@ -225,9 +252,9 @@ async function forEachParallel(items, work) {
 
 function printFailure({ readme, line, problem, step, result }) {
   console.log(`\nFAIL ${readme}:${line}\n  ${problem}\n  command:`);
-  console.log(step.code.trimEnd().replace(/^/gm, "    "));
+  console.log(step.commands.join("").trimEnd().replace(/^/gm, "    "));
   const output = `${result.stdout}${result.stderr}`.trimEnd().split("\n");
-  console.log(`  output (exit code ${result.code}):`);
+  console.log(`  output (exit code ${result.codes.at(-1)}):`);
   console.log(output.slice(0, 40).join("\n").replace(/^/gm, "    "));
   if (output.length > 40) console.log(`    ... ${output.length - 40} more lines`);
 }
@@ -265,9 +292,14 @@ async function main() {
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jscpd-fixtures-"));
   process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+  // A git hook runs with GIT_DIR and the like, which would point the git
+  // commands of the demos at the repository of the hook.
+  const env = { ...process.env };
+  const gitVariables = execFileSync("git", ["rev-parse", "--local-env-vars"], { encoding: "utf8" });
+  for (const name of gitVariables.split("\n")) delete env[name];
   let bin;
   try {
-    bin = findJscpd(values.jscpd, path.join(tmp, "npm"));
+    bin = findJscpd(values.jscpd, path.join(tmp, "jscpd"));
     const version = execFileSync(path.join(bin, "jscpd"), ["--version"], { encoding: "utf8" }).trim();
     console.log(`Checking ${version.replace(/^(jscpd )?/, "jscpd ")} (${values.jscpd})`);
   } catch (error) {
@@ -275,12 +307,16 @@ async function main() {
     process.exit(2);
   }
   const features = new Set(values.with);
+  if (features.has("model")) {
+    // Once, before the demos ask for it side by side.
+    execFileSync(path.join(bin, "jscpd"), ["--semantic-download"], { stdio: "inherit" });
+  }
   if (fs.existsSync(path.join(bin, "basta"))) features.add("basta");
   const context = {
     tmp,
     verbose: values.verbose,
     features,
-    env: { ...process.env, BIN: bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, NO_COLOR: "1" },
+    env: { ...env, BIN: bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, NO_COLOR: "1" },
   };
   let failed = 0;
   let unreadable = 0;
@@ -322,4 +358,4 @@ async function main() {
   process.exitCode = failed ? 1 : 0;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) await main();
+if (process.argv[1] && fileURLToPath(import.meta.url) === fs.realpathSync(process.argv[1])) await main();

@@ -1,19 +1,22 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import { checkStep, findJscpd, parseReadme } from "./check-fixtures.mjs";
 
-const step = (...expected) => ({ line: 1, code: "", expected: expected.map((text, i) => ({ line: i + 2, text })) });
-const printed = (stdout, { stderr = "", code = 0 } = {}) => ({ stdout, stderr, code });
+const step = (...expected) => ({ line: 1, commands: ["a\n"], expected: expected.map((text, i) => ({ line: i + 2, text })) });
+const printed = (stdout, { stderr = "", codes = [0] } = {}) => ({ stdout, stderr, codes });
 
 test("a block is split into commands and the comments below them", () => {
   const [block] = parseReadme(
     ["```bash", "# a note", "jscpd a \\", "  --flag", "# Found 1 clones.", "# (exit 1)", "", "# a note", "jscpd b", "```"].join("\n"),
   );
   assert.deepEqual(
-    block.steps.map(({ line, code, expected }) => [line, code, expected.map((e) => e.text)]),
+    block.steps.map(({ line, commands, expected }) => [line, commands, expected.map((e) => e.text)]),
     [
-      [3, "jscpd a \\\n  --flag\n", ["Found 1 clones.", "(exit 1)"]],
-      [9, "jscpd b\n", []],
+      [3, ["jscpd a \\\n  --flag\n"], ["Found 1 clones.", "(exit 1)"]],
+      [9, ["jscpd b\n"], []],
     ],
   );
 });
@@ -21,7 +24,7 @@ test("a block is split into commands and the comments below them", () => {
 test("a # line inside a heredoc belongs to the command", () => {
   const [block] = parseReadme(["```bash", "cat > a <<'EOF'", "# title", "", "EOF", "jscpd a", "# out", "```"].join("\n"));
   assert.equal(block.steps.length, 1);
-  assert.equal(block.steps[0].code, "cat > a <<'EOF'\n# title\n\nEOF\njscpd a\n");
+  assert.deepEqual(block.steps[0].commands, ["cat > a <<'EOF'\n# title\n\nEOF\n", "jscpd a\n"]);
 });
 
 test("needs, sh and text output fences", () => {
@@ -49,16 +52,41 @@ test("placeholders stand for any text and stderr counts as output", () => {
 });
 
 test("an exit code the README does not mention is a failure", () => {
-  assert.match(checkStep(step("x"), printed("x\n", { code: 1 })).problem, /exit code 1/);
-  assert.equal(checkStep(step("x", "(exit code 1)"), printed("x\n", { code: 1 })), null);
+  assert.match(checkStep(step("x"), printed("x\n", { codes: [1] })).problem, /exit code 1/);
+  assert.equal(checkStep(step("x", "(exit code 1)"), printed("x\n", { codes: [1] })), null);
   assert.match(checkStep(step("(exit 1)"), printed("")).problem, /exit code 0/);
 });
 
+test("a command that fails before the last one is a failure", () => {
+  const [block] = parseReadme("```bash\njscpd a\ncat report\n# text\n```");
+  assert.deepEqual(block.steps[0].commands, ["jscpd a\n", "cat report\n"]);
+  assert.match(checkStep(block.steps[0], printed("text\n", { codes: [1, 0] })).problem, /exit code 1 of jscpd a/);
+});
+
+test("loops and functions stay one command", () => {
+  const code = "for a in 1 2; do\n  echo $a\ndone\nf() {\n  echo\n}\nx |\ny\n";
+  const [block] = parseReadme("```bash\n" + code + "```");
+  assert.deepEqual(block.steps[0].commands.map((c) => c.split("\n")[0]), ["for a in 1 2; do", "f() {", "x |"]);
+});
+
+test("... at the start of a line does not hide the rest of it", () => {
+  assert.equal(checkStep(step("  ... 27  src/a.js"), printed("1 2 27 src/a.js\n")), null);
+  assert.ok(checkStep(step("  ... 27  src/a.js"), printed("1 2 5 src/a.js\n")));
+});
+
 test("--jscpd takes the sources, a version from npm or a path", () => {
-  const calls = [];
-  const exec = (command, args) => calls.push([command, args.at(-1)]);
-  assert.match(findJscpd("source", "/tmp/x", exec), /release$/);
-  assert.equal(findJscpd("5.4.0", "/tmp/x", exec), "/tmp/x/node_modules/.bin");
-  assert.equal(findJscpd("/opt/bin/jscpd", "/tmp/x", exec), "/opt/bin");
-  assert.deepEqual(calls, [["cargo", "basta"], ["npm", "jscpd@5.4.0"]]);
+  const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "find-jscpd-")));
+  try {
+    const built = JSON.stringify({ target: { name: "jscpd" }, executable: "/shared/release/jscpd" });
+    assert.equal(findJscpd("source", tmp, () => `{"reason":"x"}\n${built}\n`), "/shared/release");
+    const calls = [];
+    assert.equal(findJscpd("5.4.0", tmp, (command, args) => calls.push([command, args.at(-1)])), `${tmp}/node_modules/.bin`);
+    assert.deepEqual(calls, [["npm", "jscpd@5.4.0"]]);
+    fs.writeFileSync(path.join(tmp, "jscpd-5.4.0"), "");
+    const bin = findJscpd(path.join(tmp, "jscpd-5.4.0"), path.join(tmp, "bin"));
+    assert.equal(fs.realpathSync(path.join(bin, "jscpd")), path.join(tmp, "jscpd-5.4.0"));
+    assert.throws(() => findJscpd(`${tmp}/`, path.join(tmp, "bin2")), /not a file/);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
