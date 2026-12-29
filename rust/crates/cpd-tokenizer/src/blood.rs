@@ -75,8 +75,8 @@ fn string_end(text: &[u8], at: usize, opening: (Open, usize)) -> Option<usize> {
         let byte = rest[0];
         let len = match innermost {
             Open::Raw(hashes) => {
-                let after = rest[1..].iter().take(hashes);
-                match byte == b'"' && after.filter(|&&b| b == b'#').count() == hashes {
+                let mut after = rest[1..].iter();
+                match byte == b'"' && (0..hashes).all(|_| after.next() == Some(&b'#')) {
                     true => {
                         open.pop();
                         1 + hashes
@@ -148,14 +148,15 @@ fn find_strings(source: &str, one_line: bool) -> Option<Vec<Range<usize>>> {
     };
     let mut found = Vec::new();
     let mut at = 0;
+    let mut line = 0;
     while at < text.len() {
         let rest = &text[at..];
+        if one_line && at >= line {
+            line = line_end(at).max(at + 1);
+        }
         if let Some(opening) = opens(rest) {
             let end = match one_line {
-                true => {
-                    let line = line_end(at);
-                    string_end(&text[..line], at, opening).map_or(line, |end| end.min(line))
-                }
+                true => string_end(&text[..line], at, opening).map_or(line, |end| end.min(line)),
                 // An escape at the end of the source goes past it.
                 false => string_end(text, at, opening).filter(|&end| end <= text.len())?,
             };
@@ -174,6 +175,7 @@ fn find_strings(source: &str, one_line: bool) -> Option<Vec<Range<usize>>> {
 
 #[cfg(test)]
 mod tests {
+    use super::strings;
     use crate::generic::tokenize_generic;
     use cpd_core::models::TokenKind;
 
@@ -266,10 +268,15 @@ mod tests {
     }
 
     #[test]
-    fn a_line_of_many_quotes_in_a_block_is_read_once() {
+    fn a_line_of_many_quotes_is_read_once() {
         let quotes = "\"".repeat(200_000);
         let source = format!("\"\"\"\n{}x{quotes}\n\"\"\" b", " ".repeat(200_000));
         assert!(read(&source).ends_with(" b"));
+        let hashes = "#".repeat(200_000);
+        assert_eq!(strings(&format!("r{hashes}\"{quotes}\"{hashes}")).len(), 1);
+        // One quote too many, so every string is read again within its line;
+        // the last three open a block.
+        assert_eq!(strings(&format!("{quotes}\"")).len(), 100_000);
     }
 
     #[test]
