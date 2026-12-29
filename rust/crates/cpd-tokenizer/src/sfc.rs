@@ -183,7 +183,9 @@ fn find_tag_bounds(
     {
         return None;
     }
-    let tag_end = source_lower[open_start..].find('>')? + open_start + 1;
+    // A `>` in a value does not end the tag, as in `generic="T extends Foo<Bar>"`.
+    let open_tag = &source_lower[open_start..];
+    let tag_end = well_formed_tag_end(open_tag).or_else(|| open_tag.find('>'))? + open_start + 1;
     // Only an HTML template nests: Vue reads one in another language as text
     // up to the first closing tag.
     let html_template = tag == "template"
@@ -266,20 +268,47 @@ fn tag_name(text: &str) -> &str {
 }
 
 /// Offset of the `>` that ends the opening tag `tag` starts with, past any
-/// `>` in a quoted attribute value. A quote opens a value only after `=`.
+/// `>` in a quoted attribute value.
 fn open_tag_end(tag: &str) -> Option<usize> {
+    unquoted_bytes(tag).find_map(|(at, b)| (b == b'>').then_some(at))
+}
+
+/// [`open_tag_end`], `None` when a quote is out of place. An unclosed quote,
+/// as while the tag is being typed, pairs up with one in the code below, and
+/// the tag would go on to a `>` or a `=>` there.
+fn well_formed_tag_end(tag: &str) -> Option<usize> {
+    let mut next = 0;
+    for (at, b) in unquoted_bytes(tag) {
+        let after_value = at > next;
+        next = at + 1;
+        if after_value && !(b.is_ascii_whitespace() || matches!(b, b'/' | b'>')) {
+            return None;
+        }
+        match b {
+            b'>' => return Some(at),
+            // Another tag, such as the closing one.
+            b'<' if at > 0 => return None,
+            b'"' | b'\'' if !tag[..at].trim_ascii_end().ends_with('=') => return None,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The bytes of a tag outside its quoted attribute values, with their offsets.
+/// A quote opens a value only after `=`.
+fn unquoted_bytes(tag: &str) -> impl Iterator<Item = (usize, u8)> + '_ {
     let mut quote = None;
     let mut after_equals = false;
-    tag.bytes().position(|b| {
+    tag.bytes().enumerate().filter(move |&(_, b)| {
+        let quoted = quote.is_some();
         match quote {
             Some(q) if b == q => quote = None,
-            Some(_) => {}
             None if after_equals && matches!(b, b'"' | b'\'') => quote = Some(b),
-            None if b == b'>' => return true,
-            None => {}
+            _ => {}
         }
-        after_equals = b == b'=' || (after_equals && b.is_ascii_whitespace());
-        false
+        after_equals = !quoted && (b == b'=' || (after_equals && b.is_ascii_whitespace()));
+        !quoted
     })
 }
 
@@ -380,9 +409,10 @@ fn astro_frontmatter_block(source: &str) -> Option<SfcBlock> {
 
 fn extract_lang_attr_value(attrs: &str) -> Option<String> {
     let lower = attrs.to_ascii_lowercase();
-    // Not the end of another name, as in `data-lang`.
-    let (lang_pos, _) = lower.match_indices("lang=").find(|(at, _)| {
-        lower[..*at].ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''))
+    // Not the end of another name, as in `data-lang`, and not in a value.
+    let (lang_pos, _) = unquoted_bytes(&lower).find(|&(at, _)| {
+        lower.as_bytes()[at..].starts_with(b"lang=")
+            && lower[..at].ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''))
     })?;
     let rest = &attrs[lang_pos + 5..];
     let quote = if rest.starts_with('"') {
@@ -639,6 +669,64 @@ const x: number = 5;
         let source = "<template data-lang=\"md\"><template #a>1</template><c/></template>\n<script data-lang=\"md\" lang=\"ts\">\nlet a = 1;\n</script>\n";
         assert_eq!(vue_template_body(source), "<template #a>1</template><c/>");
         assert_eq!(embedded_blocks(source, "vue")[1].0, "typescript");
+    }
+
+    #[test]
+    fn a_bracket_in_an_attribute_value_does_not_end_the_opening_tag() {
+        let cases = [
+            (
+                "vue",
+                r#"<script setup generic="T extends Item<string>" lang="ts">"#,
+            ),
+            (
+                "vue",
+                r#"<script setup lang="ts" generic="K, V extends Map<K, Set<K>>">"#,
+            ),
+            (
+                "svelte",
+                r#"<script generics="T extends Record<string, unknown>" lang='ts'>"#,
+            ),
+            (
+                "vue",
+                r#"<script title="a </script> b" data-a = "" lang="ts">"#,
+            ),
+        ];
+        for (format, open) in cases {
+            let source = format!("{open}\nlet a = 1;\n</script>\n");
+            let blocks = embedded_blocks(&source, format);
+            assert_eq!(blocks.len(), 1, "{open}");
+            let (language, range) = &blocks[0];
+            assert_eq!(language, "typescript", "{open}");
+            assert_eq!(&source[range.clone()], "\nlet a = 1;\n", "{open}");
+        }
+    }
+
+    #[test]
+    fn an_opening_tag_with_an_open_quote_ends_at_the_first_bracket() {
+        for body in [
+            "\nlet a = 1;\n",
+            "\nlet a = \"hello\";\n",
+            "\n// \"\nlet a = 1;\n",
+            "\nlet a = \"\"; const f = () => 1;\n",
+            "\nlet a = \" x\"; const f = () => 1;\n",
+            "\nimport b from \"b\"; const a = \"x\"; if (a > b) f();\n",
+            "\nconst t = '<b class=\"x\">'; const u = \"y\";\n",
+        ] {
+            let source = format!(
+                "<script lang=\"ts>{body}</script>\n<style lang=\"scss\">\na {{}}\n</style>\n"
+            );
+            let blocks = embedded_blocks(&source, "vue");
+            assert_eq!(blocks.len(), 2, "{source}");
+            assert_eq!(&source[blocks[0].1.clone()], body);
+        }
+    }
+
+    #[test]
+    fn lang_in_an_attribute_value_is_not_the_language() {
+        let source = "<template title=\"é > lang='pug'\"><template #a>one</template>two</template>\n<script title=\"a lang='ts'\">\nlet a = 1;\n</script>\n";
+        assert_eq!(vue_template_body(source), "<template #a>one</template>two");
+        let blocks = embedded_blocks(source, "vue");
+        assert_eq!(blocks[1].0, "javascript");
     }
 
     #[test]
