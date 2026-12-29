@@ -28,7 +28,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
 
-- **A `>` in an attribute ended the opening tag of a Vue or Svelte block.** In `<script setup generic="T extends Item<string>" lang="ts">` the tag ended inside `generic`, so the script was read as JavaScript and began with the rest of the tag. The tag now ends at the first `>` outside a quoted value.
+- **A `>` in an attribute ended the opening tag of a Vue or Svelte block.** In `<script setup generic="T extends Item<string>" lang="ts">` the tag ended inside `generic`, so the script was read as JavaScript and began with the rest of the tag. The tag now ends at the first `>` outside a quoted value. ([#1440](https://github.com/kucherenko/jscpd/pull/1440), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
 
 ---
 

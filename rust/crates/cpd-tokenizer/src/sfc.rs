@@ -185,13 +185,7 @@ fn find_tag_bounds(
     }
     // A `>` in a value does not end the tag, as in `generic="T extends Foo<Bar>"`.
     let open_tag = &source_lower[open_start..];
-    let tag_end = open_tag_end(open_tag)
-        // An unclosed quote pairs up with one in the body, and the tag then
-        // runs into the closing tag.
-        .filter(|&end| !open_tag[..end].contains(&close_needle[..close_needle.len() - 1]))
-        .or_else(|| open_tag.find('>'))?
-        + open_start
-        + 1;
+    let tag_end = well_formed_tag_end(open_tag).or_else(|| open_tag.find('>'))? + open_start + 1;
     // Only an HTML template nests: Vue reads one in another language as text
     // up to the first closing tag.
     let html_template = tag == "template"
@@ -277,6 +271,26 @@ fn tag_name(text: &str) -> &str {
 /// `>` in a quoted attribute value.
 fn open_tag_end(tag: &str) -> Option<usize> {
     unquoted_bytes(tag).find_map(|(at, b)| (b == b'>').then_some(at))
+}
+
+/// [`open_tag_end`], `None` when a quote is out of place. An unclosed quote,
+/// as while the tag is being typed, pairs up with one in the code below, and
+/// the tag would go on to a `>` or a `=>` there.
+fn well_formed_tag_end(tag: &str) -> Option<usize> {
+    let mut next = 0;
+    for (at, b) in unquoted_bytes(tag) {
+        let after_value = at > next;
+        next = at + 1;
+        if after_value && !(b.is_ascii_whitespace() || matches!(b, b'/' | b'>')) {
+            return None;
+        }
+        match b {
+            b'>' => return Some(at),
+            b'"' | b'\'' if !tag[..at].trim_ascii_end().ends_with('=') => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The bytes of a tag outside its quoted attribute values, with their offsets.
@@ -670,6 +684,10 @@ const x: number = 5;
                 "svelte",
                 r#"<script generics="T extends Record<string, unknown>" lang='ts'>"#,
             ),
+            (
+                "vue",
+                r#"<script title="a </script> b" data-a = "" lang="ts">"#,
+            ),
         ];
         for (format, open) in cases {
             let source = format!("{open}\nlet a = 1;\n</script>\n");
@@ -683,7 +701,14 @@ const x: number = 5;
 
     #[test]
     fn an_opening_tag_with_an_open_quote_ends_at_the_first_bracket() {
-        for body in ["\nlet a = 1;\n", "\nlet a = \"hello\";\n"] {
+        for body in [
+            "\nlet a = 1;\n",
+            "\nlet a = \"hello\";\n",
+            "\nlet a = \"\"; const f = () => 1;\n",
+            "\nlet a = \" x\"; const f = () => 1;\n",
+            "\nimport b from \"b\"; const a = \"x\"; if (a > b) f();\n",
+            "\nconst t = '<b class=\"x\">'; const u = \"y\";\n",
+        ] {
             let source = format!(
                 "<script lang=\"ts>{body}</script>\n<style lang=\"scss\">\na {{}}\n</style>\n"
             );
