@@ -57,6 +57,11 @@ jobs:
         shell: bash
         run: npm install -g jscpd@5.4.2
 
+      # The run below writes no SARIF, so this one must not be uploaded.
+      - name: Leave a report of an earlier run
+        shell: bash
+        run: mkdir -p report && echo '{}' > report/jscpd-report.sarif
+
       - name: Run the copy
         id: jscpd
         uses: ./action-under-test
@@ -70,6 +75,7 @@ jobs:
         env:
           CASE: ${{ matrix.case }}
           FILES: ${{ steps.jscpd.outputs.files-count }}
+          SARIF: ${{ steps.jscpd.outputs.sarif-path }}
         run: |
           case "$CASE" in
             ref|preinstalled) want=5.4.1 ;;
@@ -80,3 +86,4 @@ jobs:
           echo "$(command -v jscpd) is jscpd $got, expected $want; it scanned $FILES files"
           test "$got" = "$want"
           test "$FILES" -gt 0
+          test -z "$SARIF"

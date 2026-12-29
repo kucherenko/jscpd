@@ -723,6 +723,7 @@ impl Project {
             ignore_identifiers: run.ignore_identifiers,
             ignore_literals: run.ignore_literals,
             ignore_annotations: run.ignore_annotations,
+            no_prose: run.no_prose,
             ignore_ranges: code_ignore_ranges(code, &code_ignore_regexes),
             code_ignore_regexes,
             strip_types_formats: strip_types_formats(&run.cross_formats),

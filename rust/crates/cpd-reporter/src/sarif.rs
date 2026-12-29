@@ -4,12 +4,11 @@
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
 use crate::rules::{self, rule_id};
-use crate::shared::{Style, clone_pair_hash, path_from_base, print_saved_report, uri_path};
+use crate::shared::{Style, clone_pair_hash, path_from_base, uri_path, write_report_file};
 use cpd_core::models::CpdClone;
 use serde_json::{Value, json};
 use std::{
     collections::HashMap,
-    fs,
     path::{Path, PathBuf},
 };
 
@@ -164,9 +163,6 @@ impl Reporter for SarifReporter {
         ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        fs::create_dir_all(output_dir)?;
-        let path = output_dir.join(&self.file_name);
-
         let over_threshold = self
             .threshold
             .is_some_and(|t| ctx.stats.total.percentage > t);
@@ -338,8 +334,7 @@ impl Reporter for SarifReporter {
 
         let content = serde_json::to_string_pretty(&sarif)
             .map_err(|e| ReporterError::Format(e.to_string()))?;
-        fs::write(&path, content)?;
-        print_saved_report(&self.style, "SARIF", &path);
+        write_report_file(output_dir, &self.file_name, content, &self.style, "SARIF")?;
         Ok(())
     }
 }
@@ -391,7 +386,7 @@ mod tests {
                 .unwrap()
                 .to_owned();
             let path = dir.join(name);
-            fs::write(&path, &lines).unwrap();
+            std::fs::write(&path, &lines).unwrap();
             fragment.source_id = path.to_string_lossy().into_owned();
         }
     }

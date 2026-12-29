@@ -102,6 +102,7 @@ struct MergedConfig {
     blind_identifiers: bool,
     ignore_literals: bool,
     ignore_annotations: bool,
+    no_prose: bool,
     formats_exts: std::collections::HashMap<String, Vec<String>>,
     formats_names: std::collections::HashMap<String, Vec<String>>,
     cross_formats: Vec<Vec<String>>,
@@ -169,6 +170,7 @@ impl MergedConfig {
             blind_identifiers: opts.blind_identifiers,
             ignore_literals: opts.ignore_literals,
             ignore_annotations: opts.ignore_annotations,
+            no_prose: opts.no_prose,
             formats_exts: opts.formats_exts.clone(),
             formats_names: opts.formats_names.clone(),
             cross_formats: opts.cross_formats.clone(),
@@ -459,6 +461,23 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     if let Some(problem) = options::report_name_problem(&opts.report_name) {
         return Err(fatal(format!("--report-name: {problem}")));
     }
+    if cli.output.is_none() && options::is_inside_git_dir(&opts.output_dir) {
+        return Err(fatal(format!(
+            "output: {:?} is inside a .git folder, and a config file cannot send reports there; use another folder",
+            opts.output_dir
+        )));
+    }
+    // --changed writes the baseline without --update-baseline.
+    if let Some(baseline) = &opts.baseline
+        && cli.baseline.is_none()
+        && (options::is_inside_git_dir(baseline)
+            // A link at the path itself is replaced where it stands.
+            || baseline.parent().is_some_and(options::is_inside_git_dir))
+    {
+        return Err(fatal(format!(
+            "baseline: {baseline:?} is inside a .git folder, and a config file cannot put it there; use another path"
+        )));
+    }
     Ok(opts)
 }
 
@@ -618,6 +637,7 @@ fn run_config(opts: &Options, paths: &[PathBuf]) -> RunConfig {
         blind_identifiers: opts.blind_identifiers,
         ignore_literals: opts.ignore_literals,
         ignore_annotations: opts.ignore_annotations,
+        no_prose: opts.no_prose,
         formats_exts: opts.formats_exts.clone(),
         formats_names: opts.formats_names.clone(),
         pattern: opts.pattern.clone(),
