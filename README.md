@@ -376,7 +376,7 @@ If jscpd is part of your research, cite it via the repository's [`CITATION.cff`]
   title        = {jscpd: copy/paste detector for programming source code},
   author       = {Kucherenko, Andrey},
   year         = {2026},
-  version      = {5.3.0},
+  version      = {5.5.0},
   license      = {MIT},
   url          = {https://github.com/kucherenko/jscpd},
 }
