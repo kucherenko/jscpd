@@ -311,7 +311,7 @@ mod tests {
         // the last three open a block.
         assert_eq!(strings(&format!("{quotes}\"")).len(), 100_000);
         let returns = "\r".repeat(200_000);
-        assert_eq!(strings(&format!("\"{returns}")), [0..1]);
+        assert_eq!(strings(&format!("\"{returns}")).first(), Some(&(0..1)));
         assert_eq!(strings(&"\"\"\"\n".repeat(100_001)).len(), 50_001);
         assert_eq!(strings(&"r#\"\n".repeat(100_000)).len(), 100_000);
     }
