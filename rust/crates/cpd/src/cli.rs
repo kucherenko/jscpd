@@ -825,6 +825,7 @@ pub struct ConfigFile {
     #[serde(alias = "no-colors")]
     pub no_colors: Option<bool>,
     pub absolute: Option<bool>,
+    #[serde(alias = "git-root")]
     pub git_root: Option<bool>,
     #[serde(alias = "ignore-case")]
     pub ignore_case: Option<bool>,
@@ -1257,6 +1258,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "noColors",
     "absolute",
     "gitRoot",
+    "git-root",
     "ignoreCase",
     "ignoreIdentifiers",
     "ignoreLiterals",
@@ -3297,6 +3299,18 @@ mod tests {
         // Two spellings of one key left side by side are a "duplicate field",
         // which costs the project its whole config.
         let keys = config_file_keys();
+        // A spelling the parser does not know would take the value of the
+        // one it does.
+        for key in &keys {
+            let kebab = key.chars().fold(String::new(), |mut kebab, c| {
+                if c.is_ascii_uppercase() {
+                    kebab.push('-');
+                }
+                kebab.push(c.to_ascii_lowercase());
+                kebab
+            });
+            assert!(keys.contains(&kebab.as_str()), "{key} has no {kebab}");
+        }
         for config_key in &keys {
             for editor_key in &keys {
                 let spelled = serde_json::json!({ *config_key: null, *editor_key: null });
