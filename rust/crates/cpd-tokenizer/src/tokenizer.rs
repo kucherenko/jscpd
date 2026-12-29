@@ -589,11 +589,13 @@ fn literal_placeholder(value: &str) -> Option<&'static str> {
         return Some("$num");
     }
     if first.is_ascii_alphabetic() || first == b'@' {
-        let quote_at = bytes
+        // Raw strings such as Blood's `r###"..."###` take any number of `#`.
+        let hashes = bytes[1..].iter().take_while(|&&b| b == b'#').count();
+        let quoted = bytes
             .iter()
-            .take(4)
-            .position(|b| matches!(b, b'"' | b'\'' | b'`'));
-        if quote_at.is_some() {
+            .take(4.max(hashes + 2))
+            .any(|b| matches!(b, b'"' | b'\'' | b'`'));
+        if quoted {
             return Some("$str");
         }
     }
@@ -1446,6 +1448,27 @@ mod tests {
         assert_eq!(hashes(&a), hashes(&b), "colors fold like numbers");
         assert_eq!(literal_placeholder("#t"), None, "only a color is a number");
         assert_eq!(literal_placeholder("#\"re\""), None);
+    }
+
+    #[test]
+    fn ignore_literals_folds_every_string_of_blood() {
+        let mut options = TokenizeOptions::new(Mode::Mild);
+        options.ignore_literals = true;
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = hashes("f(\"a\", 1)");
+        for string in [
+            "\"\"\"\n  1 item\n  ${n} more\n  \"\"\"",
+            "\"one\ntwo\"",
+            "r####\"x\"###\"####",
+            "b\"x\"",
+        ] {
+            assert_eq!(hashes(&format!("f({string}, 2)")), plain, "{string}");
+        }
     }
 
     #[test]

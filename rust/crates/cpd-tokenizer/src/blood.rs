@@ -2,11 +2,15 @@
 // generic tokenizer cannot read one line at a time.
 //
 // `"..."`, `"""` blocks and raw `r#"..."#` may go on over several lines, and
-// `"${name("a // b")}"` holds an expression with strings of its own.
+// `"${name("a // b")}"` holds an expression with strings of its own. They are
+// found in the whole source first. A string is one token however many lines
+// it takes, like a template literal of JavaScript.
+
+use std::ops::Range;
 
 /// A string, or an expression inside one, that is still open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Open {
+enum Open {
     /// `"..."`; `holes` is false for bytes `b"..."` and C strings `c"..."`,
     /// where `$` is a character like any other.
     Quoted { holes: bool },
@@ -18,110 +22,154 @@ pub(crate) enum Open {
     Hole(usize),
 }
 
-type Chars = [(usize, char)];
-
-fn is(chars: &Chars, at: usize, c: char) -> bool {
-    chars.get(at).is_some_and(|&(_, found)| found == c)
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
 }
 
-/// The string that starts at `at`, and the length of its opening.
-pub(crate) fn opens(chars: &Chars, at: usize) -> Option<(Open, usize)> {
-    match chars.get(at)?.1 {
-        '"' => {
-            let block = is(chars, at + 1, '"')
-                && is(chars, at + 2, '"')
-                && chars[at + 3..].iter().all(|(_, c)| c.is_whitespace());
+/// The string that starts at the start of `rest`, and the length of its
+/// opening.
+fn opens(rest: &[u8]) -> Option<(Open, usize)> {
+    match rest.first()? {
+        b'"' => {
+            let block = rest.strip_prefix(b"\"\"\"").is_some_and(|after| {
+                let text = after.iter().find(|b| !matches!(b, b' ' | b'\t' | b'\r'));
+                text.is_none_or(|&b| b == b'\n')
+            });
             Some(match block {
                 true => (Open::Block, 3),
                 false => (Open::Quoted { holes: true }, 1),
             })
         }
-        'b' | 'c' if is(chars, at + 1, '"') => Some((Open::Quoted { holes: false }, 2)),
-        'r' => {
-            let hashes = (at + 1..).take_while(|&i| is(chars, i, '#')).count();
-            is(chars, at + 1 + hashes, '"').then_some((Open::Raw(hashes), 2 + hashes))
+        b'b' | b'c' if rest.get(1) == Some(&b'"') => Some((Open::Quoted { holes: false }, 2)),
+        b'r' => {
+            let hashes = rest[1..].iter().take_while(|&&b| b == b'#').count();
+            (rest.get(1 + hashes) == Some(&b'"')).then_some((Open::Raw(hashes), 2 + hashes))
         }
         _ => None,
     }
 }
 
-/// The length of the character literal at `at`, such as `'"'` or `'\u{22}'`.
-fn char_len(chars: &Chars, at: usize) -> usize {
-    let escaped = is(chars, at + 1, '\\');
-    let from = at + if escaped { 3 } else { 2 };
-    let longest = if escaped { 10 } else { 1 };
+/// The length of the character literal `rest` starts with, such as `'"'` or
+/// `'\u{22}'`; 1 for a quote that starts none.
+fn char_len(rest: &[u8]) -> usize {
+    // Up to four bytes of UTF-8, or an escape as long as `\u{+10ffff}`.
+    let (from, longest) = match rest.get(1) {
+        Some(b'\\') => (3, 10),
+        _ => (2, 4),
+    };
     (from..from + longest)
-        .find(|&i| is(chars, i, '\''))
-        .map_or(1, |end| end + 1 - at)
+        .take_while(|&i| rest.get(i).is_some_and(|&b| b != b'\n'))
+        .find(|&i| rest[i] == b'\'')
+        .map_or(1, |end| end + 1)
 }
 
-/// Where the text of the `open` strings ends in a line, read from `at`: after
-/// the quote that closes the outermost one, or at the end of the line.
-pub(crate) fn string_end(chars: &Chars, mut at: usize, open: &mut Vec<Open>) -> usize {
-    while at < chars.len() {
-        let Some(&innermost) = open.last() else {
-            break;
-        };
-        let c = chars[at].1;
-        at += match innermost {
+/// Where the string that starts at `at` with `opening` ends, or `None` when
+/// `text` ends first.
+fn string_end(text: &[u8], at: usize, opening: (Open, usize)) -> Option<usize> {
+    let mut open = vec![opening.0];
+    let mut at = at + opening.1;
+    // Whether the line has only whitespace before `at`.
+    let mut blank = false;
+    while let Some(&innermost) = open.last() {
+        let rest = text.get(at..).filter(|rest| !rest.is_empty())?;
+        let byte = rest[0];
+        let len = match innermost {
             Open::Raw(hashes) => {
-                let closes = c == '"' && (1..=hashes).all(|i| is(chars, at + i, '#'));
-                if closes {
-                    open.pop();
+                let after = rest[1..].iter().take(hashes);
+                match byte == b'"' && after.filter(|&&b| b == b'#').count() == hashes {
+                    true => {
+                        open.pop();
+                        1 + hashes
+                    }
+                    false => 1,
                 }
-                if closes { 1 + hashes } else { 1 }
             }
-            Open::Hole(depth) => {
-                let in_word = at > 0 && {
-                    let before = chars[at - 1].1;
-                    before.is_alphanumeric() || before == '_'
-                };
-                match opens(chars, at) {
-                    Some((string, len)) if c == '"' || !in_word => {
-                        open.push(string);
-                        len
-                    }
-                    _ if c == '\'' => char_len(chars, at),
-                    _ => {
-                        match c {
-                            '{' => *open.last_mut().expect("a hole") = Open::Hole(depth + 1),
-                            '}' if depth > 0 => {
-                                *open.last_mut().expect("a hole") = Open::Hole(depth - 1)
-                            }
-                            '}' => {
-                                open.pop();
-                            }
-                            _ => {}
-                        }
-                        1
-                    }
+            Open::Hole(depth) => match opens(rest) {
+                Some((string, len)) if byte == b'"' || !is_word(text[at - 1]) => {
+                    open.push(string);
+                    len
                 }
+                _ if byte == b'\'' => char_len(rest),
+                _ => {
+                    let outer = open.len() - 1;
+                    match byte {
+                        b'{' => open[outer] = Open::Hole(depth + 1),
+                        b'}' if depth > 0 => open[outer] = Open::Hole(depth - 1),
+                        b'}' => open.truncate(outer),
+                        _ => {}
+                    }
+                    1
+                }
+            },
+            Open::Block if blank && rest.starts_with(b"\"\"\"") => {
+                open.pop();
+                3
+            }
+            Open::Quoted { .. } if byte == b'"' => {
+                open.pop();
+                1
             }
             Open::Quoted { .. } | Open::Block => {
-                let block = innermost == Open::Block;
                 let holes = innermost != Open::Quoted { holes: false };
-                let closes = match block {
-                    true => {
-                        (0..3).all(|i| is(chars, at + i, '"'))
-                            && chars[..at].iter().all(|(_, c)| c.is_whitespace())
-                    }
-                    false => c == '"',
-                };
-                if closes {
-                    open.pop();
-                    if block { 3 } else { 1 }
-                } else if holes && c == '$' && is(chars, at + 1, '{') {
+                if holes && rest.starts_with(b"${") {
                     open.push(Open::Hole(0));
                     2
-                } else if c == '\\' || (holes && c == '$' && is(chars, at + 1, '$')) {
+                } else if byte == b'\\' || (holes && rest.starts_with(b"$$")) {
                     2
                 } else {
                     1
                 }
             }
         };
+        blank = byte == b'\n' || (blank && matches!(byte, b' ' | b'\t'));
+        at += len;
     }
-    at.min(chars.len())
+    Some(at)
+}
+
+/// The byte ranges of the strings of `source`, in order.
+///
+/// A quote without its closing one, as in a file being edited or a piece cut
+/// out of a string, would turn all the code after it into text. Every string
+/// then ends with its line.
+pub(crate) fn strings(source: &str) -> Vec<Range<usize>> {
+    find_strings(source, false)
+        .or_else(|| find_strings(source, true))
+        .unwrap_or_default()
+}
+
+/// [`strings`], `None` when one never ends. With `one_line` it ends with its
+/// line at the latest.
+fn find_strings(source: &str, one_line: bool) -> Option<Vec<Range<usize>>> {
+    let text = source.as_bytes();
+    let line_end = |at: usize| {
+        let line = source[at..].split('\n').next().unwrap_or_default();
+        at + line.trim_end_matches('\r').len()
+    };
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < text.len() {
+        let rest = &text[at..];
+        if let Some(opening) = opens(rest) {
+            let end = match one_line {
+                true => {
+                    let line = line_end(at);
+                    string_end(&text[..line], at, opening).map_or(line, |end| end.min(line))
+                }
+                // An escape at the end of the source goes past it.
+                false => string_end(text, at, opening).filter(|&end| end <= text.len())?,
+            };
+            found.push(at..end);
+            at = end;
+        } else if rest.starts_with(b"//") {
+            at = line_end(at);
+        } else if rest[0] == b'\'' {
+            at += char_len(rest);
+        } else {
+            at += rest.iter().take_while(|&&b| is_word(b)).count().max(1);
+        }
+    }
+    Some(found)
 }
 
 #[cfg(test)]
@@ -135,7 +183,17 @@ mod tests {
         let tokens = tokenize_generic(source, "blood");
         for token in &tokens {
             let (start, end) = (token.start.offset as usize, token.end.offset as usize);
-            assert_eq!(&source[start..end], token.value, "{token:?}");
+            let text = &source[start..end];
+            assert!(token.value == text || text.contains('\n'), "{token:?}");
+            // The end is where a reader finds it in the file.
+            let before = &source[..end];
+            let line = before.rfind('\n').map_or(0, |at| at + 1);
+            assert_eq!(token.end.column as usize, end - line, "{token:?}");
+            assert_eq!(
+                token.end.line as usize,
+                before.matches('\n').count() + 1,
+                "{token:?}"
+            );
         }
         let shown: Vec<String> = tokens
             .into_iter()
@@ -175,17 +233,43 @@ mod tests {
     }
 
     #[test]
-    fn a_string_over_several_lines_is_one_literal_a_line() {
+    fn a_string_over_several_lines_is_one_literal() {
         assert_eq!(
             read(
-                "let a = \"\"\"\n    // no \"comment\"\n\n    ${f(\"\"\"\n    in\n    \"\"\")}\n    \"\"\"; b"
+                "let a = \"\"\"\n    // no \"comment\"\n    ${f(\"\"\"\n    in\n    \"\"\")}\n    \"\"\"; b"
             ),
-            "let a = <\"\"\"> <// no \"comment\"> <${f(\"\"\"> <in> <\"\"\")}> <\"\"\"> ; b"
+            "let a = <\"\"\"\n// no \"comment\"\n${f(\"\"\"\nin\n\"\"\")}\n\"\"\"> ; b"
         );
+        // Neither CRLF nor the indentation makes it another string.
         assert_eq!(
             read("a(\"one\r\n  two\", r\"\n/*\n\") // c\r\nb"),
-            "a ( <\"one> <two\"> , <r\"> </*> <\"> ) (// c) b"
+            "a ( <\"one\ntwo\"> , <r\"\n/*\n\"> ) (// c) b"
         );
+    }
+
+    #[test]
+    fn an_ignore_marker_on_the_last_line_of_a_string_leaves_the_code_below() {
+        let source = "// jscpd:ignore-start\nlet s = \"a\nb\" // jscpd:ignore-end\nfn next() {}";
+        let shown = read(source);
+        assert!(shown.ends_with(" fn next ( ) { }"), "{shown}");
+    }
+
+    #[test]
+    fn a_quote_that_never_closes_takes_one_line() {
+        assert_eq!(read("a(\"b\nc d // e"), "a ( <\"b> c d (// e)");
+        assert_eq!(read("a(\"b\r\nc"), "a ( <\"b> c");
+        // A piece cut out of a block string.
+        assert_eq!(
+            read("text\n\"\"\")\nlet a = f(\"b\")"),
+            "text <\"\"> <\")> let a = f ( <\"b\"> )"
+        );
+    }
+
+    #[test]
+    fn a_line_of_many_quotes_in_a_block_is_read_once() {
+        let quotes = "\"".repeat(200_000);
+        let source = format!("\"\"\"\n{}x{quotes}\n\"\"\" b", " ".repeat(200_000));
+        assert!(read(&source).ends_with(" b"));
     }
 
     #[test]
