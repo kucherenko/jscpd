@@ -6,6 +6,7 @@
 // found in the whole source first. A string is one token however many lines
 // it takes, like a template literal of JavaScript.
 
+use cpd_core::models::Token;
 use std::ops::Range;
 
 /// A string, or an expression inside one, that is still open.
@@ -130,40 +131,54 @@ fn string_end(text: &[u8], at: usize, opening: (Open, usize)) -> Option<usize> {
 /// The byte ranges of the strings of `source`, in order.
 ///
 /// A quote without its closing one, as in a file being edited or a piece cut
-/// out of a string, would turn all the code after it into text. Every string
-/// then ends with its line.
+/// out of a string, would turn all the code after it into text. Every `"..."`
+/// then ends with its line; blocks and raw strings that close stay whole.
 pub(crate) fn strings(source: &str) -> Vec<Range<usize>> {
     find_strings(source, false)
         .or_else(|| find_strings(source, true))
         .unwrap_or_default()
 }
 
-/// [`strings`], `None` when one never ends. With `one_line` it ends with its
+/// [`strings`], `None` when one never ends. With `recover` it ends with its
 /// line at the latest.
-fn find_strings(source: &str, one_line: bool) -> Option<Vec<Range<usize>>> {
+fn find_strings(source: &str, recover: bool) -> Option<Vec<Range<usize>>> {
     let text = source.as_bytes();
-    let line_end = |at: usize| {
-        let line = source[at..].split('\n').next().unwrap_or_default();
-        at + line.trim_end_matches('\r').len()
-    };
+    // An escape at the end of the text goes past it.
+    let end_in =
+        |text: &[u8], at, opening| string_end(text, at, opening).filter(|&end| end <= text.len());
     let mut found = Vec::new();
     let mut at = 0;
-    let mut line = 0;
+    // The end of the line of `at`, and that of its text without a `\r`.
+    let (mut line, mut line_text) = (0, 0);
+    // Whether a block or a raw string may go on over lines: one that never
+    // closes was read to the end of the source, once is enough.
+    let mut whole = true;
     while at < text.len() {
         let rest = &text[at..];
-        if one_line && at >= line {
-            line = line_end(at).max(at + 1);
+        if at >= line {
+            let len = source[at..].find('\n').unwrap_or(rest.len());
+            line = at + len.max(1);
+            line_text = at + source[at..at + len].trim_end_matches('\r').len();
         }
         if let Some(opening) = opens(rest) {
-            let end = match one_line {
-                true => string_end(&text[..line], at, opening).map_or(line, |end| end.min(line)),
-                // An escape at the end of the source goes past it.
-                false => string_end(text, at, opening).filter(|&end| end <= text.len())?,
+            let long = matches!(opening.0, Open::Block | Open::Raw(_));
+            let end = match recover {
+                false => end_in(text, at, opening)?,
+                true => {
+                    let closed = match long && whole {
+                        true => end_in(text, at, opening),
+                        false => None,
+                    };
+                    whole &= !long || closed.is_some();
+                    closed
+                        .or_else(|| end_in(&text[..line_text], at, opening))
+                        .unwrap_or(line_text)
+                }
             };
             found.push(at..end);
             at = end;
         } else if rest.starts_with(b"//") {
-            at = line_end(at);
+            at = line;
         } else if rest[0] == b'\'' {
             at += char_len(rest);
         } else {
@@ -173,20 +188,32 @@ fn find_strings(source: &str, one_line: bool) -> Option<Vec<Range<usize>>> {
     Some(found)
 }
 
+/// Make the strings over several lines the same whatever their line endings
+/// and, unless `keep_indent`, their indentation, as code is.
+pub(crate) fn unify_lines(tokens: &mut [Token], keep_indent: bool) {
+    for token in tokens.iter_mut().filter(|t| t.value.contains('\n')) {
+        let lines: Vec<&str> = token
+            .value
+            .lines()
+            .map(|line| if keep_indent { line } else { line.trim_start() })
+            .collect();
+        token.value = lines.join("\n");
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::strings;
+    use super::{strings, unify_lines};
     use crate::generic::tokenize_generic;
     use cpd_core::models::TokenKind;
 
     /// The tokens of `source` without whitespace; a literal in `<>`, a
     /// comment in `()`.
     fn read(source: &str) -> String {
-        let tokens = tokenize_generic(source, "blood");
+        let mut tokens = tokenize_generic(source, "blood");
         for token in &tokens {
             let (start, end) = (token.start.offset as usize, token.end.offset as usize);
-            let text = &source[start..end];
-            assert!(token.value == text || text.contains('\n'), "{token:?}");
+            assert_eq!(&source[start..end], token.value, "{token:?}");
             // The end is where a reader finds it in the file.
             let before = &source[..end];
             let line = before.rfind('\n').map_or(0, |at| at + 1);
@@ -197,6 +224,7 @@ mod tests {
                 "{token:?}"
             );
         }
+        unify_lines(&mut tokens, false);
         let shown: Vec<String> = tokens
             .into_iter()
             .filter(|t| t.kind != TokenKind::Whitespace)
@@ -265,6 +293,11 @@ mod tests {
             read("text\n\"\"\")\nlet a = f(\"b\")"),
             "text <\"\"> <\")> let a = f ( <\"b\"> )"
         );
+        // Strings that close stay whole.
+        assert_eq!(
+            read("a(\"b\n\"\"\"\nc // d\n\"\"\" e\nr\"\n\" \"f\n\"\"\"\ng"),
+            "a ( <\"b> <\"\"\"\nc // d\n\"\"\"> e <r\"\n\"> <\"f> <\"\"\"> g"
+        );
     }
 
     #[test]
@@ -277,6 +310,10 @@ mod tests {
         // One quote too many, so every string is read again within its line;
         // the last three open a block.
         assert_eq!(strings(&format!("{quotes}\"")).len(), 100_000);
+        let returns = "\r".repeat(200_000);
+        assert_eq!(strings(&format!("\"{returns}")), [0..1]);
+        assert_eq!(strings(&"\"\"\"\n".repeat(100_001)).len(), 50_001);
+        assert_eq!(strings(&"r#\"\n".repeat(100_000)).len(), 100_000);
     }
 
     #[test]

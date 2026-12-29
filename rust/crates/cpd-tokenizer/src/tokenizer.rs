@@ -107,13 +107,22 @@ pub fn tokenize_format_to_detection(
     source: &str,
     options: &TokenizeOptions,
 ) -> Vec<DetectionToken> {
-    let raw = match format {
+    let mut raw = match format {
         "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         "vue" | "svelte" | "astro" => crate::sfc::tokenize_sfc(source, format, options.mode),
         "markdown" | "md" => crate::generic::tokenize_generic(source, format),
         _ => crate::generic::tokenize_generic(source, format),
     };
+    unify_strings(&mut raw, format, options);
     tokens_to_detection(raw, options, NameRules::of(format))
+}
+
+/// Strings over several lines match like code does: whatever their line
+/// endings, and in the modes that skip whitespace whatever their indentation.
+fn unify_strings(tokens: &mut [Token], format: &str, options: &TokenizeOptions) {
+    if format == "blood" {
+        crate::blood::unify_lines(tokens, options.mode == Mode::Strict);
+    }
 }
 
 /// [`tokenize_format_to_detection`] for the block of a host file that
@@ -852,10 +861,11 @@ pub fn tokenize_to_detection(
     // without risk of introducing per-tokenizer bugs. The conversion is O(n)
     // and eliminates the separate filter pass and hash computation that
     // previously happened inside detect.rs.
-    let raw = match format {
+    let mut raw = match format {
         "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         _ => dispatch_tokenizer(format, source, options.mode),
     };
+    unify_strings(&mut raw, format, options);
     let annotation = if options.ignore_annotations && strips_annotations(format) {
         // `@inline` and `@export` are attributes of Blood.
         let any_name = format == "blood" || NameRules::of(format).own_keywords;
@@ -1448,6 +1458,26 @@ mod tests {
         assert_eq!(hashes(&a), hashes(&b), "colors fold like numbers");
         assert_eq!(literal_placeholder("#t"), None, "only a color is a number");
         assert_eq!(literal_placeholder("#\"re\""), None);
+    }
+
+    #[test]
+    fn the_indentation_of_a_blood_string_counts_in_strict_mode_only() {
+        let hashes = |source: &str, mode: Mode| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &TokenizeOptions::new(mode))
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = "f(\"one\n  two\")";
+        for (mode, same) in [
+            (Mode::Strict, false),
+            (Mode::Mild, true),
+            (Mode::Weak, true),
+        ] {
+            assert_eq!(hashes(plain, mode), hashes("f(\"one\r\n  two\")", mode));
+            let indented = hashes("f(\"one\n    two\")", mode);
+            assert_eq!(hashes(plain, mode) == indented, same);
+        }
     }
 
     #[test]

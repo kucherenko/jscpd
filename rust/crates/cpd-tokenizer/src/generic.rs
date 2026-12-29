@@ -316,8 +316,7 @@ struct LineState {
 }
 
 /// The token of `text`, a string that starts at the cursor and may go on over
-/// several lines. Their indentation and line endings are left out of its
-/// value, as they are between tokens.
+/// several lines.
 fn string_token(kind: TokenKind, text: &str, cursor: &LineCursor) -> Token {
     let mut token = make_token(
         kind,
@@ -329,8 +328,6 @@ fn string_token(kind: TokenKind, text: &str, cursor: &LineCursor) -> Token {
     if let Some((before, last)) = text.rsplit_once('\n') {
         token.end.line += before.matches('\n').count() as u32 + 1;
         token.end.column = last.len() as u32;
-        let lines: Vec<&str> = text.lines().map(str::trim_start).collect();
-        token.value = lines.join("\n");
     }
     token
 }
