@@ -228,9 +228,11 @@ fn nested_template_close(source_lower: &str, from: usize) -> Option<usize> {
                 depth -= 1;
             }
             pos += "</".len() + name.len();
+        } else if rest.starts_with('{') {
+            pos += 1;
         } else {
             let name = tag_name(&rest[1..]);
-            if rest.starts_with('{') || name.is_empty() {
+            if name.is_empty() {
                 pos += 1;
                 continue;
             }
@@ -243,7 +245,10 @@ fn nested_template_close(source_lower: &str, from: usize) -> Option<usize> {
                 "template" => depth += 1,
                 // Their content is text, a tag in it opens and closes nothing.
                 "textarea" | "title" | "script" | "style" => {
-                    pos += source_lower[pos..].find(&format!("</{name}"))?;
+                    pos += source_lower[pos..]
+                        .match_indices("</")
+                        .map(|(at, _)| at)
+                        .find(|at| tag_name(&source_lower[pos + at + 2..]) == name)?;
                 }
                 _ => {}
             }
@@ -375,7 +380,10 @@ fn astro_frontmatter_block(source: &str) -> Option<SfcBlock> {
 
 fn extract_lang_attr_value(attrs: &str) -> Option<String> {
     let lower = attrs.to_ascii_lowercase();
-    let lang_pos = lower.find("lang=")?;
+    // Not the end of another name, as in `data-lang`.
+    let (lang_pos, _) = lower.match_indices("lang=").find(|(at, _)| {
+        lower[..*at].ends_with(|c: char| c.is_ascii_whitespace() || matches!(c, '"' | '\''))
+    })?;
     let rest = &attrs[lang_pos + 5..];
     let quote = if rest.starts_with('"') {
         '"'
@@ -596,6 +604,7 @@ const x: number = 5;
             "<p title=it's>1</p><template #a>it's</template><c/>",
             "<textarea></template></textarea><c/>",
             "<textarea /><template #a>1</template><c/>",
+            "<textarea></textareax></template></textarea><c/>",
             "<p>1 < 2 { 3</p><template #a>1</template><c/>",
         ] {
             let source = format!("<template>{body}</template>\n<script>\nlet a = 1;\n</script>\n");
@@ -623,6 +632,13 @@ const x: number = 5;
             assert_eq!(vue_template_body(&source), body);
             assert_eq!(embedded_blocks(&source, "vue").len(), 2, "{body}");
         }
+    }
+
+    #[test]
+    fn data_lang_is_not_the_language_of_a_block() {
+        let source = "<template data-lang=\"md\"><template #a>1</template><c/></template>\n<script data-lang=\"md\" lang=\"ts\">\nlet a = 1;\n</script>\n";
+        assert_eq!(vue_template_body(source), "<template #a>1</template><c/>");
+        assert_eq!(embedded_blocks(source, "vue")[1].0, "typescript");
     }
 
     #[test]
