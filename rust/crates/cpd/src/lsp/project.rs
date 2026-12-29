@@ -7,7 +7,9 @@
 
 use super::findings::Snapshot;
 use super::settings::{Analyses, Analysis};
-use crate::cli::{Cli, ConfigDiagnostic, ConfigFile, config_from_json};
+use crate::cli::{
+    Cli, ConfigDiagnostic, ConfigFile, config_from_json, normalize_v4_config, setting_name,
+};
 use crate::index::ScanIndex;
 use crate::options::Options;
 use cpd_finder::orchestrate::RunConfig;
@@ -86,14 +88,35 @@ pub fn plan(folders: &[PathBuf], config_dirs: &[PathBuf]) -> Vec<Plan> {
     plans
 }
 
-/// Deep-merge `overlay` into `base`: objects merge key by key, and any other
-/// value of `overlay` replaces the one in `base`.
-pub fn merge_json(base: &mut serde_json::Value, overlay: &serde_json::Value) {
+/// Deep-merge the editor's `settings` into `config`: objects merge key by
+/// key, and any other value of `settings` replaces the one in `config`. A
+/// setting the two spell differently is one setting: serde refuses an object
+/// that holds both spellings, and the whole config would go with it.
+fn merge_settings(config: &mut serde_json::Value, settings: &serde_json::Value) {
+    let mut settings = settings.clone();
+    // Turns `noSymlinks` into `followSymlinks`, its opposite.
+    normalize_v4_config(config);
+    normalize_v4_config(&mut settings);
+    // The options and the keys of the sections have two spellings. What is
+    // deeper can be the user's own names, such as `semantic.params`.
+    merge_json(config, &settings, 2);
+}
+
+/// [`merge_settings`], with the spellings matched in the first `spelled`
+/// levels of objects.
+fn merge_json(base: &mut serde_json::Value, overlay: &serde_json::Value, spelled: usize) {
     match (base, overlay) {
         (serde_json::Value::Object(base), serde_json::Value::Object(overlay)) => {
             for (key, value) in overlay {
-                match base.get_mut(key) {
-                    Some(existing) => merge_json(existing, value),
+                let same = match spelled {
+                    0 => None,
+                    _ => base
+                        .keys()
+                        .find(|other| setting_name(other) == setting_name(key))
+                        .cloned(),
+                };
+                match base.get_mut(same.as_ref().unwrap_or(key)) {
+                    Some(existing) => merge_json(existing, value, spelled.saturating_sub(1)),
                     None => {
                         base.insert(key.clone(), value.clone());
                     }
@@ -166,7 +189,7 @@ impl Project {
         if !value.is_object() {
             value = serde_json::json!({});
         }
-        merge_json(&mut value, settings);
+        merge_settings(&mut value, settings);
         let mut result = config_from_json(value, &config_path, &base);
         result.diagnostics.extend(unparsed);
         let refused = result
@@ -348,6 +371,7 @@ fn cli_as_defaults(cli: &Cli, config: &ConfigFile) -> Cli {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn p(path: &str) -> PathBuf {
         PathBuf::from(path)
@@ -498,7 +522,7 @@ mod tests {
     #[test]
     fn editor_settings_merge_into_the_config_key_by_key() {
         let mut config = serde_json::json!({"minTokens": 50, "lsp": {"clones": {"enabled": true}}});
-        merge_json(
+        merge_settings(
             &mut config,
             &serde_json::json!({"minTokens": 30, "lsp": {"complexity": {"enabled": true}}}),
         );
@@ -506,6 +530,87 @@ mod tests {
             config,
             serde_json::json!({"minTokens": 30, "lsp": {"clones": {"enabled": true}, "complexity": {"enabled": true}}})
         );
+    }
+
+    /// The options of a project with `config` in its `.jscpd.json` and
+    /// `settings` in the editor, with nothing to complain about.
+    fn options_with_settings(name: &str, config: &str, settings: serde_json::Value) -> Options {
+        use clap::Parser;
+        let dir = config_dir(name, config);
+        let plan = plan(std::slice::from_ref(&dir), std::slice::from_ref(&dir)).remove(0);
+        let cli = Cli::parse_from(["jscpd", "--lsp"]);
+        let project = Project::new(plan, &cli, &[Analysis::Clones], &settings);
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            project.diagnostics.is_empty(),
+            "{name}: {:?}",
+            project.diagnostics
+        );
+        project.options
+    }
+
+    #[test]
+    fn an_editor_setting_replaces_the_config_key_in_its_other_spelling() {
+        // `maxLines` shows that the rest of the config is still read.
+        let options = options_with_settings(
+            "kebab-setting",
+            r#"{"markdownProse": true, "minTokens": 70, "maxLines": 77}"#,
+            json!({"markdown-prose": false, "min-tokens": 30}),
+        );
+        assert!(options.no_prose);
+        assert_eq!((options.min_tokens, options.max_lines), (30, Some(77)));
+
+        let options = options_with_settings(
+            "camel-setting",
+            r#"{"min-tokens": 70, "formats": ["python"], "maxLines": 77}"#,
+            json!({"minTokens": 30, "format": ["go"]}),
+        );
+        assert_eq!((options.min_tokens, options.max_lines), (30, Some(77)));
+        assert_eq!(options.formats, ["go"]);
+    }
+
+    #[test]
+    fn sections_merge_key_by_key_whatever_name_they_have() {
+        let options = options_with_settings(
+            "section-names",
+            r#"{"basta": {"entry": ["a.js"], "minConfidence": 90}}"#,
+            json!({"dead-code": {"minConfidence": 40}}),
+        );
+        assert_eq!(options.entry, ["a.js"]);
+        assert_eq!(options.min_confidence, Some(40));
+
+        let options = options_with_settings(
+            "section-keys",
+            r#"{"deadCode": {"entry": ["a.js"], "min-confidence": 90}}"#,
+            json!({"deadCode": {"minConfidence": 40}}),
+        );
+        assert_eq!(options.entry, ["a.js"]);
+        assert_eq!(options.min_confidence, Some(40));
+    }
+
+    #[test]
+    fn names_of_the_user_inside_a_section_are_not_spellings() {
+        let mut config = json!({"semantic": {"params": {"task-type": "a"}}});
+        merge_settings(
+            &mut config,
+            &json!({"semantic": {"params": {"taskType": "b"}}}),
+        );
+        assert_eq!(
+            config,
+            json!({"semantic": {"params": {"task-type": "a", "taskType": "b"}}})
+        );
+    }
+
+    #[test]
+    fn the_editor_can_turn_a_no_symlinks_of_the_config_around() {
+        for (config, follow) in [
+            (r#"{"noSymlinks": true}"#, true),
+            (r#"{"noSymLinks": false}"#, false),
+        ] {
+            let options =
+                options_with_settings("symlinks", config, json!({"followSymlinks": follow}));
+            assert_eq!(options.follow_symlinks, follow, "{config}");
+        }
     }
 
     #[test]

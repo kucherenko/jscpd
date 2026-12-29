@@ -1440,6 +1440,24 @@ fn check_v4_migration(field: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The one name of a config key that has several: `min-tokens` is
+/// `minTokens`, and `formats` and `basta` are the aliases of `ConfigFile`
+/// that are other words.
+pub(crate) fn setting_name(key: &str) -> String {
+    let mut words = key.split('-');
+    let mut name = words.next().unwrap_or_default().to_string();
+    for word in words {
+        let mut chars = word.chars();
+        name.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+        name.push_str(chars.as_str());
+    }
+    match name.as_str() {
+        "formats" => "format".to_string(),
+        "basta" => "deadCode".to_string(),
+        _ => name,
+    }
+}
+
 /// Normalize v4 config fields in a JSON value before deserializing to ConfigFile.
 ///
 /// Handles:
@@ -1450,7 +1468,7 @@ fn check_v4_migration(field: &str) -> Option<String> {
 /// - `"formatsExts"` / `"formats-exts"` as array or object → converted to string
 /// - `"format"` / `"formats"` as string → wrapped in array
 /// - `"threshold"` as string → converted to number
-fn normalize_v4_config(value: &mut serde_json::Value) {
+pub(crate) fn normalize_v4_config(value: &mut serde_json::Value) {
     let obj = match value.as_object_mut() {
         Some(o) => o,
         None => return,
@@ -3268,6 +3286,25 @@ mod tests {
     #[ignore = "known bug: summary, summaryTop, summaryBy and fail-on-empty are applied from the config but warned about as unknown fields"]
     fn summary_keys_in_the_config_are_not_warned_about_as_unknown() {
         assert_eq!(keys_warned_about_as_unknown(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_editor_and_the_config_can_spell_every_key_differently() {
+        // Two spellings of one key left side by side are a "duplicate field",
+        // which costs the project its whole config.
+        let keys = config_file_keys();
+        for config_key in &keys {
+            for editor_key in &keys {
+                let spelled = serde_json::json!({ *config_key: null, *editor_key: null });
+                let one_field = serde_json::from_value::<ConfigFile>(spelled)
+                    .is_err_and(|e| e.to_string().contains("duplicate field"));
+                assert_eq!(
+                    setting_name(config_key) == setting_name(editor_key),
+                    one_field || config_key == editor_key,
+                    "{config_key} and {editor_key}"
+                );
+            }
+        }
     }
 
     #[test]
