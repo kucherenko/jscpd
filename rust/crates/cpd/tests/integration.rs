@@ -16,26 +16,18 @@ fn cpd_bin() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_cpd"))
 }
 
-fn maybe_bin() -> Option<PathBuf> {
-    let bin = cpd_bin();
-    if bin.exists() { Some(bin) } else { None }
-}
-
-fn run_cpd<I, S>(args: I) -> Option<Output>
+fn run_cpd<I, S>(args: I) -> Output
 where
     I: IntoIterator<Item = S>,
     S: AsRef<std::ffi::OsStr>,
 {
-    let bin = maybe_bin()?;
-    Some(
-        Command::new(&bin)
-            .args(args)
-            .output()
-            .expect("failed to run cpd"),
-    )
+    Command::new(cpd_bin())
+        .args(args)
+        .output()
+        .expect("failed to run cpd")
 }
 
-fn run_cpd_config(fixture: &str) -> Option<Output> {
+fn run_cpd_config(fixture: &str) -> Output {
     let config_path = fixtures_dir().join(fixture);
     run_cpd([
         "--config",
@@ -47,8 +39,8 @@ fn run_cpd_config(fixture: &str) -> Option<Output> {
 }
 
 fn assert_config_loads_successfully(fixture: &str) {
-    let output = run_cpd_config(fixture).expect("cpd binary must exist");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_cpd_config(fixture);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("config file"),
         "config {} should not have config errors, got: {}",
@@ -71,15 +63,15 @@ fn fixtures_dir() -> PathBuf {
 
 #[test]
 fn help_exits_zero() {
-    let output = run_cpd(["--help"]).expect("cpd binary must exist");
+    let output = run_cpd(["--help"]);
     assert!(output.status.success(), "--help must exit 0");
 }
 
 #[test]
 fn list_prints_formats() {
-    let output = run_cpd(["--list"]).expect("cpd binary must exist");
+    let output = run_cpd(["--list"]);
     assert!(output.status.success(), "--list must exit 0");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("javascript"),
         "--list must include 'javascript'"
@@ -88,15 +80,12 @@ fn list_prints_formats() {
 }
 
 /// Run cpd in a given working directory (for config auto-discovery tests).
-fn run_cpd_in_dir(dir: &std::path::Path) -> Option<Output> {
-    let bin = maybe_bin()?;
-    Some(
-        Command::new(&bin)
-            .args(["--reporters", "silent", "."])
-            .current_dir(dir)
-            .output()
-            .expect("failed to run cpd"),
-    )
+fn run_cpd_in_dir(dir: &std::path::Path) -> Output {
+    Command::new(cpd_bin())
+        .args(["--reporters", "silent", "."])
+        .current_dir(dir)
+        .output()
+        .expect("failed to run cpd")
 }
 
 /// Two files sharing one small function: the smallest clone that clears
@@ -123,19 +112,77 @@ fn greet_root(name: &str, subdir: &str) -> (PathBuf, PathBuf) {
     (root, dir)
 }
 
+/// A run of the binary in `root`, as a user in that folder would start it.
+fn cpd_in(root: &std::path::Path, args: &[&str]) -> Output {
+    Command::new(cpd_bin())
+        .args(args)
+        .current_dir(root)
+        .output()
+        .expect("failed to run cpd")
+}
+
 /// Run cpd with `args` from `cwd` and assert it exited successfully.
 fn run_ok_in(cwd: &std::path::Path, args: &[&str]) -> Output {
-    let output = Command::new(cpd_bin())
-        .args(args)
-        .current_dir(cwd)
-        .output()
-        .expect("failed to run cpd");
-    assert!(
-        output.status.success(),
-        "cpd must succeed, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let output = cpd_in(cwd, args);
+    assert_ok(&output, "cpd must succeed");
     output
+}
+
+/// Run cpd with `args` from `cwd`, assert it succeeded and return the report
+/// that `reporter`, one of json, sarif and codeclimate, wrote.
+fn report_in(cwd: &std::path::Path, reporter: &str, args: &[&str]) -> serde_json::Value {
+    let out = cwd.join("report");
+    let written = ["--reporters", reporter, "--output", out.to_str().unwrap()];
+    run_ok_in(cwd, &[args, &written].concat());
+    read_json(&out.join(match reporter {
+        "codeclimate" => "gl-code-quality-report.json",
+        "sarif" => "jscpd-report.sarif",
+        _ => "jscpd-report.json",
+    }))
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The exit code is 0; `why` and stderr say what went wrong otherwise.
+#[track_caller]
+fn assert_ok(output: &Output, why: &str) {
+    let stderr = stderr_of(output);
+    assert!(output.status.success(), "{why}, stderr: {stderr}");
+}
+
+/// The exit code is 1: a gate or an error of ours, not a crash.
+#[track_caller]
+fn assert_exit_one(output: &Output, why: &str) {
+    let stderr = stderr_of(output);
+    assert_eq!(output.status.code(), Some(1), "{why}, stderr: {stderr}");
+}
+
+/// The run ended with exit code 1 and stderr holds every one of `parts`.
+#[track_caller]
+fn assert_refused(output: &Output, parts: &[&str]) {
+    assert_exit_one(output, "the run must fail");
+    for part in parts {
+        assert_contains(&stderr_of(output), part);
+    }
+}
+
+#[track_caller]
+fn assert_contains(text: &str, part: &str) {
+    assert!(text.contains(part), "no {part:?} in: {text}");
+}
+
+fn duplicates(report: &serde_json::Value) -> &[serde_json::Value] {
+    report["duplicates"].as_array().expect("a list of clones")
+}
+
+/// `pick` of every clone in a JSON report, in the order of the report.
+fn each_clone<'a, T>(
+    report: &'a serde_json::Value,
+    pick: impl FnMut(&'a serde_json::Value) -> T,
+) -> Vec<T> {
+    duplicates(report).iter().map(pick).collect()
 }
 
 fn read_json(path: &std::path::Path) -> serde_json::Value {
@@ -144,24 +191,19 @@ fn read_json(path: &std::path::Path) -> serde_json::Value {
     serde_json::from_str(&content).expect("valid JSON")
 }
 
-/// Scan `dir` with `args` plus the json+silent reporters writing to `out`;
-/// returns the parsed report and stderr.
 /// Kind, similarity and matched tokens of every duplicate in a JSON report.
 fn duplicate_shapes(report: &serde_json::Value) -> Vec<(String, Option<f64>, u64)> {
-    report["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            (
-                d["kind"].as_str().unwrap().to_string(),
-                d["similarity"].as_f64(),
-                d["tokens"].as_u64().unwrap(),
-            )
-        })
-        .collect()
+    each_clone(report, |d| {
+        (
+            d["kind"].as_str().unwrap().to_string(),
+            d["similarity"].as_f64(),
+            d["tokens"].as_u64().unwrap(),
+        )
+    })
 }
 
+/// Scan `dir` with `args` plus the json+silent reporters writing to `out`;
+/// returns the parsed report and stderr.
 fn scan_json(
     dir: &std::path::Path,
     out: &std::path::Path,
@@ -181,7 +223,7 @@ fn scan_json(
     assert!(output.status.success(), "scan failed: {}", output.status);
     (
         read_json(&out.join("jscpd-report.json")),
-        String::from_utf8_lossy(&output.stderr).to_string(),
+        stderr_of(&output),
     )
 }
 
@@ -190,12 +232,9 @@ fn scan_json(
 fn run_scratch(dir: &std::path::Path, args: &[&str]) -> (Option<i32>, String) {
     let mut full: Vec<std::ffi::OsString> = vec![dir.as_os_str().to_owned()];
     full.extend(args.iter().map(std::ffi::OsString::from));
-    let output = run_cpd(full).expect("cpd binary must exist");
+    let output = run_cpd(full);
     std::fs::remove_dir_all(dir).ok();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stderr).to_string(),
-    )
+    (output.status.code(), stderr_of(&output))
 }
 
 /// Temp dir named `name` holding the given (relative path, content) files.
@@ -235,9 +274,9 @@ fn scan_scratch_json(name: &str, files: &[(&str, &str)], args: &[&str]) -> serde
 
 /// Run cpd inside `dir` (config auto-discovery), delete it, return stderr.
 fn stderr_in_dir(dir: &std::path::Path) -> String {
-    let output = run_cpd_in_dir(dir).expect("cpd binary must exist");
+    let output = run_cpd_in_dir(dir);
     std::fs::remove_dir_all(dir).ok();
-    String::from_utf8_lossy(&output.stderr).to_string()
+    stderr_of(&output)
 }
 
 #[test]
@@ -284,16 +323,9 @@ fn a_discovered_config_that_does_not_parse_stops_the_run() {
             ("a.js", "const a = 1;\n"),
         ],
     );
-    let Some(output) = run_cpd_in_dir(&dir) else {
-        return;
-    };
+    let output = run_cpd_in_dir(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("config file .jscpd.json"),
-        "stderr: {stderr}"
-    );
+    assert_refused(&output, &["config file .jscpd.json"]);
 }
 
 #[test]
@@ -316,11 +348,9 @@ fn a_broken_config_passed_over_for_a_good_one_is_only_a_warning() {
             name,
             &[(".jscpd.json", broken), good, ("a.js", "const a = 1;\n")],
         );
-        let Some(output) = run_cpd_in_dir(&dir) else {
-            return;
-        };
+        let output = run_cpd_in_dir(&dir);
         std::fs::remove_dir_all(&dir).ok();
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr_of(&output);
         assert!(output.status.success(), "{name}: {stderr}");
         assert!(
             stderr.contains(&format!("Using config from {used}"))
@@ -342,16 +372,14 @@ fn config_files_that_all_fail_to_read_stop_the_run() {
         ],
     );
     std::fs::write(dir.join(".jscpd.json"), b"\xff\xfe{\x00}\x00").unwrap();
-    let Some(output) = run_cpd_in_dir(&dir) else {
-        return;
-    };
+    let output = run_cpd_in_dir(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("config file .jscpd.json:")
-            && stderr.contains("config file .config/jscpd.json line 1"),
-        "stderr: {stderr}"
+    assert_refused(
+        &output,
+        &[
+            "config file .jscpd.json:",
+            "config file .config/jscpd.json line 1",
+        ],
     );
 }
 
@@ -378,7 +406,7 @@ fn console_colors_follow_the_terminal_no_color_and_force_color() {
         }
         let output = command.output().expect("failed to run cpd");
         assert!(output.status.success(), "{env:?}: {output:?}");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        stdout_of(&output)
     };
     let piped = run(&[]);
     let forced = run(&[("FORCE_COLOR", "1")]);
@@ -392,7 +420,7 @@ fn console_colors_follow_the_terminal_no_color_and_force_color() {
             .env("FORCE_COLOR", "1")
             .output()
             .expect("failed to run cpd");
-        String::from_utf8_lossy(&output.stdout).into_owned()
+        stdout_of(&output)
     };
     std::fs::remove_dir_all(&root).ok();
     for (name, text) in [
@@ -422,11 +450,9 @@ fn a_package_json_that_does_not_parse_is_only_a_warning() {
             ("a.js", "const a = 1;\n"),
         ],
     );
-    let Some(output) = run_cpd_in_dir(&dir) else {
-        return;
-    };
+    let output = run_cpd_in_dir(&dir);
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(output.status.success(), "stderr: {stderr}");
     assert!(
         stderr.contains("config file package.json"),
@@ -447,13 +473,13 @@ fn a_config_beside_the_scanned_path_is_not_read() {
             ("elsewhere/keep.txt", "no config here\n"),
         ],
     );
-    let Some(bin) = maybe_bin() else { return };
+    let bin = cpd_bin();
     let output = Command::new(&bin)
         .args(["--reporters", "silent", "../project"])
         .current_dir(dir.join("elsewhere"))
         .output()
         .expect("failed to run cpd");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     std::fs::remove_dir_all(&dir).ok();
     assert!(
         !stderr.contains("Using config from"),
@@ -465,9 +491,8 @@ fn a_config_beside_the_scanned_path_is_not_read() {
 fn unknown_format_is_an_error() {
     // #964 made this a warning; #1047 makes it fatal, because a scan that
     // matches no files otherwise reports a clean run with exit 0.
-    let output = run_cpd(["--format", "zzzznotalang", "--reporters", "silent", "."])
-        .expect("cpd binary must exist");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_cpd(["--format", "zzzznotalang", "--reporters", "silent", "."]);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr);
     assert!(
         stderr.contains("Error: --format: 'zzzznotalang' is not a supported format"),
@@ -486,9 +511,8 @@ fn custom_format_from_formats_names_is_accepted() {
         "--reporters",
         "silent",
         ".",
-    ])
-    .expect("cpd binary must exist");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    ]);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("not a supported format"),
         "a format introduced by --formats-names must be accepted, got stderr: {}",
@@ -498,9 +522,8 @@ fn custom_format_from_formats_names_is_accepted() {
 
 #[test]
 fn known_format_prints_no_warning() {
-    let output = run_cpd(["--format", "csharp", "--reporters", "silent", "."])
-        .expect("cpd binary must exist");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_cpd(["--format", "csharp", "--reporters", "silent", "."]);
+    let stderr = stderr_of(&output);
     assert!(
         !stderr.contains("not a supported format"),
         "known --format must not warn, got stderr: {}",
@@ -519,11 +542,7 @@ fn run_on_greet_pair(name: &str, args: &[&str]) -> (Option<i32>, String, String)
         .output()
         .expect("failed to run cpd");
     std::fs::remove_dir_all(&dir).ok();
-    (
-        output.status.code(),
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-    )
+    (output.status.code(), stdout_of(&output), stderr_of(&output))
 }
 
 #[test]
@@ -568,9 +587,9 @@ fn time_not_printed_for_silent() {
 
 #[test]
 fn explicit_config_malformed_json_exits_with_error() {
-    let output = run_cpd_config("malformed_json.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("malformed_json.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         !output.status.success(),
         "malformed config must exit non-zero, got: {}",
@@ -593,9 +612,9 @@ fn explicit_config_malformed_json_exits_with_error() {
 
 #[test]
 fn explicit_config_unknown_field_warns() {
-    let output = run_cpd_config("unknown_fields.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("unknown_fields.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         output.status.success(),
         "unknown field must not be fatal, got: {}",
@@ -615,9 +634,9 @@ fn explicit_config_unknown_field_warns() {
 
 #[test]
 fn explicit_config_invalid_mode_warns() {
-    let output = run_cpd_config("invalid_mode.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("invalid_mode.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         output.status.success(),
         "invalid mode must not be fatal, got: {}",
@@ -642,9 +661,9 @@ fn explicit_config_invalid_mode_warns() {
 
 #[test]
 fn explicit_config_valid_succeeds() {
-    let output = run_cpd_config("valid.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("valid.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         output.status.success(),
         "valid config must exit 0, got: {}",
@@ -659,9 +678,9 @@ fn explicit_config_valid_succeeds() {
 
 #[test]
 fn explicit_config_type_mismatch_exits_with_error() {
-    let output = run_cpd_config("type_mismatch.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("type_mismatch.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         !output.status.success(),
         "type mismatch config must exit non-zero, got: {}",
@@ -676,9 +695,9 @@ fn explicit_config_type_mismatch_exits_with_error() {
 
 #[test]
 fn explicit_config_v4_fields_warns() {
-    let output = run_cpd_config("v4_fields.jscpd.json").expect("cpd binary must exist");
+    let output = run_cpd_config("v4_fields.jscpd.json");
 
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         output.status.success(),
         "v4 removed fields must not be fatal, got: {}",
@@ -719,8 +738,7 @@ fn cli_ignore_flag_accepted() {
         "--reporters",
         "silent",
         ".",
-    ])
-    .expect("cpd binary must exist");
+    ]);
 
     assert!(
         output.status.success(),
@@ -734,7 +752,6 @@ fn cli_ignore_flag_accepted() {
 /// count (#1354).
 #[test]
 fn ignore_globs_see_an_absolute_scan_path_as_its_relative_form() {
-    let Some(_) = maybe_bin() else { return };
     let (root, src) = greet_root("ignore-absolute-path", "proj/src");
     let proj = root.join("proj");
     let out = root.join("report");
@@ -770,8 +787,7 @@ fn ignore_globs_see_an_absolute_scan_path_as_its_relative_form() {
 
 #[test]
 fn cli_ignore_pattern_flag_accepted() {
-    let output = run_cpd(["--ignore-pattern", "function", "--reporters", "silent", "."])
-        .expect("cpd binary must exist");
+    let output = run_cpd(["--ignore-pattern", "function", "--reporters", "silent", "."]);
 
     assert!(
         output.status.success(),
@@ -782,15 +798,14 @@ fn cli_ignore_pattern_flag_accepted() {
 
 #[test]
 fn cli_invalid_ignore_pattern_regex_warns() {
-    let output = run_cpd(["--ignore-pattern", "(", "--reporters", "silent", "."])
-        .expect("cpd binary must exist");
+    let output = run_cpd(["--ignore-pattern", "(", "--reporters", "silent", "."]);
 
     assert!(
         output.status.success(),
         "an invalid --ignore-pattern must not abort the scan, got: {}",
         output.status
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("Warning: --ignore-pattern: invalid regex '(' is skipped"),
         "invalid regex must produce a warning, got: {}",
@@ -818,10 +833,9 @@ fn cli_ignore_takes_a_glob_with_alternatives_in_braces() {
 #[test]
 fn cli_invalid_glob_warns() {
     for flag in ["--ignore", "--pattern"] {
-        let output =
-            run_cpd([flag, "src/{a", "--reporters", "silent", "."]).expect("cpd binary must exist");
+        let output = run_cpd([flag, "src/{a", "--reporters", "silent", "."]);
         assert!(output.status.success(), "{flag}: got {}", output.status);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr_of(&output);
         assert!(
             stderr.contains(&format!(
                 "Warning: {flag}: invalid glob 'src/{{a' is skipped"
@@ -836,9 +850,7 @@ fn cli_invalid_glob_warns() {
 /// silently disabled plain regexes such as `Copyright 2026 Example Authors`.
 #[test]
 fn config_ignore_pattern_without_glob_chars_is_applied() {
-    let Some(bin) = maybe_bin() else {
-        return;
-    };
+    let bin = cpd_bin();
     let dir = std::env::temp_dir().join(format!("cpd-ignore-pattern-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -869,7 +881,7 @@ fn config_ignore_pattern_without_glob_chars_is_applied() {
             .output()
             .expect("failed to run cpd");
         assert!(output.status.success(), "scan failed: {}", output.status);
-        String::from_utf8_lossy(&output.stdout).to_string()
+        stdout_of(&output)
     };
 
     let without = scan(&[]);
@@ -891,9 +903,6 @@ fn config_ignore_pattern_without_glob_chars_is_applied() {
 /// overlap under `--ignore-identifiers`.
 #[test]
 fn a_clone_is_not_reported_again_over_its_own_lines() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/protobuf");
     let dir = std::env::temp_dir().join(format!("cpd-reach-back-{}", std::process::id()));
     let out = std::env::temp_dir().join(format!("cpd-reach-back-report-{}", std::process::id()));
@@ -905,17 +914,12 @@ fn a_clone_is_not_reported_again_over_its_own_lines() {
     let (json, _) = scan_json(&dir, &out, &["--min-tokens", "50", "--ignore-identifiers"]);
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&out);
-    let lines: Vec<(u64, u64)> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            (
-                d["firstFile"]["start"].as_u64().unwrap(),
-                d["firstFile"]["end"].as_u64().unwrap(),
-            )
-        })
-        .collect();
+    let lines: Vec<(u64, u64)> = each_clone(&json, |d| {
+        (
+            d["firstFile"]["start"].as_u64().unwrap(),
+            d["firstFile"]["end"].as_u64().unwrap(),
+        )
+    });
     assert_eq!(lines, [(1, 44), (49, 103)]);
 }
 
@@ -923,9 +927,6 @@ fn a_clone_is_not_reported_again_over_its_own_lines() {
 /// by their folders (#1324).
 #[test]
 fn files_of_one_name_in_two_scan_paths_keep_their_folders() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let demo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../fixtures/same-name-demo");
     let out = std::env::temp_dir().join(format!("cpd-same-name-{}", std::process::id()));
     let billing = demo.join("billing");
@@ -933,12 +934,8 @@ fn files_of_one_name_in_two_scan_paths_keep_their_folders() {
     let _ = std::fs::remove_dir_all(&out);
     // Windows writes its own separator.
     let name = |file: &serde_json::Value| file["name"].as_str().unwrap().replace('\\', "/");
-    let names: Vec<(String, String)> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| (name(&d["firstFile"]), name(&d["secondFile"])))
-        .collect();
+    let names: Vec<(String, String)> =
+        each_clone(&json, |d| (name(&d["firstFile"]), name(&d["secondFile"])));
     assert_eq!(
         names,
         [("billing/rates.js".into(), "returns/rates.js".into())]
@@ -950,9 +947,6 @@ fn files_of_one_name_in_two_scan_paths_keep_their_folders() {
 /// while an exact copy in the same run stays `kind: exact`.
 #[test]
 fn ignore_identifiers_reports_renamed_and_exact_kinds() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("cpd-type2-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -974,12 +968,7 @@ fn ignore_identifiers_reports_renamed_and_exact_kinds() {
             &out,
             &[&["--min-tokens", "20", "--min-lines", "3"][..], extra].concat(),
         );
-        let mut kinds: Vec<String> = json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| d["kind"].as_str().unwrap().to_string())
-            .collect();
+        let mut kinds: Vec<String> = each_clone(&json, |d| d["kind"].as_str().unwrap().to_string());
         kinds.sort();
         kinds
     };
@@ -1031,9 +1020,6 @@ fn ignore_identifiers_reports_renamed_and_exact_kinds() {
 /// does; `=blind` pairs it with both.
 #[test]
 fn consistent_identifiers_pair_one_name_with_one_name_in_every_language() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let demo = common::repo_root().join("fixtures/type2-demo/consistent");
     let out = std::env::temp_dir().join(format!("cpd-consistent-report-{}", std::process::id()));
     for language in [
@@ -1053,15 +1039,10 @@ fn consistent_identifiers_pair_one_name_with_one_name_in_every_language() {
                 let stem = Path::new(name).file_stem().unwrap().to_string_lossy();
                 stem.to_lowercase()
             };
-            let mut pairs: Vec<(String, String)> = json["duplicates"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|d| {
-                    let (a, b) = (stem(&d["firstFile"]), stem(&d["secondFile"]));
-                    if a <= b { (a, b) } else { (b, a) }
-                })
-                .collect();
+            let mut pairs: Vec<(String, String)> = each_clone(&json, |d| {
+                let (a, b) = (stem(&d["firstFile"]), stem(&d["secondFile"]));
+                if a <= b { (a, b) } else { (b, a) }
+            });
             pairs.sort();
             pairs
         };
@@ -1088,25 +1069,17 @@ fn consistent_identifiers_pair_one_name_with_one_name_in_every_language() {
 /// the class is one clone; with one name for both it fell apart.
 #[test]
 fn consistent_identifiers_tell_a_member_from_a_local() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let demo = common::repo_root().join("fixtures/type2-demo/members");
     let out = std::env::temp_dir().join(format!("cpd-members-report-{}", std::process::id()));
     let (json, _) = scan_json(&demo, &out, &["--ignore-identifiers"]);
-    let clones: Vec<(u64, u64, u64)> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            let lines =
-                |f: &serde_json::Value| (f["start"].as_u64().unwrap(), f["end"].as_u64().unwrap());
-            let ((a_start, a_end), (b_start, b_end)) =
-                (lines(&d["firstFile"]), lines(&d["secondFile"]));
-            assert_eq!((a_start, a_end), (b_start, b_end), "{d}");
-            (a_start, a_end, d["tokens"].as_u64().unwrap())
-        })
-        .collect();
+    let clones: Vec<(u64, u64, u64)> = each_clone(&json, |d| {
+        let lines =
+            |f: &serde_json::Value| (f["start"].as_u64().unwrap(), f["end"].as_u64().unwrap());
+        let ((a_start, a_end), (b_start, b_end)) =
+            (lines(&d["firstFile"]), lines(&d["secondFile"]));
+        assert_eq!((a_start, a_end), (b_start, b_end), "{d}");
+        (a_start, a_end, d["tokens"].as_u64().unwrap())
+    });
     assert_eq!(clones, [(1, 15, 81)], "the whole class");
     let _ = std::fs::remove_dir_all(&out);
 }
@@ -1116,9 +1089,6 @@ fn consistent_identifiers_tell_a_member_from_a_local() {
 /// template and in Svelte markup, and `this.` that `--ignore-pattern` drops.
 #[test]
 fn consistent_identifiers_keep_identical_text_whole_around_members() {
-    if maybe_bin().is_none() {
-        return;
-    }
     // The names one run finds a clone of, with its tokens.
     let clones = |name: &str, files: &[(&str, &str)], args: &[&str]| -> Vec<u64> {
         scan_scratch_json(name, files, args)["duplicates"]
@@ -1205,21 +1175,13 @@ fn consistent_identifiers_keep_identical_text_whole_around_members() {
 /// is Python like any other.
 #[test]
 fn a_page_that_starts_with_a_rule_keeps_its_fences() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let page = "---\n\nThe protocol a store implements.\n\n```python\nclass Store(Protocol):\n    def get(self, key: str) -> bytes:\n        ...\n\n    def put(self, key: str, value: bytes) -> None:\n        ...\n```\n";
     let json = scan_scratch_json(
         "front-matter",
         &[("store.md", page), ("cache.md", page)],
         &["--min-tokens", "20", "--min-lines", "2"],
     );
-    let formats: Vec<&str> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["format"].as_str().unwrap())
-        .collect();
+    let formats: Vec<&str> = each_clone(&json, |d| d["format"].as_str().unwrap());
     assert_eq!(formats, ["python"], "{json}");
 }
 
@@ -1229,9 +1191,6 @@ fn a_page_that_starts_with_a_rule_keeps_its_fences() {
 /// lines counted as duplicated.
 #[test]
 fn a_file_copied_into_fences_keeps_its_own_duplicated_lines() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let code = "export function subtotal(items) {\n  let sum = 0;\n  for (const item of items) {\n    sum += item.price * item.count;\n  }\n  return sum;\n}\n\nexport function discount(sum, rate) {\n  const off = Math.round(sum * rate);\n  console.log('discount', sum, rate, off);\n  return sum - off;\n}\n";
     let (subtotal, discount) = code.split_once("\n\n").unwrap();
     let page = format!(
@@ -1261,24 +1220,16 @@ fn a_file_copied_into_fences_keeps_its_own_duplicated_lines() {
 /// before it started; a debug build panicked on it.
 #[test]
 fn a_razor_view_is_read_in_the_order_of_its_text() {
-    if maybe_bin().is_none() {
-        return;
-    }
     // The lines of the first file of every clone; no fragment goes back.
     let clones = |json: &serde_json::Value| -> Vec<(u64, u64)> {
-        let mut clones: Vec<_> = json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                assert_eq!(d["format"], "razor", "{d}");
-                for side in ["firstFile", "secondFile"] {
-                    assert!(d[side]["start"].as_u64() <= d[side]["end"].as_u64(), "{d}");
-                }
-                let line = |key: &str| d["firstFile"][key].as_u64().unwrap();
-                (line("start"), line("end"))
-            })
-            .collect();
+        let mut clones: Vec<_> = each_clone(json, |d| {
+            assert_eq!(d["format"], "razor", "{d}");
+            for side in ["firstFile", "secondFile"] {
+                assert!(d[side]["start"].as_u64() <= d[side]["end"].as_u64(), "{d}");
+            }
+            let line = |key: &str| d["firstFile"][key].as_u64().unwrap();
+            (line("start"), line("end"))
+        });
         clones.sort_unstable();
         clones
     };
@@ -1326,7 +1277,7 @@ fn an_unknown_kind_is_an_error() {
         Some(1),
         "a typo must not filter out every clone: {stderr}"
     );
-    assert!(stderr.contains("unknown clone kind 'renamd'"), "{stderr}");
+    assert_contains(&stderr, "unknown clone kind 'renamd'");
 }
 
 #[test]
@@ -1353,9 +1304,6 @@ fn a_kind_whose_detector_is_off_warns() {
 /// written as `jscpd-complexity.json` next to where a clone report would go.
 #[test]
 fn complexity_reports_without_detecting_clones() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let branchy = "export function route(req) {\n  if (req.a && req.b) {\n    return 1;\n  }\n  for (const x of req.items) {\n    if (x || req.c) { return 2; }\n  }\n  return 3;\n}\n";
     let flat = "export function name(user) {\n  const first = user.first;\n  const last = user.last;\n  return first + ' ' + last;\n}\n";
     let dir = config_dir(
@@ -1381,14 +1329,11 @@ fn complexity_reports_without_detecting_clones() {
             "--no-colors",
         ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let report = read_json(&out.join("jscpd-complexity.json"));
     std::fs::remove_dir_all(&dir).ok();
 
-    assert!(
-        stdout.contains("Complexity (by complexity; 3 files"),
-        "{stdout}"
-    );
+    assert_contains(&stdout, "Complexity (by complexity; 3 files");
     assert!(
         !stdout.contains("DUP%") && !stdout.contains("Clone"),
         "no clone output: {stdout}"
@@ -1406,9 +1351,6 @@ fn complexity_reports_without_detecting_clones() {
 /// `--dashboard`: one screen with every section, filled from one run.
 #[test]
 fn dashboard_shows_duplication_complexity_and_dead_code() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let branchy = "export function route(req) {\n  if (req.a && req.b) {\n    return 1;\n  }\n  for (const x of req.items) {\n    if (x || req.c) { return 2; }\n  }\n  return 3;\n}\n";
     let dir = config_dir(
         "dashboard",
@@ -1427,7 +1369,7 @@ fn dashboard_shows_duplication_complexity_and_dead_code() {
         ],
     );
     let output = run_ok_in(&dir, &["--dashboard", "--no-colors", "--min-tokens", "20"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     std::fs::remove_dir_all(&dir).ok();
 
     for section in [
@@ -1438,7 +1380,7 @@ fn dashboard_shows_duplication_complexity_and_dead_code() {
     ] {
         assert!(stdout.contains(section), "missing {section}: {stdout}");
     }
-    assert!(stdout.contains("1 clone (1 exact)"), "{stdout}");
+    assert_contains(&stdout, "1 clone (1 exact)");
     assert!(
         stdout.contains("src/a.js") || stdout.contains("a.js"),
         "{stdout}"
@@ -1453,9 +1395,6 @@ fn dashboard_shows_duplication_complexity_and_dead_code() {
 /// refuses the same bad options as `--dead-code`.
 #[test]
 fn dashboard_applies_exit_gates() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = config_dir(
         "dashboard-gates",
         &[("src/a.js", GREET_DUP), ("src/b.js", GREET_DUP)],
@@ -1497,9 +1436,6 @@ fn dashboard_applies_exit_gates() {
 /// flag or by the config file.
 #[test]
 fn complexity_honours_a_configured_summary_by() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let rows = "  'row',\n".repeat(30);
     let dir = config_dir(
         "complexity-summary-by",
@@ -1516,9 +1452,9 @@ fn complexity_honours_a_configured_summary_by() {
         ],
     );
     let output = run_ok_in(&dir, &["src", "--complexity", "--no-colors", "--no-tips"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     std::fs::remove_dir_all(&dir).ok();
-    assert!(stdout.contains("Complexity (by lines"), "{stdout}");
+    assert_contains(&stdout, "Complexity (by lines");
     let first_row = stdout
         .lines()
         .skip_while(|l| !l.contains("PATH"))
@@ -1554,9 +1490,6 @@ fn health_project(name: &str) -> PathBuf {
 /// `--health` prints the badge alone; `json` and `badge` write their files.
 #[test]
 fn health_prints_the_badge_and_writes_json_and_svg() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("health-badge");
     let output = run_ok_in(
         &dir,
@@ -1572,7 +1505,7 @@ fn health_prints_the_badge_and_writes_json_and_svg() {
             "out",
         ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let report = read_json(&dir.join("out/jscpd-health.json"));
     let svg = std::fs::read_to_string(dir.join("out/jscpd-health-badge.svg")).unwrap();
     std::fs::remove_dir_all(&dir).ok();
@@ -1601,9 +1534,6 @@ fn health_prints_the_badge_and_writes_json_and_svg() {
 /// `health` config object, and a metric that cannot be scored is refused.
 #[test]
 fn health_takes_external_metrics() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("health-input");
     std::fs::write(
         dir.join(".jscpd.json"),
@@ -1641,17 +1571,14 @@ fn health_takes_external_metrics() {
     assert_eq!(find("coverage")["source"], "external");
     assert_eq!(find("security")["weight"], 2.0, "from the config file");
     assert_eq!(bad.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&bad.stderr);
-    assert!(stderr.contains("metric 'tests'"), "{stderr}");
+    let stderr = stderr_of(&bad);
+    assert_contains(&stderr, "metric 'tests'");
 }
 
 /// The dashboard carries the health badge on top, and its JSON report holds
 /// every section the console shows.
 #[test]
 fn dashboard_has_the_health_badge_and_a_json_report() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("dashboard-json");
     let output = run_ok_in(
         &dir,
@@ -1666,7 +1593,7 @@ fn dashboard_has_the_health_badge_and_a_json_report() {
             "out",
         ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     let report = read_json(&dir.join("out/jscpd-dashboard.json"));
     std::fs::remove_dir_all(&dir).ok();
 
@@ -1674,8 +1601,8 @@ fn dashboard_has_the_health_badge_and_a_json_report() {
         stdout.starts_with("Health "),
         "the badge comes first: {stdout}"
     );
-    assert!(stdout.contains("── Project"), "{stdout}");
-    assert!(stdout.contains("Largest code files:"), "{stdout}");
+    assert_contains(&stdout, "── Project");
+    assert_contains(&stdout, "Largest code files:");
     for key in ["health", "project", "duplication", "complexity", "deadCode"] {
         assert!(!report[key].is_null(), "missing {key}: {report}");
     }
@@ -1695,9 +1622,6 @@ fn dashboard_has_the_health_badge_and_a_json_report() {
 /// modes lack is named rather than silently skipped.
 #[test]
 fn dashboard_and_health_write_markdown_and_html_and_print_the_ai_line() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("dashboard-markdown");
     let dashboard = run_ok_in(
         &dir,
@@ -1738,17 +1662,14 @@ fn dashboard_and_health_write_markdown_and_html_and_print_the_ai_line() {
     );
     std::fs::remove_dir_all(&dir).ok();
 
-    let stdout = String::from_utf8_lossy(&dashboard.stdout);
+    let stdout = stdout_of(&dashboard);
     let first = stdout.lines().next().unwrap_or_default();
     assert!(
         first.starts_with("health ") && first.contains("duplication"),
         "the ai line comes first: {stdout}"
     );
-    let stderr = String::from_utf8_lossy(&dashboard.stderr);
-    assert!(
-        stderr.contains("reporter 'xml' is not available with --dashboard"),
-        "{stderr}"
-    );
+    let stderr = stderr_of(&dashboard);
+    assert_contains(&stderr, "reporter 'xml' is not available with --dashboard");
     for section in ["## Health", "## Project", "## Duplication", "## Dead code"] {
         assert!(
             dashboard_md.contains(section),
@@ -1765,7 +1686,7 @@ fn dashboard_and_health_write_markdown_and_html_and_print_the_ai_line() {
     assert!(!health_md.contains("## Duplication"), "{health_md}");
     assert!(health_html.contains("duplication"), "{health_html}");
     assert!(
-        String::from_utf8_lossy(&health.stdout).contains("jscpd-health.md"),
+        stdout_of(&health).contains("jscpd-health.md"),
         "the saved file is announced"
     );
 }
@@ -1774,9 +1695,6 @@ fn dashboard_and_health_write_markdown_and_html_and_print_the_ai_line() {
 /// the baseline itself is ignored with a warning, its gate is refused.
 #[test]
 fn dashboard_ignores_a_baseline_and_refuses_its_gate() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("dashboard-baseline");
     let run = |args: &[&str]| {
         Command::new(cpd_bin())
@@ -1791,30 +1709,22 @@ fn dashboard_ignores_a_baseline_and_refuses_its_gate() {
     let gated = run(&["--fail-on-new-clones", "--baseline", "missing.json"]);
     std::fs::remove_dir_all(&dir).ok();
 
-    let stderr = String::from_utf8_lossy(&ignored.stderr);
+    let stderr = stderr_of(&ignored);
     assert_eq!(ignored.status.code(), Some(0), "{stderr}");
-    assert!(
-        stderr.contains("--dashboard and --health ignore --baseline"),
-        "{stderr}"
-    );
-    let stderr = String::from_utf8_lossy(&gated.stderr);
+    assert_contains(&stderr, "--dashboard and --health ignore --baseline");
+    let stderr = stderr_of(&gated);
     assert_eq!(gated.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("--fail-on-new-clones needs a baseline"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "--fail-on-new-clones needs a baseline");
 }
 
 #[test]
 fn dashboard_report_write_failure_exits_one() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = health_project("dashboard-write-fail");
     // A regular file where the output directory should be.
     std::fs::write(dir.join("blocker"), "").unwrap();
-    let output = Command::new(cpd_bin())
-        .args([
+    let output = cpd_in(
+        &dir,
+        &[
             "src",
             "--dashboard",
             "--min-tokens",
@@ -1823,14 +1733,10 @@ fn dashboard_report_write_failure_exits_one() {
             "json",
             "-o",
             "blocker/out",
-        ])
-        .current_dir(&dir)
-        .output()
-        .expect("failed to run cpd");
+        ],
+    );
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(stderr.contains("Reporter 'json' error:"), "{stderr}");
+    assert_refused(&output, &["Reporter 'json' error:"]);
 }
 
 #[test]
@@ -1896,7 +1802,7 @@ fn dashboard_still_validates_dead_code_categories_when_dropping_the_section() {
         ],
     );
     assert_ne!(code, Some(0), "{stderr}");
-    assert!(stderr.contains("--dead-code-categories"), "{stderr}");
+    assert_contains(&stderr, "--dead-code-categories");
 }
 
 /// The "does not analyze" warning is about the dead-code section
@@ -1947,8 +1853,8 @@ fn complexity_warns_about_gates_it_cannot_apply_and_still_honours_fail_on_empty(
         ],
     );
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("ignores --threshold"), "{stderr}");
-    assert!(stderr.contains("analyzed no files"), "{stderr}");
+    assert_contains(&stderr, "ignores --threshold");
+    assert_contains(&stderr, "analyzed no files");
 }
 
 /// `--fail-on-empty` changes the exit code, not whether a CI job can
@@ -1979,12 +1885,7 @@ fn complexity_fail_on_empty_still_writes_reports() {
     let report_path = out.join("jscpd-complexity.json");
     let report_exists = report_path.exists();
     std::fs::remove_dir_all(&dir).ok();
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_exit_one(&output, "the run must fail");
     assert!(report_exists, "the report must still be written");
 }
 
@@ -2008,9 +1909,9 @@ fn dead_code_clamps_an_out_of_range_min_confidence() {
         &dir,
         &["--dead-code", "--min-confidence", "200", "--no-colors"],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("above 100"), "{stderr}");
+    let stdout = stdout_of(&output);
+    let stderr = stderr_of(&output);
+    assert_contains(&stderr, "above 100");
     assert!(
         stdout.contains("Found 1 dead code finding"),
         "the clamp should let a real, 100%-confidence finding through: {stdout}"
@@ -2027,10 +1928,7 @@ fn dashboard_warns_that_max_lines_does_not_reach_dead_code() {
     let dir = config_dir("dashboard-max-lines", &[("a.js", GREET_DUP)]);
     let (code, stderr) = run_scratch(&dir, &["--dashboard", "--max-lines", "1"]);
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(
-        stderr.contains("--max-lines applies to duplication and complexity"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "--max-lines applies to duplication and complexity");
 }
 
 /// `--formats-exts` lets a user name a format anything, and the console
@@ -2056,7 +1954,7 @@ fn dashboard_console_survives_a_hostile_format_name() {
         ],
     );
     std::fs::remove_dir_all(&dir).ok();
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("evil FORGED ROW"),
         "the format name should still appear, just sanitized: {stdout}"
@@ -2072,9 +1970,6 @@ fn dashboard_console_survives_a_hostile_format_name() {
 /// with `--max-gap-lines 1`.
 #[test]
 fn max_gap_lines_merges_near_miss_clones_only_when_set() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("cpd-type3-{}", std::process::id()));
     let out = std::env::temp_dir().join(format!("cpd-type3-report-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2120,9 +2015,6 @@ fn max_gap_lines_merges_near_miss_clones_only_when_set() {
 /// appears as one `similar` clone when its score reaches the threshold.
 #[test]
 fn similarity_reports_structurally_similar_functions_only_when_set() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let dir = std::env::temp_dir().join(format!("cpd-similarity-{}", std::process::id()));
     let out = std::env::temp_dir().join(format!("cpd-similarity-report-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2177,9 +2069,6 @@ const GROW_PY: &str = "def grow(total, step, rate):\n    if total > 0 and step !
 /// their places in it.
 #[test]
 fn similarity_counts_calls_and_operators_but_not_names_or_literals() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let guide = format!(
         "# States\n\n```python\n{STATE_PY}```\n\nLevels work the same.\n\n```python\n{LEVEL_PY}```\n"
     );
@@ -2201,20 +2090,15 @@ fn similarity_counts_calls_and_operators_but_not_names_or_literals() {
     let out = root.join("report");
     let pairs = |dir: &str, args: &[&str]| -> Vec<(String, u64, String, u64, f64)> {
         let (json, _) = scan_json(&root.join(dir), &out, args);
-        json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                let side = |f: &serde_json::Value| {
-                    let name = f["name"].as_str().unwrap();
-                    let name = name.rsplit(['/', '\\']).next().unwrap().to_string();
-                    (name, f["start"].as_u64().unwrap())
-                };
-                let ((a, at), (b, bt)) = (side(&d["firstFile"]), side(&d["secondFile"]));
-                (a, at, b, bt, d["similarity"].as_f64().unwrap())
-            })
-            .collect()
+        each_clone(&json, |d| {
+            let side = |f: &serde_json::Value| {
+                let name = f["name"].as_str().unwrap();
+                let name = name.rsplit(['/', '\\']).next().unwrap().to_string();
+                (name, f["start"].as_u64().unwrap())
+            };
+            let ((a, at), (b, bt)) = (side(&d["firstFile"]), side(&d["secondFile"]));
+            (a, at, b, bt, d["similarity"].as_f64().unwrap())
+        })
     };
     let same = ["--similarity", "1"];
     assert_eq!(
@@ -2243,9 +2127,6 @@ fn similarity_counts_calls_and_operators_but_not_names_or_literals() {
 /// mirrored one below a renamed copy (issue #1217); `=blind` does not.
 #[test]
 fn similarity_pairs_a_name_with_one_name_unless_blind() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let names = common::repo_root().join("fixtures/similarity-demo/names");
     let out = std::env::temp_dir().join(format!("cpd-similarity-names-{}", std::process::id()));
     let pairs = |args: &[&str]| -> Vec<(String, String, f64)> {
@@ -2259,15 +2140,10 @@ fn similarity_pairs_a_name_with_one_name_unless_blind() {
                 .unwrap()
                 .to_string()
         };
-        let mut pairs: Vec<_> = json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                let score = (d["similarity"].as_f64().unwrap() * 100.0).round() / 100.0;
-                (name(&d["firstFile"]), name(&d["secondFile"]), score)
-            })
-            .collect();
+        let mut pairs: Vec<_> = each_clone(&json, |d| {
+            let score = (d["similarity"].as_f64().unwrap() * 100.0).round() / 100.0;
+            (name(&d["firstFile"]), name(&d["secondFile"]), score)
+        });
         pairs.sort_by(|a, b| a.partial_cmp(b).unwrap());
         pairs
     };
@@ -2298,9 +2174,6 @@ const HELPER_PY: &str = "def to_line(invoice):\n    total = sum(row.price * row.
 /// functions in test files are not compared.
 #[test]
 fn similarity_leaves_out_decorators_nested_functions_and_test_files() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let invoices = ROUTES_PY
         .replace(
             "@router.get(\"/orders/{order_id}\")\n@cached(ttl=60)\n",
@@ -2322,17 +2195,12 @@ fn similarity_leaves_out_decorators_nested_functions_and_test_files() {
     let out = root.join("report");
     let starts = |dir: &str| -> Vec<(u64, u64)> {
         let (json, _) = scan_json(&root.join(dir), &out, &["--similarity", "--min-lines", "3"]);
-        json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                (
-                    d["firstFile"]["start"].as_u64().unwrap(),
-                    d["secondFile"]["start"].as_u64().unwrap(),
-                )
-            })
-            .collect()
+        each_clone(&json, |d| {
+            (
+                d["firstFile"]["start"].as_u64().unwrap(),
+                d["secondFile"]["start"].as_u64().unwrap(),
+            )
+        })
     };
     assert_eq!(starts("routes"), [(2, 3)], "each pair starts at def");
     assert!(
@@ -2349,9 +2217,6 @@ fn similarity_leaves_out_decorators_nested_functions_and_test_files() {
 /// ratio of 1, which turned the search off up to 5.4.0, says so.
 #[test]
 fn similarity_reads_a_project_below_a_tests_folder_and_counts_small_files() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let small = "def total(order):\n    amount = price(order) * 2\n    return round(amount, 2)\n";
     let renamed = small
         .replace("total", "fee")
@@ -2376,13 +2241,9 @@ fn similarity_reads_a_project_below_a_tests_folder_and_counts_small_files() {
         ])
         .output()
         .expect("failed to run cpd");
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     let json = read_json(&out.join("jscpd-report.json"));
-    assert_eq!(json["duplicates"].as_array().unwrap().len(), 1, "{json}");
+    assert_eq!(duplicates(&json).len(), 1, "{json}");
     let total = &json["statistics"]["total"];
     assert_eq!(total["sources"], 2, "{total}");
     assert!(total["percentage"].as_f64().unwrap() <= 100.0, "{total}");
@@ -2392,9 +2253,9 @@ fn similarity_reads_a_project_below_a_tests_folder_and_counts_small_files() {
         .output()
         .expect("failed to run cpd");
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("up to jscpd 5.4.0"),
+        stderr_of(&output).contains("up to jscpd 5.4.0"),
         "{}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
     let _ = std::fs::remove_dir_all(&root);
 }
@@ -2407,9 +2268,6 @@ const INVOICES_ROUTE_PY: &str = "from fastapi import APIRouter, Depends, HTTPExc
 /// passes.
 #[test]
 fn similarity_leaves_out_ignored_code() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let invoices = INVOICES_ROUTE_PY.replace(
         "    invoice.deleted += 1\n",
         "    # jscpd:ignore-start\n    for attempt in range(3):\n        audit.write(invoice_id, attempt)\n    # jscpd:ignore-end\n    invoice.deleted += 1\n    log.debug(\"dropped %s\", invoice_id)\n",
@@ -2424,7 +2282,7 @@ fn similarity_leaves_out_ignored_code() {
     let (code, out) = (root.join("code"), root.join("report"));
     let score = |args: &[&str]| {
         let (json, _) = scan_json(&code, &out, args);
-        let duplicates = json["duplicates"].as_array().unwrap();
+        let duplicates = duplicates(&json);
         assert_eq!(duplicates.len(), 1, "{json}");
         duplicates[0]["similarity"].as_f64().unwrap()
     };
@@ -2450,9 +2308,7 @@ const ORDERS_CLJ: &str = "(ns shop.orders)\n\n(defn total [lines rate]\n  (let [
 /// with its score and the size of both trees.
 #[test]
 fn similarity_reads_java_go_rust_and_clojure_and_writes_every_pair_to_edn() {
-    let Some(bin) = maybe_bin() else {
-        return;
-    };
+    let bin = cpd_bin();
     let rename = |code: &str| {
         code.replace("Orders", "Invoices")
             .replace("orders", "invoices")
@@ -2517,12 +2373,7 @@ fn similarity_reads_java_go_rust_and_clojure_and_writes_every_pair_to_edn() {
     // The report links each function to its closest match once: copy.go is
     // an exact clone of orders.go, so its pair with invoices.go is implied.
     let json = read_json(&out.join("jscpd-report.json"));
-    let kinds: Vec<&str> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| d["kind"].as_str().unwrap())
-        .collect();
+    let kinds: Vec<&str> = each_clone(&json, |d| d["kind"].as_str().unwrap());
     assert_eq!(
         kinds.iter().filter(|k| **k == "similar").count(),
         4,
@@ -2533,9 +2384,7 @@ fn similarity_reads_java_go_rust_and_clojure_and_writes_every_pair_to_edn() {
         1,
         "{kinds:?}"
     );
-    let similar = &json["duplicates"]
-        .as_array()
-        .unwrap()
+    let similar = &duplicates(&json)
         .iter()
         .find(|d| d["kind"] == "similar")
         .unwrap();
@@ -2553,9 +2402,6 @@ const INVOICES_ASTRO: &str = "---\ninterface Props { lines: Line[] }\nconst { li
 /// page whose code is all in its frontmatter is scanned.
 #[test]
 fn similarity_follows_path_filters_and_reads_astro_frontmatter() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let base = std::env::temp_dir().join(format!("cpd-similarity-filters-{}", std::process::id()));
     let out = std::env::temp_dir().join(format!(
         "cpd-similarity-filters-report-{}",
@@ -2571,7 +2417,7 @@ fn similarity_follows_path_filters_and_reads_astro_frontmatter() {
     std::fs::write(astro.join("Invoices.astro"), INVOICES_ASTRO).unwrap();
     let count = |dir: &std::path::Path, args: &[&str]| {
         let (json, _) = scan_json(dir, &out, args);
-        json["duplicates"].as_array().unwrap().len()
+        duplicates(&json).len()
     };
     let loose = ["--similarity", "0.6"];
     assert_eq!(count(&local, &loose), 1, "one pair of functions");
@@ -2596,9 +2442,7 @@ fn similarity_follows_path_filters_and_reads_astro_frontmatter() {
 /// every a↔b clone vanished and only b's self-clone remained.
 #[test]
 fn js_file_with_parse_diagnostics_still_matches_other_files() {
-    let Some(bin) = maybe_bin() else {
-        return;
-    };
+    let bin = cpd_bin();
     let dir = std::env::temp_dir().join(format!("cpd-1023-{}", std::process::id()));
     let out = std::env::temp_dir().join(format!("cpd-1023-report-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -2626,26 +2470,19 @@ fn js_file_with_parse_diagnostics_still_matches_other_files() {
         .output()
         .expect("failed to run cpd");
     assert!(output.status.success());
-    let json: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(out.join("jscpd-report.json")).unwrap())
-            .unwrap();
-    let pairs: Vec<(String, String)> = json["duplicates"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|d| {
-            let name = |v: &serde_json::Value| {
-                v["name"]
-                    .as_str()
-                    .unwrap()
-                    .rsplit('/')
-                    .next()
-                    .unwrap()
-                    .to_string()
-            };
-            (name(&d["firstFile"]), name(&d["secondFile"]))
-        })
-        .collect();
+    let json = read_json(&out.join("jscpd-report.json"));
+    let pairs: Vec<(String, String)> = each_clone(&json, |d| {
+        let name = |v: &serde_json::Value| {
+            v["name"]
+                .as_str()
+                .unwrap()
+                .rsplit('/')
+                .next()
+                .unwrap()
+                .to_string()
+        };
+        (name(&d["firstFile"]), name(&d["secondFile"]))
+    });
     let cross = pairs.iter().filter(|(x, y)| x != y).count();
     assert!(
         cross >= 2,
@@ -2662,10 +2499,6 @@ fn js_file_with_parse_diagnostics_still_matches_other_files() {
 
 #[test]
 fn report_snippets_populated_when_scan_root_differs_from_cwd() {
-    if maybe_bin().is_none() {
-        return;
-    }
-
     let (root, _) = greet_root("snippet-test", "pkg");
 
     let out = root.join("report");
@@ -2711,102 +2544,68 @@ fn report_snippets_populated_when_scan_root_differs_from_cwd() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-#[test]
-fn sarif_paths_start_at_the_repository_root_with_git_root() {
-    // #1353: a run inside a package of a monorepo wrote `src/a.js`, and
-    // GitHub code scanning looked for it at the root of the repository.
-    if maybe_bin().is_none() {
-        return;
-    }
-    let (root, package) = greet_root("sarif-git-root", "packages/app/src");
-    std::fs::create_dir_all(root.join(".git")).unwrap();
-    let package = package.parent().unwrap();
-    let uris = |extra: &[&str]| {
-        let out = root.join(format!("report{}", extra.len()));
-        let mut args = vec!["src", "--min-tokens", "10", "--reporters", "sarif"];
-        args.extend_from_slice(extra);
-        args.extend(["--output", out.to_str().unwrap()]);
-        run_ok_in(package, &args);
-        let parsed = read_json(&out.join("jscpd-report.sarif"));
-        let mut uris: Vec<String> = parsed["runs"][0]["artifacts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|a| a["location"]["uri"].as_str().unwrap().to_string())
-            .collect();
-        uris.sort();
-        uris
+/// Scan `src` from its package: the `paths` of the report start at the
+/// package, and at the repository with `--git-root`. Deletes `root`.
+#[track_caller]
+fn assert_paths_follow_git_root(
+    root: &std::path::Path,
+    src: &std::path::Path,
+    reporter: &str,
+    paths: impl Fn(&serde_json::Value) -> Vec<String>,
+) {
+    let scan = |extra: &[&str]| {
+        let args = [&["src", "--min-tokens", "10"], extra].concat();
+        let mut paths = paths(&report_in(src.parent().unwrap(), reporter, &args));
+        paths.sort();
+        paths
     };
-    let from_package = uris(&[]);
-    let from_root = uris(&["--git-root"]);
-    std::fs::remove_dir_all(&root).ok();
+    let from_package = scan(&[]);
+    let from_root = scan(&["--git-root"]);
+    std::fs::remove_dir_all(root).ok();
     assert_eq!(from_package, ["src/a.js", "src/b.js"]);
     assert_eq!(
         from_root,
         ["packages/app/src/a.js", "packages/app/src/b.js"]
     );
+}
+
+#[test]
+fn sarif_paths_start_at_the_repository_root_with_git_root() {
+    // #1353: a run inside a package of a monorepo wrote `src/a.js`, and
+    // GitHub code scanning looked for it at the root of the repository.
+    let (root, package) = greet_root("sarif-git-root", "packages/app/src");
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    assert_paths_follow_git_root(&root, &package, "sarif", |report| {
+        report["runs"][0]["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["location"]["uri"].as_str().unwrap().to_string())
+            .collect()
+    });
 }
 
 #[test]
 fn codeclimate_paths_start_where_gitlab_looks_for_them() {
     // `jscpd ./src` wrote `a.js`, and GitLab looks for a path at the root of
     // the repository, so the merge request widget had no file to annotate.
-    if maybe_bin().is_none() {
-        return;
-    }
     let (root, package) = greet_root("codeclimate-paths", "packages/app/src");
     std::fs::create_dir_all(root.join(".git")).unwrap();
-    let package = package.parent().unwrap();
-    let paths = |extra: &[&str]| {
-        let out = root.join(format!("report{}", extra.len()));
-        let mut args = vec!["src", "--min-tokens", "10", "--reporters", "codeclimate"];
-        args.extend_from_slice(extra);
-        args.extend(["--output", out.to_str().unwrap()]);
-        run_ok_in(package, &args);
-        let issues = read_json(&out.join("gl-code-quality-report.json"));
-        let mut paths: Vec<String> = issues
+    assert_paths_follow_git_root(&root, &package, "codeclimate", |report| {
+        report
             .as_array()
             .unwrap()
             .iter()
             .map(|i| i["location"]["path"].as_str().unwrap().to_string())
-            .collect();
-        paths.sort();
-        paths
-    };
-    let from_package = paths(&[]);
-    let from_root = paths(&["--git-root"]);
-    std::fs::remove_dir_all(&root).ok();
-    assert_eq!(from_package, ["src/a.js", "src/b.js"]);
-    assert_eq!(
-        from_root,
-        ["packages/app/src/a.js", "packages/app/src/b.js"]
-    );
+            .collect()
+    });
 }
 
 #[test]
 fn sarif_includes_original_uri_base_ids() {
-    if maybe_bin().is_none() {
-        return;
-    }
-
     let (root, _) = greet_root("sarif-root", "pkg");
 
-    let out = root.join("report");
-
-    run_ok_in(
-        &root,
-        &[
-            "pkg",
-            "--min-tokens",
-            "10",
-            "--reporters",
-            "sarif",
-            "--output",
-            out.to_str().unwrap(),
-        ],
-    );
-
-    let parsed = read_json(&out.join("jscpd-report.sarif"));
+    let parsed = report_in(&root, "sarif", &["pkg", "--min-tokens", "10"]);
     let run = &parsed["runs"][0];
 
     assert!(
@@ -2838,10 +2637,6 @@ fn sarif_includes_original_uri_base_ids() {
 
 #[test]
 fn codeclimate_reporter_writes_code_quality_report() {
-    if maybe_bin().is_none() {
-        return;
-    }
-
     let (root, _) = greet_root("codeclimate", "src");
 
     let out = root.join("report");
@@ -2896,10 +2691,7 @@ fn codeclimate_reporter_writes_code_quality_report() {
 
 #[test]
 fn sarif_error_tokens_flag_controls_result_level() {
-    let bin = match maybe_bin() {
-        Some(b) => b,
-        None => return,
-    };
+    let bin = cpd_bin();
 
     let (root, _) = greet_root("sarif-level", "src");
 
@@ -2976,8 +2768,7 @@ fn cli_both_ignore_flags_work_together() {
         "--reporters",
         "silent",
         ".",
-    ])
-    .expect("cpd binary must exist");
+    ]);
 
     assert!(
         output.status.success(),
@@ -2988,9 +2779,6 @@ fn cli_both_ignore_flags_work_together() {
 
 #[test]
 fn blame_populated_when_scan_root_differs_from_cwd() {
-    if maybe_bin().is_none() {
-        return;
-    }
     // Requires git on PATH; skip quietly if unavailable.
     if Command::new("git").arg("--version").output().is_err() {
         return;
@@ -3009,7 +2797,7 @@ fn blame_populated_when_scan_root_differs_from_cwd() {
             out.status.success(),
             "git {:?} failed: {}",
             args,
-            String::from_utf8_lossy(&out.stderr)
+            stderr_of(&out)
         );
     };
     git(&["init", "-q"]);
@@ -3018,25 +2806,9 @@ fn blame_populated_when_scan_root_differs_from_cwd() {
     git(&["add", "."]);
     git(&["commit", "-q", "-m", "init"]);
 
-    let out = root.join("report");
-
     // Scan the `pkg` subdirectory from the repo root (scan root != file dirs
     // relative to CWD after scan-root relativization).
-    run_ok_in(
-        &root,
-        &[
-            "pkg",
-            "--min-tokens",
-            "10",
-            "--blame",
-            "--reporters",
-            "json",
-            "--output",
-            out.to_str().unwrap(),
-        ],
-    );
-
-    let parsed = read_json(&out.join("jscpd-report.json"));
+    let parsed = report_in(&root, "json", &["pkg", "--min-tokens", "10", "--blame"]);
     let first_file = &parsed["duplicates"][0]["firstFile"];
     assert!(
         first_file.get("blame").is_some(),
@@ -3054,31 +2826,21 @@ fn blame_populated_when_scan_root_differs_from_cwd() {
 
 #[test]
 fn single_file_scan_preserves_filename() {
-    if maybe_bin().is_none() {
-        return;
-    }
-
     let (root, _) = greet_root("single-file", "");
 
-    let out = root.join("report");
     let a_path = root.join("a.js");
     let b_path = root.join("b.js");
 
-    run_ok_in(
+    let parsed = report_in(
         &root,
+        "json",
         &[
             a_path.to_str().unwrap(),
             b_path.to_str().unwrap(),
             "--min-tokens",
             "10",
-            "--reporters",
-            "json",
-            "--output",
-            out.to_str().unwrap(),
         ],
     );
-
-    let parsed = read_json(&out.join("jscpd-report.json"));
     let first_name = parsed["duplicates"][0]["firstFile"]["name"]
         .as_str()
         .unwrap_or("");
@@ -3099,10 +2861,6 @@ fn single_file_scan_preserves_filename() {
 
 #[test]
 fn sarif_multi_root_distinct_artifact_indexes() {
-    if maybe_bin().is_none() {
-        return;
-    }
-
     let root = std::env::temp_dir().join(format!("cpd-multi-sarif-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let dir_a = root.join("alpha/src");
@@ -3120,23 +2878,7 @@ fn sarif_multi_root_distinct_artifact_indexes() {
     std::fs::write(dir_a.join("a.js"), dup).expect("write alpha/src/a.js");
     std::fs::write(dir_b.join("a.js"), dup).expect("write beta/src/a.js");
 
-    let out = root.join("report");
-
-    run_ok_in(
-        &root,
-        &[
-            "alpha",
-            "beta",
-            "--min-tokens",
-            "10",
-            "--reporters",
-            "sarif",
-            "--output",
-            out.to_str().unwrap(),
-        ],
-    );
-
-    let parsed = read_json(&out.join("jscpd-report.sarif"));
+    let parsed = report_in(&root, "sarif", &["alpha", "beta", "--min-tokens", "10"]);
     let artifacts = parsed["runs"][0]["artifacts"]
         .as_array()
         .expect("artifacts array");
@@ -3169,7 +2911,7 @@ fn run_cross_formats(extra_args: &[&str]) -> Output {
     args.extend_from_slice(extra_args);
     let dir_str = dir.to_str().unwrap();
     args.push(dir_str);
-    run_cpd(args).expect("cpd binary must exist")
+    run_cpd(args)
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -3216,8 +2958,7 @@ fn cross_formats_from_config_file() {
         "--reporters",
         "console",
         dir.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
+    ]);
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("a.ts") && stdout.contains("b.js"),
@@ -3227,8 +2968,7 @@ fn cross_formats_from_config_file() {
 
 #[test]
 fn cross_formats_shown_in_debug_output() {
-    let output = run_cpd(["--cross-formats", "javascript,typescript", "--debug", "."])
-        .expect("cpd binary must exist");
+    let output = run_cpd(["--cross-formats", "javascript,typescript", "--debug", "."]);
     let stdout = stdout_of(&output);
     assert!(
         stdout.contains("cross_formats"),
@@ -3280,7 +3020,7 @@ fn run_summary(extra_args: &[&str]) -> Output {
     args.extend_from_slice(extra_args);
     let dir_str = dir.to_str().unwrap();
     args.push(dir_str);
-    run_cpd(args).expect("cpd binary must exist")
+    run_cpd(args)
 }
 
 #[test]
@@ -3364,7 +3104,7 @@ fn summary_by_invalid_value_warns_and_defaults() {
         "--reporters",
         "console",
     ]);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("summary-by") && stderr.contains("bogus"),
         "invalid --summary-by must warn, got: {stderr}"
@@ -3453,6 +3193,14 @@ fn setup_baseline_scan(suffix: &str) -> (PathBuf, PathBuf) {
     (scan, root.join("baseline.json"))
 }
 
+/// An empty scan dir and the path of its baseline, which lies outside it.
+fn empty_baseline_scan(suffix: &str) -> (PathBuf, PathBuf) {
+    let root = baseline_tmp_dir(suffix);
+    let scan = root.join("src");
+    std::fs::create_dir_all(&scan).unwrap();
+    (scan, root.join("baseline.json"))
+}
+
 /// Add a second, distinct duplicated pair to the scan dir.
 fn add_new_duplicate(scan: &std::path::Path) {
     let body = dup_function("fresh")
@@ -3471,7 +3219,26 @@ fn run_baseline_cpd(scan: &std::path::Path, baseline: &std::path::Path, extra: &
     ];
     args.extend_from_slice(extra);
     args.push(scan.to_str().unwrap());
-    run_cpd(args).expect("cpd binary must exist")
+    run_cpd(args)
+}
+
+/// Accept the clones of `scan` as known.
+#[track_caller]
+fn update_baseline(scan: &std::path::Path, baseline: &std::path::Path) {
+    let output = run_baseline_cpd(
+        scan,
+        baseline,
+        &["--update-baseline", "--reporters", "silent"],
+    );
+    assert_ok(&output, "--update-baseline must succeed");
+}
+
+/// The arguments of a run that fails on a new clone and prints nothing else.
+const GATE: [&str; 3] = ["--fail-on-new-clones", "--reporters", "silent"];
+
+/// Fail on a clone the baseline does not know.
+fn run_gate(scan: &std::path::Path, baseline: &std::path::Path) -> Output {
+    run_baseline_cpd(scan, baseline, &GATE)
 }
 
 /// #1339: a comment that cuts one copy of a clone to exactly `--min-lines`
@@ -3479,10 +3246,7 @@ fn run_baseline_cpd(scan: &std::path::Path, baseline: &std::path::Path, extra: &
 /// the third copy took the old clone's place and the gate passed.
 #[test]
 fn a_third_copy_does_not_take_the_place_of_a_cut_clone() {
-    let root = baseline_tmp_dir("third-copy");
-    let scan = root.join("src");
-    std::fs::create_dir_all(&scan).unwrap();
-    let baseline = root.join("baseline.json");
+    let (scan, baseline) = empty_baseline_scan("third-copy");
     let block = |comment_on: Option<usize>| -> String {
         (0..8)
             .map(|i| {
@@ -3507,16 +3271,12 @@ fn a_third_copy_does_not_take_the_place_of_a_cut_clone() {
 
     std::fs::write(scan.join("b.py"), block(Some(4))).unwrap();
     std::fs::write(scan.join("c.py"), block(None)).unwrap();
-    let gate = [
-        &args[..],
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    ]
-    .concat();
+    let gate = [&args[..], &GATE].concat();
     let output = run_baseline_cpd(&scan, &baseline, &gate);
     assert!(
         !output.status.success(),
         "a third copy must fail the gate, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
 }
 
@@ -3530,7 +3290,7 @@ fn update_baseline_creates_file_and_prints_counts() {
     );
     assert!(output.status.success(), "update run must exit 0");
     assert!(baseline.exists(), "baseline file must be created");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("1 fingerprints added, 0 removed (1 total)"),
         "update must print added/removed counts, got: {stderr}"
@@ -3544,44 +3304,19 @@ fn update_baseline_creates_file_and_prints_counts() {
 #[test]
 fn baseline_gate_passes_when_no_new_clones() {
     let (scan, baseline) = setup_baseline_scan("pass");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert!(
-        output.status.success(),
-        "no new clones must exit 0, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    update_baseline(&scan, &baseline);
+    let output = run_gate(&scan, &baseline);
+    assert_ok(&output, "no new clones must exit 0");
 }
 
 #[test]
 fn baseline_gate_fails_on_new_clones() {
     let (scan, baseline) = setup_baseline_scan("fail");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
+    update_baseline(&scan, &baseline);
     add_new_duplicate(&scan);
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "new clones must exit 1, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let output = run_gate(&scan, &baseline);
+    assert_exit_one(&output, "new clones must exit 1");
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("new clones not in the baseline"),
         "gate must explain the failure, got: {stderr}"
@@ -3591,21 +3326,16 @@ fn baseline_gate_fails_on_new_clones() {
 #[test]
 fn baseline_gate_allows_n_new_clones() {
     let (scan, baseline) = setup_baseline_scan("allow-n");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
+    update_baseline(&scan, &baseline);
     add_new_duplicate(&scan);
     let output = run_baseline_cpd(
         &scan,
         &baseline,
         &["--fail-on-new-clones", "1", "--reporters", "silent"],
     );
-    assert!(
-        output.status.success(),
-        "one new clone within --fail-on-new-clones 1 must exit 0, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_ok(
+        &output,
+        "one new clone within --fail-on-new-clones 1 must exit 0",
     );
 }
 
@@ -3613,45 +3343,25 @@ fn baseline_gate_allows_n_new_clones() {
 fn missing_baseline_file_errors_with_update_hint() {
     let (scan, baseline) = setup_baseline_scan("missing");
     let output = run_baseline_cpd(&scan, &baseline, &["--reporters", "silent"]);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("not found") && stderr.contains("--update-baseline"),
-        "missing baseline must hint at --update-baseline, got: {stderr}"
-    );
+    assert_refused(&output, &["not found", "--update-baseline"]);
 }
 
 #[test]
 fn fail_on_new_clones_requires_baseline() {
-    let output =
-        run_cpd(["--fail-on-new-clones", "--reporters", "silent", "."]).expect("cpd binary");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("--fail-on-new-clones requires --baseline"),
-        "got: {stderr}"
-    );
+    let output = run_cpd(["--fail-on-new-clones", "--reporters", "silent", "."]);
+    assert_refused(&output, &["--fail-on-new-clones requires --baseline"]);
 }
 
 #[test]
 fn update_baseline_requires_baseline() {
-    let output = run_cpd(["--update-baseline", "--reporters", "silent", "."]).expect("cpd binary");
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("--update-baseline requires --baseline"),
-        "got: {stderr}"
-    );
+    let output = run_cpd(["--update-baseline", "--reporters", "silent", "."]);
+    assert_refused(&output, &["--update-baseline requires --baseline"]);
 }
 
 #[test]
 fn json_report_marks_new_clones_and_statistics() {
     let (scan, baseline) = setup_baseline_scan("json");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
+    update_baseline(&scan, &baseline);
     add_new_duplicate(&scan);
     let report_dir = scan.parent().unwrap().join("report");
     let output = run_baseline_cpd(
@@ -3664,34 +3374,25 @@ fn json_report_marks_new_clones_and_statistics() {
             report_dir.to_str().unwrap(),
         ],
     );
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let content = std::fs::read_to_string(report_dir.join("jscpd-report.json")).unwrap();
-    let parsed: serde_json::Value = serde_json::from_str(&content).unwrap();
+    assert_ok(&output, "the run must succeed");
+    let parsed = read_json(&report_dir.join("jscpd-report.json"));
     assert_eq!(parsed["statistics"]["total"]["newClones"], 1);
-    let dups = parsed["duplicates"].as_array().unwrap();
+    let dups = duplicates(&parsed);
     assert_eq!(dups.len(), 2);
     assert_eq!(
         dups.iter().filter(|d| d["isNew"] == true).count(),
         1,
-        "exactly the added pair must be new: {content}"
+        "exactly the added pair must be new: {parsed}"
     );
 }
 
 #[test]
 fn console_marks_new_clones() {
     let (scan, baseline) = setup_baseline_scan("console");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
+    update_baseline(&scan, &baseline);
     add_new_duplicate(&scan);
     let output = run_baseline_cpd(&scan, &baseline, &["--reporters", "console", "--no-colors"]);
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("[NEW]"),
         "console must flag new clones, got: {stdout}"
@@ -3702,22 +3403,13 @@ fn console_marks_new_clones() {
     );
 }
 
+const SHARED_TS: &str = "function shared(alpha: number, beta: number) {\n  const first = alpha * beta + 1;\n  const second = first - alpha / beta;\n  const third = second + beta * beta;\n  const fourth = third - first + alpha;\n  return fourth + third + second + first;\n}";
+
 #[test]
 fn baseline_ignores_edit_before_clone_on_start_line() {
-    let root = baseline_tmp_dir("edge-start");
-    let scan = root.join("src");
-    std::fs::create_dir_all(&scan).unwrap();
-    let baseline = root.join("baseline.json");
+    let (scan, baseline) = empty_baseline_scan("edge-start");
 
-    let shared_body = concat!(
-        "} function shared(alpha: number, beta: number) {\n",
-        "  const first = alpha * beta + 1;\n",
-        "  const second = first - alpha / beta;\n",
-        "  const third = second + beta * beta;\n",
-        "  const fourth = third - first + alpha;\n",
-        "  return fourth + third + second + first;\n",
-        "}\n",
-    );
+    let shared_body = format!("}} {SHARED_TS}\n");
     std::fs::write(
         scan.join("a.ts"),
         format!("function leadA(x: number) {{ return x + 1; {shared_body}"),
@@ -3729,12 +3421,7 @@ fn baseline_ignores_edit_before_clone_on_start_line() {
     )
     .unwrap();
 
-    let init = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
-    assert!(init.status.success());
+    update_baseline(&scan, &baseline);
 
     // Edit only the code on line 1 that sits *before* the clone starts.
     std::fs::write(
@@ -3743,34 +3430,18 @@ fn baseline_ignores_edit_before_clone_on_start_line() {
     )
     .unwrap();
 
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert!(
-        output.status.success(),
-        "edit before clone on its start line must not mark it new, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = run_gate(&scan, &baseline);
+    assert_ok(
+        &output,
+        "edit before clone on its start line must not mark it new",
     );
 }
 
 #[test]
 fn baseline_ignores_edit_after_clone_on_end_line() {
-    let root = baseline_tmp_dir("edge-end");
-    let scan = root.join("src");
-    std::fs::create_dir_all(&scan).unwrap();
-    let baseline = root.join("baseline.json");
+    let (scan, baseline) = empty_baseline_scan("edge-end");
 
-    let shared_body = concat!(
-        "function shared(alpha: number, beta: number) {\n",
-        "  const first = alpha * beta + 1;\n",
-        "  const second = first - alpha / beta;\n",
-        "  const third = second + beta * beta;\n",
-        "  const fourth = third - first + alpha;\n",
-        "  return fourth + third + second + first;\n",
-        "}",
-    );
+    let shared_body = SHARED_TS;
     std::fs::write(
         scan.join("a.ts"),
         format!("{shared_body} const tailA = y.trim();\n"),
@@ -3782,12 +3453,7 @@ fn baseline_ignores_edit_after_clone_on_end_line() {
     )
     .unwrap();
 
-    let init = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
-    assert!(init.status.success());
+    update_baseline(&scan, &baseline);
 
     // Edit only the code on the last line that sits *after* the clone ends.
     std::fs::write(
@@ -3796,27 +3462,17 @@ fn baseline_ignores_edit_after_clone_on_end_line() {
     )
     .unwrap();
 
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert!(
-        output.status.success(),
-        "edit after clone on its end line must not mark it new, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = run_gate(&scan, &baseline);
+    assert_ok(
+        &output,
+        "edit after clone on its end line must not mark it new",
     );
 }
 
 #[test]
 fn baseline_ignores_reindentation_of_both_copies() {
     let (scan, baseline) = setup_baseline_scan("reindent");
-    let init = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
-    assert!(init.status.success());
+    update_baseline(&scan, &baseline);
 
     let indented: String = dup_function("known")
         .lines()
@@ -3825,24 +3481,16 @@ fn baseline_ignores_reindentation_of_both_copies() {
     std::fs::write(scan.join("a.js"), &indented).unwrap();
     std::fs::write(scan.join("b.js"), &indented).unwrap();
 
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert!(
-        output.status.success(),
-        "re-indenting both copies must not mark the clone new, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = run_gate(&scan, &baseline);
+    assert_ok(
+        &output,
+        "re-indenting both copies must not mark the clone new",
     );
 }
 
 #[test]
 fn baseline_ignores_comments_inside_clone() {
-    let root = baseline_tmp_dir("comments");
-    let scan = root.join("src");
-    std::fs::create_dir_all(&scan).unwrap();
-    let baseline = root.join("baseline.json");
+    let (scan, baseline) = empty_baseline_scan("comments");
 
     let base_py = concat!(
         "def compute(alpha, beta, gamma):\n",
@@ -3887,32 +3535,22 @@ fn baseline_ignores_comments_inside_clone() {
             "silent",
         ],
     );
-    assert!(
-        output.status.success(),
-        "adding comments inside a clone must not mark it new, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_ok(
+        &output,
+        "adding comments inside a clone must not mark it new",
     );
 }
 
 #[test]
 fn baseline_still_marks_real_code_edit_inside_clone_as_new() {
     let (scan, baseline) = setup_baseline_scan("real-edit");
-    let init = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
-    assert!(init.status.success());
+    update_baseline(&scan, &baseline);
 
     let edited = dup_function("known").replace("alpha * beta + gamma", "alpha * beta - gamma");
     std::fs::write(scan.join("a.js"), &edited).unwrap();
     std::fs::write(scan.join("b.js"), &edited).unwrap();
 
-    let output = run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
+    let output = run_gate(&scan, &baseline);
     assert_eq!(
         output.status.code(),
         Some(1),
@@ -3925,15 +3563,11 @@ fn baseline_still_marks_real_code_edit_inside_clone_as_new() {
 #[test]
 fn new_only_lists_the_new_clones_and_ai_marks_them() {
     let (scan, baseline) = setup_baseline_scan("new-only");
-    run_baseline_cpd(
-        &scan,
-        &baseline,
-        &["--update-baseline", "--reporters", "silent"],
-    );
+    update_baseline(&scan, &baseline);
     add_new_duplicate(&scan);
 
     let ai = run_baseline_cpd(&scan, &baseline, &["--reporters", "ai", "--no-colors"]);
-    let stdout = String::from_utf8_lossy(&ai.stdout);
+    let stdout = stdout_of(&ai);
     let marked: Vec<&str> = stdout.lines().filter(|l| l.ends_with(" [new]")).collect();
     assert_eq!(marked.len(), 1, "ai must mark the new clone, got: {stdout}");
     assert!(marked[0].contains("c.js"), "got: {stdout}");
@@ -3952,7 +3586,7 @@ fn new_only_lists_the_new_clones_and_ai_marks_them() {
             scan.parent().unwrap().join("report").to_str().unwrap(),
         ],
     );
-    let stdout = String::from_utf8_lossy(&only.stdout);
+    let stdout = stdout_of(&only);
     assert_eq!(
         only.status.code(),
         Some(1),
@@ -3963,10 +3597,8 @@ fn new_only_lists_the_new_clones_and_ai_marks_them() {
         !stdout.contains("a.js"),
         "the known clone is left out: {stdout}"
     );
-    let report =
-        std::fs::read_to_string(scan.parent().unwrap().join("report/jscpd-report.json")).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&report).unwrap();
-    assert_eq!(json["duplicates"].as_array().unwrap().len(), 1);
+    let json = read_json(&scan.parent().unwrap().join("report/jscpd-report.json"));
+    assert_eq!(duplicates(&json).len(), 1);
     assert_eq!(
         json["statistics"]["total"]["clones"], 2,
         "totals count every clone"
@@ -3976,12 +3608,12 @@ fn new_only_lists_the_new_clones_and_ai_marks_them() {
 #[test]
 fn new_only_without_a_baseline_is_an_error() {
     let (scan, _baseline) = setup_baseline_scan("new-only-alone");
-    let output = run_cpd(["--new-only", scan.to_str().unwrap()]).expect("cpd binary must exist");
+    let output = run_cpd(["--new-only", scan.to_str().unwrap()]);
     assert!(!output.status.success());
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("--new-only requires"),
+        stderr_of(&output).contains("--new-only requires"),
         "got: {}",
-        String::from_utf8_lossy(&output.stderr)
+        stderr_of(&output)
     );
 }
 
@@ -3991,18 +3623,18 @@ fn new_only_without_a_baseline_is_an_error() {
 
 use common::git_in;
 
+#[track_caller]
+fn git_ok(dir: &std::path::Path, args: &[&str]) {
+    assert_ok(&git_in(dir, args), &format!("git {args:?} must succeed"));
+}
+
 /// Git repo whose HEAD commit contains src/a.js and src/b.js sharing one
 /// duplicated function. Returns the repo root.
 fn setup_git_baseline_repo(suffix: &str) -> PathBuf {
     let (root, _scan) = baseline_root_with_pair(suffix);
-    assert!(git_in(&root, &["init", "-q"]).status.success());
-    assert!(git_in(&root, &["add", "-A"]).status.success());
-    let commit = git_in(&root, &["commit", "-q", "-m", "base"]);
-    assert!(
-        commit.status.success(),
-        "git commit failed: {}",
-        String::from_utf8_lossy(&commit.stderr)
-    );
+    git_ok(&root, &["init", "-q"]);
+    git_ok(&root, &["add", "-A"]);
+    git_ok(&root, &["commit", "-q", "-m", "base"]);
     root
 }
 
@@ -4011,25 +3643,20 @@ fn run_from_ref_cpd(root: &std::path::Path, git_ref: &str, extra: &[&str]) -> Ou
     let mut args = vec!["--min-tokens", "20", "--baseline-from-ref", git_ref];
     args.extend_from_slice(extra);
     args.push(scan.to_str().unwrap());
-    run_cpd(args).expect("cpd binary must exist")
+    run_cpd(args)
 }
 
 #[test]
 fn baseline_from_ref_passes_when_no_new_clones() {
     let root = setup_git_baseline_repo("ref-pass");
-    let output = run_from_ref_cpd(
-        &root,
-        "HEAD",
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
-    assert!(
-        output.status.success(),
-        "clones present in the base ref must not fail the gate, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
+    let output = run_from_ref_cpd(&root, "HEAD", &GATE);
+    assert_ok(
+        &output,
+        "clones present in the base ref must not fail the gate",
     );
     // The temporary worktree must be cleaned up and unregistered.
     let list = git_in(&root, &["worktree", "list"]);
-    let worktrees = String::from_utf8_lossy(&list.stdout);
+    let worktrees = stdout_of(&list);
     assert_eq!(
         worktrees.lines().count(),
         1,
@@ -4041,18 +3668,12 @@ fn baseline_from_ref_passes_when_no_new_clones() {
 fn baseline_from_ref_fails_on_new_uncommitted_pair() {
     let root = setup_git_baseline_repo("ref-fail");
     add_new_duplicate(&root.join("src"));
-    let output = run_from_ref_cpd(
-        &root,
-        "HEAD",
-        &["--fail-on-new-clones", "--reporters", "silent"],
+    let output = run_from_ref_cpd(&root, "HEAD", &GATE);
+    assert_exit_one(
+        &output,
+        "a clone absent from the base ref must fail the gate",
     );
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "a clone absent from the base ref must fail the gate, stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("1 new clones not in the baseline"),
         "got: {stderr}"
@@ -4063,12 +3684,7 @@ fn baseline_from_ref_fails_on_new_uncommitted_pair() {
 fn baseline_from_ref_unknown_ref_errors_with_fetch_hint() {
     let root = setup_git_baseline_repo("ref-missing");
     let output = run_from_ref_cpd(&root, "no-such-ref", &["--reporters", "silent"]);
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("not found") && stderr.contains("fetch"),
-        "missing ref must mention fetching in shallow checkouts, got: {stderr}"
-    );
+    assert_refused(&output, &["not found", "fetch"]);
 }
 
 #[test]
@@ -4081,13 +3697,12 @@ fn baseline_from_ref_conflicts_with_baseline_flag() {
         "--reporters",
         "silent",
         ".",
-    ])
-    .expect("cpd binary must exist");
+    ]);
     assert!(
         !output.status.success(),
         "--baseline and --baseline-from-ref must conflict"
     );
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains("cannot be used with") || stderr.contains("not both"),
         "got: {stderr}"
@@ -4100,7 +3715,7 @@ fn baseline_from_ref_marks_new_clone_in_console() {
     add_new_duplicate(&root.join("src"));
     let output = run_from_ref_cpd(&root, "HEAD", &["--reporters", "console", "--no-colors"]);
     assert!(output.status.success(), "no gate requested, must exit 0");
-    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stdout = stdout_of(&output);
     assert!(
         stdout.contains("Found 2 clones (1 new)."),
         "known pair stays known, added pair is new, got: {stdout}"
@@ -4136,15 +3751,14 @@ fn baseline_from_ref_refuses_a_scan_path_outside_the_repository() {
         "silent",
         root.join("src").to_str().unwrap(),
         elsewhere.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
+    ]);
     let worktrees =
         String::from_utf8_lossy(&git_in(&root, &["worktree", "list"]).stdout).into_owned();
     std::fs::remove_dir_all(&root).ok();
     std::fs::remove_dir_all(&elsewhere).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(stderr.contains("is outside the git repository"), "{stderr}");
+    let stderr = stderr_of(&output);
+    assert_exit_one(&output, "the run must fail");
+    assert_contains(&stderr, "is outside the git repository");
     assert_eq!(
         worktrees.lines().count(),
         1,
@@ -4169,15 +3783,9 @@ fn baseline_from_ref_counts_every_clone_of_a_folder_the_ref_lacks_as_new() {
         "--reporters",
         "silent",
         fresh.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
+    ]);
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("1 new clones not in the baseline"),
-        "{stderr}"
-    );
+    assert_refused(&output, &["1 new clones not in the baseline"]);
 }
 
 /// Whether the current user can write into `dir` despite its permissions
@@ -4205,23 +3813,16 @@ fn baseline_from_ref_reports_a_worktree_git_cannot_add() {
         std::fs::remove_dir_all(&root).ok();
         return;
     }
-    let output = run_from_ref_cpd(
-        &root,
-        "HEAD",
-        &["--fail-on-new-clones", "--reporters", "silent"],
-    );
+    let output = run_from_ref_cpd(&root, "HEAD", &GATE);
     std::fs::set_permissions(&admin, std::fs::Permissions::from_mode(0o755)).unwrap();
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(
         output.status.code(),
         Some(1),
         "a baseline that could not be built must not pass the gate: {stderr}"
     );
-    assert!(
-        stderr.contains("--baseline-from-ref: could not check out 'HEAD':"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "--baseline-from-ref: could not check out 'HEAD':");
 }
 
 /// A second repository whose HEAD has no clone at all, for the tests that
@@ -4229,13 +3830,9 @@ fn baseline_from_ref_reports_a_worktree_git_cannot_add() {
 fn other_repo(suffix: &str) -> PathBuf {
     let other = baseline_tmp_dir(suffix);
     std::fs::write(other.join("readme.txt"), "unrelated\n").unwrap();
-    assert!(git_in(&other, &["init", "-q"]).status.success());
-    assert!(git_in(&other, &["add", "-A"]).status.success());
-    assert!(
-        git_in(&other, &["commit", "-q", "-m", "other"])
-            .status
-            .success()
-    );
+    git_ok(&other, &["init", "-q"]);
+    git_ok(&other, &["add", "-A"]);
+    git_ok(&other, &["commit", "-q", "-m", "other"]);
     other
 }
 
@@ -4245,7 +3842,7 @@ fn baseline_from_ref_reads_the_scanned_repository_whatever_git_dir_says() {
     let other = other_repo("ref-git-dir-other");
     let output = Command::new(cpd_bin())
         .args(["--min-tokens", "20", "--baseline-from-ref", "HEAD"])
-        .args(["--fail-on-new-clones", "--reporters", "silent"])
+        .args(GATE)
         .arg(root.join("src"))
         .env("GIT_DIR", other.join(".git"))
         .output()
@@ -4253,10 +3850,9 @@ fn baseline_from_ref_reads_the_scanned_repository_whatever_git_dir_says() {
     let other_log = String::from_utf8_lossy(&git_in(&other, &["reflog"]).stdout).into_owned();
     std::fs::remove_dir_all(&root).ok();
     std::fs::remove_dir_all(&other).ok();
-    assert!(
-        output.status.success(),
-        "the pair is in the scanned repository's HEAD, so it is known: {}",
-        String::from_utf8_lossy(&output.stderr)
+    assert_ok(
+        &output,
+        "the pair is in the scanned repository's HEAD, so it is known: ",
     );
     assert_eq!(
         other_log.lines().count(),
@@ -4273,17 +3869,16 @@ fn a_baseline_ref_that_looks_like_a_git_option_is_refused() {
         serde_json::json!({ "baselineFromRef": "--output=planted.txt" }).to_string(),
     )
     .unwrap();
-    let output = Command::new(cpd_bin())
-        .args(["--min-tokens", "20", "--reporters", "silent", "src"])
-        .current_dir(&root)
-        .output()
-        .expect("failed to run cpd");
+    let output = cpd_in(
+        &root,
+        &["--min-tokens", "20", "--reporters", "silent", "src"],
+    );
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(!output.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("--baseline-from-ref: '--output=planted.txt' is not a git revision"),
-        "{stderr}"
+    assert_contains(
+        &stderr,
+        "--baseline-from-ref: '--output=planted.txt' is not a git revision",
     );
 }
 
@@ -4296,18 +3891,14 @@ fn baseline_from_ref_leaves_the_index_of_git_index_file_alone() {
     let before = std::fs::read(&index).unwrap();
     let output = Command::new(cpd_bin())
         .args(["--min-tokens", "20", "--baseline-from-ref", "HEAD"])
-        .args(["--fail-on-new-clones", "--reporters", "silent"])
+        .args(GATE)
         .arg(root.join("src"))
         .env("GIT_INDEX_FILE", &index)
         .output()
         .expect("failed to run cpd");
     let after = std::fs::read(&index).unwrap();
     std::fs::remove_dir_all(&root).ok();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     assert!(before == after, "the hook's index was rewritten");
 }
 
@@ -4327,7 +3918,7 @@ fn run_named_bin(bin: &str, args: &[&str]) -> Output {
 #[test]
 fn version_output_uses_invoked_binary_name() {
     let jscpd = run_named_bin(env!("CARGO_BIN_EXE_jscpd"), &["--version"]);
-    let stdout = String::from_utf8_lossy(&jscpd.stdout);
+    let stdout = stdout_of(&jscpd);
     assert!(
         stdout.starts_with("jscpd "),
         "jscpd --version should start with 'jscpd ', got: {stdout:?}"
@@ -4338,7 +3929,7 @@ fn version_output_uses_invoked_binary_name() {
     );
 
     let cpd = run_named_bin(env!("CARGO_BIN_EXE_cpd"), &["--version"]);
-    let stdout = String::from_utf8_lossy(&cpd.stdout);
+    let stdout = stdout_of(&cpd);
     assert!(
         stdout.starts_with("cpd "),
         "cpd --version should start with 'cpd ', got: {stdout:?}"
@@ -4348,14 +3939,14 @@ fn version_output_uses_invoked_binary_name() {
 #[test]
 fn help_usage_line_uses_invoked_binary_name() {
     let jscpd = run_named_bin(env!("CARGO_BIN_EXE_jscpd"), &["--help"]);
-    let stdout = String::from_utf8_lossy(&jscpd.stdout);
+    let stdout = stdout_of(&jscpd);
     assert!(
         stdout.contains("Usage: jscpd"),
         "jscpd --help usage line should name jscpd, got: {stdout}"
     );
 
     let cpd = run_named_bin(env!("CARGO_BIN_EXE_cpd"), &["--help"]);
-    let stdout = String::from_utf8_lossy(&cpd.stdout);
+    let stdout = stdout_of(&cpd);
     assert!(
         stdout.contains("Usage: cpd"),
         "cpd --help usage line should name cpd, got: {stdout}"
@@ -4491,7 +4082,7 @@ fn reporter_write_failure_exits_one() {
 /// Commit everything in `root` as `message`, written and committed at
 /// `date`; with `merge`, as the merge of that branch.
 fn commit_at(root: &std::path::Path, message: &str, date: &str, merge: Option<&str>) {
-    assert!(git_in(root, &["add", "-A"]).status.success());
+    git_ok(root, &["add", "-A"]);
     let mut git = Command::new("git");
     git.arg("-C").arg(root).args([
         "-c",
@@ -4510,18 +4101,14 @@ fn commit_at(root: &std::path::Path, message: &str, date: &str, merge: Option<&s
         .env("GIT_COMMITTER_DATE", date)
         .output()
         .expect("failed to run git");
-    assert!(
-        out.status.success(),
-        "git commit failed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert_ok(&out, "git commit failed: ");
 }
 
 fn setup_history_repo() -> PathBuf {
     let root = baseline_tmp_dir("history");
     let src = root.join("src");
     std::fs::create_dir_all(&src).unwrap();
-    assert!(git_in(&root, &["init", "-q"]).status.success());
+    git_ok(&root, &["init", "-q"]);
     let commit = |msg: &str, date: &str| commit_at(&root, msg, date, None);
     std::fs::write(src.join("a.js"), dup_function("total")).unwrap();
     commit("initial", "2026-08-01T10:00:00");
@@ -4550,12 +4137,8 @@ fn history_stdout(extra: &[&str]) -> String {
     let root = setup_history_repo();
     let output = run_history_cpd(&root, extra);
     std::fs::remove_dir_all(&root).ok();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8_lossy(&output.stdout).into_owned()
+    assert_ok(&output, "the run must succeed");
+    stdout_of(&output)
 }
 
 fn run_history_cpd(root: &std::path::Path, extra: &[&str]) -> Output {
@@ -4563,28 +4146,24 @@ fn run_history_cpd(root: &std::path::Path, extra: &[&str]) -> Output {
     let mut args = vec!["--min-tokens", "20", "--no-colors", "--no-tips"];
     args.extend_from_slice(extra);
     args.push(scan.to_str().unwrap());
-    run_cpd(args).expect("cpd binary must exist")
+    run_cpd(args)
+}
+
+/// The JSON report of a history run that must succeed.
+fn history_report(root: &std::path::Path, extra: &[&str]) -> serde_json::Value {
+    let out = root.join("report");
+    let written = ["--reporters", "json", "--output", out.to_str().unwrap()];
+    assert_ok(
+        &run_history_cpd(root, &[extra, &written].concat()),
+        "the history run must succeed",
+    );
+    read_json(&out.join("jscpd-report.json"))
 }
 
 #[test]
 fn history_json_has_one_point_per_commit_plus_working_tree() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    let out_dir = root.join("report");
-    let output = run_history_cpd(
-        &root,
-        &[
-            "--history-since",
-            "2026-01-01",
-            "--reporters",
-            "json",
-            "--output",
-            out_dir.to_str().unwrap(),
-        ],
-    );
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "stderr: {stderr}");
-    let report = read_json(&out_dir.join("jscpd-report.json"));
+    let report = history_report(&root, &["--history-since", "2026-01-01"]);
     std::fs::remove_dir_all(&root).ok();
     let history = &report["history"];
     assert_eq!(history["range"], "since 2026-01-01");
@@ -4607,12 +4186,8 @@ fn history_json_has_one_point_per_commit_plus_working_tree() {
 
 #[test]
 fn history_console_prints_chart_table_and_threshold_hint() {
-    let Some(_) = maybe_bin() else { return };
     let stdout = history_stdout(&["--history", "HEAD~3..HEAD", "--threshold", "80"]);
-    assert!(
-        stdout.contains("History (HEAD~3..HEAD: 3 commits + working tree)"),
-        "{stdout}"
-    );
+    assert_contains(&stdout, "History (HEAD~3..HEAD: 3 commits + working tree)");
     assert!(
         stdout.contains("min ") && stdout.contains("now "),
         "{stdout}"
@@ -4621,43 +4196,26 @@ fn history_console_prints_chart_table_and_threshold_hint() {
         stdout.chars().any(|c| "▁▂▃▄▅▆▇█".contains(c)),
         "sparkline missing: {stdout}"
     );
-    assert!(stdout.contains("CHANGE  SUBJECT"), "{stdout}");
-    assert!(stdout.contains("(uncommitted changes)"), "{stdout}");
-    assert!(stdout.contains("Trend: "), "{stdout}");
-    assert!(stdout.contains("tighten it with --threshold"), "{stdout}");
+    assert_contains(&stdout, "CHANGE  SUBJECT");
+    assert_contains(&stdout, "(uncommitted changes)");
+    assert_contains(&stdout, "Trend: ");
+    assert_contains(&stdout, "tighten it with --threshold");
 }
 
 #[test]
 fn history_block_is_printed_by_console_full_too() {
-    let Some(_) = maybe_bin() else { return };
     let stdout = history_stdout(&["--history", "HEAD~1..HEAD", "--reporters", "console-full"]);
-    assert!(
-        stdout.contains("History (HEAD~1..HEAD: 1 commit + working tree)"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("CHANGE  SUBJECT"), "{stdout}");
+    assert_contains(&stdout, "History (HEAD~1..HEAD: 1 commit + working tree)");
+    assert_contains(&stdout, "CHANGE  SUBJECT");
 }
 
 #[test]
 fn history_every_and_limit_thin_the_series() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    let out_dir = root.join("report");
-    let output = run_history_cpd(
+    let report = history_report(
         &root,
-        &[
-            "--history-since",
-            "2026-01-01",
-            "--history-every",
-            "2",
-            "--reporters",
-            "json",
-            "--output",
-            out_dir.to_str().unwrap(),
-        ],
+        &["--history-since", "2026-01-01", "--history-every", "2"],
     );
-    assert!(output.status.success());
-    let report = read_json(&out_dir.join("jscpd-report.json"));
     let dates = commit_dates(&report);
     assert_eq!(
         dates,
@@ -4665,21 +4223,10 @@ fn history_every_and_limit_thin_the_series() {
         "every 2nd, newest kept"
     );
 
-    let output = run_history_cpd(
+    let report = history_report(
         &root,
-        &[
-            "--history-since",
-            "2026-01-01",
-            "--history-limit",
-            "2",
-            "--reporters",
-            "json",
-            "--output",
-            out_dir.to_str().unwrap(),
-        ],
+        &["--history-since", "2026-01-01", "--history-limit", "2"],
     );
-    assert!(output.status.success());
-    let report = read_json(&out_dir.join("jscpd-report.json"));
     std::fs::remove_dir_all(&root).ok();
     let dates = commit_dates(&report);
     assert_eq!(
@@ -4691,51 +4238,34 @@ fn history_every_and_limit_thin_the_series() {
 
 #[test]
 fn history_without_matching_commits_is_an_error() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let output = run_history_cpd(&root, &["--history", "nosuchref..HEAD"]);
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("--history: git log nosuchref..HEAD failed"),
-        "{stderr}"
-    );
+    assert_refused(&output, &["--history: git log nosuchref..HEAD failed"]);
 }
 
 #[test]
 fn history_outside_a_git_repository_is_an_error() {
-    let Some(_) = maybe_bin() else { return };
     let dir = scratch_dir("history-nogit");
     std::fs::write(dir.join("a.js"), dup_function("x")).unwrap();
     let (code, stderr) = run_scratch(&dir, &["--history", "HEAD", "--reporters", "ai"]);
     assert_eq!(code, Some(1), "stderr: {}", stderr);
-    assert!(
-        stderr.contains("is not inside a git repository"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "is not inside a git repository");
 }
 
 #[test]
 fn history_since_a_date_without_commits_is_an_error() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let output = run_history_cpd(
         &root,
         &["--history-since", "2099-01-01", "--reporters", "ai"],
     );
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
-    assert!(
-        stderr.contains("--history: no commits match since 2099-01-01"),
-        "{stderr}"
-    );
+    assert_refused(&output, &["--history: no commits match since 2099-01-01"]);
 }
 
 #[test]
 fn history_counts_zero_for_commits_before_the_scanned_folder_existed() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     // `lib/` is added after the four commits of the series: none has it.
     let lib = root.join("lib");
@@ -4753,13 +4283,8 @@ fn history_counts_zero_for_commits_before_the_scanned_folder_existed() {
         "--output",
         out_dir.to_str().unwrap(),
         lib.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    ]);
+    assert_ok(&output, "the run must succeed");
     let report = read_json(&out_dir.join("jscpd-report.json"));
     std::fs::remove_dir_all(&root).ok();
     let points = report["history"]["points"].as_array().unwrap();
@@ -4791,21 +4316,11 @@ fn dimension_ids(point: &serde_json::Value) -> Vec<String> {
 
 #[test]
 fn a_bare_history_flag_walks_the_newest_commits() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    let out_dir = root.join("report");
     // The dates of the commits, the range the series names and how many
     // commits it was sampled from.
     let series = |extra: &[&str]| {
-        let mut args = extra.to_vec();
-        args.extend(["--reporters", "json", "--output", out_dir.to_str().unwrap()]);
-        let output = run_history_cpd(&root, &args);
-        assert!(
-            output.status.success(),
-            "stderr: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let report = read_json(&out_dir.join("jscpd-report.json"));
+        let report = history_report(&root, extra);
         (
             commit_dates(&report),
             report["history"]["range"].as_str().unwrap().to_string(),
@@ -4860,33 +4375,27 @@ fn a_bare_history_flag_walks_the_newest_commits() {
 
 #[test]
 fn a_path_after_a_bare_history_flag_is_explained() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    let output = Command::new(cpd_bin())
-        .args([
+    let output = cpd_in(
+        &root,
+        &[
             "--min-tokens",
             "20",
             "--reporters",
             "ai",
             "--history",
             "src",
-        ])
-        .current_dir(&root)
-        .output()
-        .expect("failed to run cpd");
+        ],
+    );
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("'src' is a path, not a git revision")
-            && stderr.contains("jscpd src --history"),
-        "{stderr}"
+    assert_refused(
+        &output,
+        &["'src' is a path, not a git revision", "jscpd src --history"],
     );
 }
 
 #[test]
 fn history_in_a_shallow_clone_says_where_the_series_starts() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let shallow = baseline_tmp_dir("history-shallow").join("clone");
     // A local clone ignores --depth unless it goes through the transport.
@@ -4896,11 +4405,7 @@ fn history_in_a_shallow_clone_says_where_the_series_starts() {
         .arg(&shallow)
         .output()
         .expect("failed to run git");
-    assert!(
-        clone.status.success(),
-        "{}",
-        String::from_utf8_lossy(&clone.stderr)
-    );
+    assert_ok(&clone, "the run must succeed");
     let output = run_history_cpd(&shallow, &["--history", "--reporters", "ai"]);
     let fetched = run_history_cpd(
         &shallow,
@@ -4909,34 +4414,24 @@ fn history_in_a_shallow_clone_says_where_the_series_starts() {
     let full = run_history_cpd(&root, &["--history", "--reporters", "ai"]);
     std::fs::remove_dir_all(shallow.parent().unwrap()).ok();
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(output.status.success(), "{stderr}");
     assert!(
         stderr.contains("the repository is a shallow clone and the walk stops at")
             && stderr.contains("(2026-08-15)"),
         "{stderr}"
     );
-    let fetched = String::from_utf8_lossy(&fetched.stderr);
+    let fetched = stderr_of(&fetched);
     assert!(
         !fetched.contains("shallow"),
         "the clone has the 2 newest commits asked for: {fetched}"
     );
-    let full = String::from_utf8_lossy(&full.stderr);
+    let full = stderr_of(&full);
     assert!(!full.contains("shallow"), "{full}");
-}
-
-/// A run of the binary in `root`, as a user in that folder would start it.
-fn cpd_in(root: &std::path::Path, args: &[&str]) -> Output {
-    Command::new(cpd_bin())
-        .args(args)
-        .current_dir(root)
-        .output()
-        .expect("failed to run cpd")
 }
 
 #[test]
 fn a_series_no_reporter_shows_is_not_walked() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let out = root.join("report");
     let out = out.to_str().unwrap();
@@ -4971,20 +4466,19 @@ fn a_series_no_reporter_shows_is_not_walked() {
         ],
     );
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&badge.stderr);
+    let stderr = stderr_of(&badge);
     assert!(badge.status.success() && badge_written, "{stderr}");
     assert!(!stderr.contains("--history"), "left out quietly: {stderr}");
-    let stderr = String::from_utf8_lossy(&sarif.stderr);
+    let stderr = stderr_of(&sarif);
     assert!(sarif.status.success(), "{stderr}");
-    assert!(
-        stderr.contains("Warning: --history is ignored: no reporter of this run shows it"),
-        "{stderr}"
+    assert_contains(
+        &stderr,
+        "Warning: --history is ignored: no reporter of this run shows it",
     );
 }
 
 #[test]
 fn a_series_goes_without_what_its_health_cannot_read() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let out = root.join("report");
     let run = |config: serde_json::Value| {
@@ -5003,7 +4497,7 @@ fn a_series_goes_without_what_its_health_cannot_read() {
                 "src",
             ],
         );
-        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let stderr = stderr_of(&output);
         assert!(output.status.success(), "{config}: {stderr}");
         let report = read_json(&out.join("jscpd-report.json"));
         (report["history"]["points"][0].clone(), stderr)
@@ -5036,24 +4530,15 @@ fn a_series_goes_without_what_its_health_cannot_read() {
 
 #[test]
 fn a_series_follows_the_first_parent_of_a_merge() {
-    let Some(_) = maybe_bin() else { return };
     let root = baseline_tmp_dir("history-merge");
     std::fs::create_dir_all(root.join("src")).unwrap();
-    assert!(
-        git_in(&root, &["init", "-q", "-b", "main"])
-            .status
-            .success()
-    );
+    git_ok(&root, &["init", "-q", "-b", "main"]);
     std::fs::write(root.join("src/a.js"), dup_function("total")).unwrap();
     commit_at(&root, "main one", "2026-08-01T10:00:00", None);
-    assert!(
-        git_in(&root, &["checkout", "-q", "-b", "feature"])
-            .status
-            .success()
-    );
+    git_ok(&root, &["checkout", "-q", "-b", "feature"]);
     std::fs::write(root.join("src/b.js"), dup_function("total")).unwrap();
     commit_at(&root, "copy on a branch", "2026-08-02T10:00:00", None);
-    assert!(git_in(&root, &["checkout", "-q", "main"]).status.success());
+    git_ok(&root, &["checkout", "-q", "main"]);
     std::fs::write(root.join("src/c.js"), "export const c = 1;\n").unwrap();
     commit_at(&root, "main two", "2026-08-03T10:00:00", None);
     commit_at(
@@ -5078,11 +4563,7 @@ fn a_series_follows_the_first_parent_of_a_merge() {
     );
     let report = read_json(&out.join("jscpd-report.json"));
     std::fs::remove_dir_all(&root).ok();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     assert_eq!(
         commit_dates(&report),
         ["2026-08-01", "2026-08-03", "2026-08-04"],
@@ -5092,15 +4573,14 @@ fn a_series_follows_the_first_parent_of_a_merge() {
 
 #[test]
 fn a_range_that_is_also_a_path_is_walked_with_a_warning() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    assert!(git_in(&root, &["branch", "src"]).status.success());
+    git_ok(&root, &["branch", "src"]);
     let output = cpd_in(
         &root,
         &["--min-tokens", "20", "-r", "ai", "--history", "src"],
     );
     std::fs::remove_dir_all(&root).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(output.status.success(), "{stderr}");
     assert!(
         stderr.contains("'src' is a git revision and a path")
@@ -5111,23 +4591,8 @@ fn a_range_that_is_also_a_path_is_walked_with_a_warning() {
 
 /// The `history.points` of a JSON report written by a run in `root`.
 fn history_points(root: &std::path::Path, args: &[&str]) -> Vec<serde_json::Value> {
-    let out = root.join("report");
-    let mut all = vec![
-        "--min-tokens",
-        "20",
-        "-r",
-        "json",
-        "-o",
-        out.to_str().unwrap(),
-    ];
-    all.extend_from_slice(args);
-    let output = cpd_in(root, &all);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    read_json(&out.join("jscpd-report.json"))["history"]["points"]
+    let args = [&["--min-tokens", "20"], args].concat();
+    report_in(root, "json", &args)["history"]["points"]
         .as_array()
         .unwrap()
         .clone()
@@ -5135,7 +4600,6 @@ fn history_points(root: &std::path::Path, args: &[&str]) -> Vec<serde_json::Valu
 
 #[test]
 fn a_commit_is_scanned_as_the_working_tree_wherever_it_is_checked_out() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     // A pattern that takes in every temporary worktree, and nothing of a
     // scan of `src` from the repository.
@@ -5157,11 +4621,10 @@ fn a_commit_is_scanned_as_the_working_tree_wherever_it_is_checked_out() {
 
 #[test]
 fn a_commit_keeps_the_runs_isolated_folders_and_skipped_files() {
-    let Some(_) = maybe_bin() else { return };
     let root = baseline_tmp_dir("history-isolated");
     std::fs::create_dir_all(root.join("packages/a")).unwrap();
     std::fs::create_dir_all(root.join("packages/b")).unwrap();
-    assert!(git_in(&root, &["init", "-q"]).status.success());
+    git_ok(&root, &["init", "-q"]);
     std::fs::write(root.join("packages/a/x.js"), dup_function("total")).unwrap();
     std::fs::write(root.join("packages/b/y.js"), dup_function("total")).unwrap();
     commit_at(&root, "two packages", "2026-08-01T10:00:00", None);
@@ -5195,11 +4658,7 @@ fn a_commit_keeps_the_runs_isolated_folders_and_skipped_files() {
             "packages",
         ],
     );
-    assert!(
-        first.status.success(),
-        "{}",
-        String::from_utf8_lossy(&first.stderr)
-    );
+    assert_ok(&first, "the run must succeed");
     std::fs::rename(
         root.join(".jscpd-baseline.json"),
         root.join("packages/.jscpd-baseline.json"),
@@ -5232,26 +4691,8 @@ fn a_commit_keeps_the_runs_isolated_folders_and_skipped_files() {
 
 #[test]
 fn history_scores_each_point_as_health_scores_the_same_tree() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
-    let out_dir = root.join("report");
-    let output = run_history_cpd(
-        &root,
-        &[
-            "--history-since",
-            "2026-01-01",
-            "--reporters",
-            "json",
-            "--output",
-            out_dir.to_str().unwrap(),
-        ],
-    );
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let report = read_json(&out_dir.join("jscpd-report.json"));
+    let report = history_report(&root, &["--history-since", "2026-01-01"]);
     let health_dir = root.join("health");
     let badge = run_history_cpd(
         &root,
@@ -5296,14 +4737,10 @@ fn history_scores_each_point_as_health_scores_the_same_tree() {
 
 #[test]
 fn history_console_charts_health_and_gives_its_column_and_trend() {
-    let Some(_) = maybe_bin() else { return };
     let stdout = history_stdout(&["--history", "HEAD~3..HEAD"]);
-    assert!(stdout.contains("\n  health, 0-100: min "), "{stdout}");
-    assert!(
-        stdout.contains("DUP%  CHANGE  HEALTH  CHANGE  SUBJECT"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("\nHealth: "), "{stdout}");
+    assert_contains(&stdout, "\n  health, 0-100: min ");
+    assert_contains(&stdout, "DUP%  CHANGE  HEALTH  CHANGE  SUBJECT");
+    assert_contains(&stdout, "\nHealth: ");
     let ai = history_stdout(&["--history", "HEAD~3..HEAD", "--reporters", "ai"]);
     assert!(
         ai.contains("(commit/date/files/clones/dup%, then health)"),
@@ -5319,7 +4756,6 @@ fn history_console_charts_health_and_gives_its_column_and_trend() {
 
 #[test]
 fn health_with_history_follows_the_badge_with_the_series() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let out_dir = root.join("report");
     let output = run_history_cpd(
@@ -5334,12 +4770,8 @@ fn health_with_history_follows_the_badge_with_the_series() {
             out_dir.to_str().unwrap(),
         ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stdout = stdout_of(&output);
+    assert_ok(&output, "the run must succeed");
     let badge = stdout.find("Health ").expect("the badge");
     let series = stdout
         .find("History (HEAD~1..HEAD: 1 commit + working tree)")
@@ -5360,7 +4792,6 @@ fn health_with_history_follows_the_badge_with_the_series() {
 
 #[test]
 fn dashboard_with_history_adds_the_series_to_its_reports() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let out_dir = root.join("report");
     let output = run_history_cpd(
@@ -5375,30 +4806,22 @@ fn dashboard_with_history_adds_the_series_to_its_reports() {
             out_dir.to_str().unwrap(),
         ],
     );
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let stdout = stdout_of(&output);
+    assert_ok(&output, "the run must succeed");
     let report = read_json(&out_dir.join("jscpd-dashboard.json"));
     let markdown = std::fs::read_to_string(out_dir.join("jscpd-dashboard.md")).unwrap();
     std::fs::remove_dir_all(&root).ok();
     let dead_code = stdout.find("── Dead code").expect("the last section");
     let history = stdout.find("── History").expect("the series");
     assert!(dead_code < history, "{stdout}");
-    assert!(
-        stdout.contains("HEAD~2..HEAD: 2 commits + working tree"),
-        "{stdout}"
-    );
-    assert!(stdout.contains("health, 0-100"), "{stdout}");
+    assert_contains(&stdout, "HEAD~2..HEAD: 2 commits + working tree");
+    assert_contains(&stdout, "health, 0-100");
     assert_eq!(report["history"]["points"].as_array().unwrap().len(), 3);
     assert!(markdown.contains("## History"), "{markdown}");
 }
 
 #[test]
 fn a_series_leaves_the_metrics_of_health_input_out_of_every_point() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let input = root.join("metrics.json");
     std::fs::write(&input, r#"{"metrics": [{"id": "coverage", "score": 10}]}"#).unwrap();
@@ -5417,11 +4840,7 @@ fn a_series_leaves_the_metrics_of_health_input_out_of_every_point() {
             out_dir.to_str().unwrap(),
         ],
     );
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     let report = read_json(&out_dir.join("jscpd-health.json"));
     std::fs::remove_dir_all(&root).ok();
     let badge: Vec<&str> = report["health"]["dimensions"]
@@ -5450,16 +4869,12 @@ fn a_series_leaves_the_metrics_of_health_input_out_of_every_point() {
 
 #[test]
 fn the_modes_without_a_series_say_they_ignore_history() {
-    let Some(_) = maybe_bin() else { return };
     let dir = config_dir("history-ignored-dead-code", &[("a.js", GREET_DUP)]);
     let (_, stderr) = run_scratch(
         &dir,
         &["--dead-code", "--history", "HEAD", "--reporters", "silent"],
     );
-    assert!(
-        stderr.contains("Warning: --history is ignored by --dead-code"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "Warning: --history is ignored by --dead-code");
     let dir = config_dir("history-ignored-complexity", &[("a.js", GREET_DUP)]);
     let (_, stderr) = run_scratch(
         &dir,
@@ -5479,7 +4894,6 @@ fn the_modes_without_a_series_say_they_ignore_history() {
 
 #[test]
 fn a_history_value_that_looks_like_a_git_option_is_refused() {
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let planted = root.join("planted.txt");
     std::fs::write(
@@ -5487,20 +4901,11 @@ fn a_history_value_that_looks_like_a_git_option_is_refused() {
         serde_json::json!({ "history": format!("--output={}", planted.display()) }).to_string(),
     )
     .unwrap();
-    let output = Command::new(cpd_bin())
-        .args(["--min-tokens", "20", "--reporters", "ai", "src"])
-        .current_dir(&root)
-        .output()
-        .expect("failed to run cpd");
+    let output = cpd_in(&root, &["--min-tokens", "20", "--reporters", "ai", "src"]);
     let created = planted.exists();
     std::fs::remove_dir_all(&root).ok();
     assert!(!created, "git log wrote a file named by the config");
-    assert_eq!(
-        output.status.code(),
-        Some(1),
-        "a revision range cannot start with '-': {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_exit_one(&output, "a revision range cannot start with '-': ");
 }
 
 /// With `log.showSignature`, `git log` prints a signature check before each
@@ -5510,12 +4915,11 @@ fn a_history_value_that_looks_like_a_git_option_is_refused() {
 #[test]
 fn history_reads_signed_commits_whatever_log_show_signature_says() {
     use std::io::Write as _;
-    let Some(_) = maybe_bin() else { return };
     let root = setup_history_repo();
     let rev = |rev: &str| {
         let out = git_in(&root, &["rev-parse", rev]);
         assert!(out.status.success());
-        String::from_utf8_lossy(&out.stdout).trim().to_string()
+        stdout_of(&out).trim().to_string()
     };
     let head = rev("HEAD");
     // A SHA-256 repository (`init.defaultObjectFormat`) reads its own header.
@@ -5549,20 +4953,12 @@ fn history_reads_signed_commits_whatever_log_show_signature_says() {
         .unwrap();
     let signed = hash_object.wait_with_output().unwrap();
     assert!(signed.status.success());
-    let signed = String::from_utf8_lossy(&signed.stdout).trim().to_string();
-    assert!(
-        git_in(&root, &["update-ref", "HEAD", &signed])
-            .status
-            .success()
-    );
-    assert!(
-        git_in(&root, &["config", "log.showSignature", "true"])
-            .status
-            .success()
-    );
+    let signed = stdout_of(&signed).trim().to_string();
+    git_ok(&root, &["update-ref", "HEAD", &signed]);
+    git_ok(&root, &["config", "log.showSignature", "true"]);
     let log = git_in(&root, &["log", "-1", "--format=%H"]);
     assert!(
-        String::from_utf8_lossy(&log.stdout).lines().count() > 1,
+        stdout_of(&log).lines().count() > 1,
         "git log must print a signature check before the commit"
     );
 
@@ -5578,7 +4974,7 @@ fn history_reads_signed_commits_whatever_log_show_signature_says() {
             out_dir.to_str().unwrap(),
         ],
     );
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let stderr = stderr_of(&output);
     let report = output
         .status
         .success()
@@ -5625,9 +5021,7 @@ fn symlink_layout(name: &str) -> PathBuf {
 
 #[cfg(unix)]
 fn clone_names(report: &serde_json::Value) -> Vec<String> {
-    let mut names: Vec<String> = report["duplicates"]
-        .as_array()
-        .unwrap()
+    let mut names: Vec<String> = duplicates(report)
         .iter()
         .flat_map(|d| {
             [
@@ -5643,7 +5037,6 @@ fn clone_names(report: &serde_json::Value) -> Vec<String> {
 #[cfg(unix)]
 #[test]
 fn follow_symlinks_reports_walked_paths_and_counts_each_file_once() {
-    let Some(_) = maybe_bin() else { return };
     let root = symlink_layout("symlinks-report");
     let out = root.join(".r");
     let (report, _) = scan_json(&root, &out, &["--min-tokens", "20", "--follow-symlinks"]);
@@ -5672,7 +5065,6 @@ fn follow_symlinks_reports_walked_paths_and_counts_each_file_once() {
 #[cfg(unix)]
 #[test]
 fn follow_symlinks_ignore_sees_the_reported_path() {
-    let Some(_) = maybe_bin() else { return };
     let root = symlink_layout("symlinks-ignore");
     let out = root.join(".r");
     let (report, _) = scan_json(
@@ -5692,7 +5084,6 @@ fn follow_symlinks_ignore_sees_the_reported_path() {
 #[cfg(unix)]
 #[test]
 fn symlinks_are_skipped_without_the_flag() {
-    let Some(_) = maybe_bin() else { return };
     let root = symlink_layout("symlinks-default");
     let out = root.join(".r");
     let (report, _) = scan_json(&root, &out, &["--min-tokens", "20"]);
@@ -5717,8 +5108,8 @@ fn min_duplicated_lines_is_accepted_and_warns_that_it_does_nothing() {
 
 #[test]
 fn min_duplicated_lines_is_hidden_from_help() {
-    let output = run_cpd(["--help"]).expect("cpd binary must exist");
-    let help = String::from_utf8_lossy(&output.stdout);
+    let output = run_cpd(["--help"]);
+    let help = stdout_of(&output);
     assert!(
         !help.contains("min-duplicated-lines"),
         "a flag that does nothing should not be offered in --help"
@@ -5727,8 +5118,8 @@ fn min_duplicated_lines_is_hidden_from_help() {
 
 #[test]
 fn max_lines_help_says_it_skips_files() {
-    let output = run_cpd(["--help"]).expect("cpd binary must exist");
-    let help = String::from_utf8_lossy(&output.stdout);
+    let output = run_cpd(["--help"]);
+    let help = stdout_of(&output);
     assert!(
         help.contains("Skip files with more than MAX_LINES lines"),
         "--max-lines drops whole files, --help should say so, got: {help}"
@@ -5759,10 +5150,9 @@ fn files_over_max_size_and_max_lines_are_named_in_a_warning() {
         "20",
         "--reporters",
         "silent",
-    ])
-    .expect("cpd binary must exist");
+    ]);
     let _ = std::fs::remove_dir_all(&dir);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert!(
         stderr.contains(
@@ -5783,10 +5173,9 @@ fn a_scan_within_the_limits_has_no_skipped_warning() {
         "no-skipped-warning",
         &[("a.js", GREET_DUP), ("b.js", GREET_DUP)],
     );
-    let output =
-        run_cpd([dir.to_str().unwrap(), "--reporters", "silent"]).expect("cpd binary must exist");
+    let output = run_cpd([dir.to_str().unwrap(), "--reporters", "silent"]);
     let _ = std::fs::remove_dir_all(&dir);
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert!(!stderr.contains("skipped"), "{stderr}");
 }
 
@@ -5826,27 +5215,26 @@ fn an_unknown_reporter_is_named_and_the_others_still_run() {
         ",nope,json",
         "--output",
         out.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
+    ]);
     let report = read_json(&out.join("jscpd-report.json"));
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr_of(&output);
     assert_eq!(output.status.code(), Some(0), "{stderr}");
-    assert!(stderr.contains("unknown reporter 'nope'"), "{stderr}");
+    assert_contains(&stderr, "unknown reporter 'nope'");
     assert!(
         stderr.contains("unknown reporter ''"),
         "an empty name too: {stderr}"
     );
-    assert_eq!(report["duplicates"].as_array().unwrap().len(), 1);
+    assert_eq!(duplicates(&report).len(), 1);
 }
 
 #[test]
 fn semantic_models_lists_the_models_and_exits() {
-    let output = run_cpd(["--semantic-models"]).expect("cpd binary must exist");
+    let output = run_cpd(["--semantic-models"]);
     assert_eq!(output.status.code(), Some(0));
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(stdout.contains("CodeRankEmbed"), "{stdout}");
-    assert!(stdout.contains("jina-embeddings-v2-base-code"), "{stdout}");
+    let stdout = stdout_of(&output);
+    assert_contains(&stdout, "CodeRankEmbed");
+    assert_contains(&stdout, "jina-embeddings-v2-base-code");
 }
 
 #[test]
@@ -5862,10 +5250,7 @@ fn an_unknown_cross_format_warns() {
         ],
     );
     assert_eq!(code, Some(0), "{stderr}");
-    assert!(
-        stderr.contains("--cross-formats: unknown format 'nosuchformat'"),
-        "{stderr}"
-    );
+    assert_contains(&stderr, "--cross-formats: unknown format 'nosuchformat'");
 }
 
 #[test]
@@ -5877,17 +5262,16 @@ fn a_config_baseline_and_a_baseline_ref_flag_conflict() {
             ("a.js", GREET_DUP),
         ],
     );
-    let output = Command::new(cpd_bin())
-        .args(["--baseline-from-ref", "HEAD", "--reporters", "silent", "."])
-        .current_dir(&dir)
-        .output()
-        .expect("failed to run cpd");
+    let output = cpd_in(
+        &dir,
+        &["--baseline-from-ref", "HEAD", "--reporters", "silent", "."],
+    );
     std::fs::remove_dir_all(&dir).ok();
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(output.status.code(), Some(1), "{stderr}");
-    assert!(
-        stderr.contains("use either --baseline or --baseline-from-ref, not both"),
-        "{stderr}"
+    let stderr = stderr_of(&output);
+    assert_exit_one(&output, "the run must fail");
+    assert_contains(
+        &stderr,
+        "use either --baseline or --baseline-from-ref, not both",
     );
 }
 
@@ -5936,7 +5320,7 @@ fn complexity_report_write_failure_exits_one() {
         &["--complexity", "-r", "json", "-o", out.to_str().unwrap()],
     );
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("Reporter 'json' error:"), "{stderr}");
+    assert_contains(&stderr, "Reporter 'json' error:");
 }
 
 /// `--absolute` with a relative scan path: clone fragments and the summary
@@ -6001,7 +5385,7 @@ fn report_files(suffix: &str, args: &[&str]) -> (Output, Vec<String>) {
     all.extend_from_slice(args);
     let scan = setup_baseline_scan(&format!("{suffix}-scan")).0;
     all.push(scan.to_str().unwrap());
-    let output = run_cpd(all).expect("cpd binary must exist");
+    let output = run_cpd(all);
     let mut files: Vec<String> = std::fs::read_dir(&out)
         .map(|dir| {
             dir.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -6023,11 +5407,7 @@ fn report_name_names_the_report_files() {
             "megalinter-jscpd",
         ],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     assert_eq!(
         files,
         [
@@ -6048,11 +5428,7 @@ fn report_name_comes_from_the_config_file() {
         "report-name-config-run",
         &["--reporters", "json", "--config", config.to_str().unwrap()],
     );
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    assert_ok(&output, "the run must succeed");
     assert_eq!(files, ["from-config.json"]);
 }
 
@@ -6062,12 +5438,9 @@ fn a_report_name_with_a_folder_is_refused() {
         "report-name-path",
         &["--reporters", "json", "--report-name", "../escape"],
     );
-    assert_eq!(output.status.code(), Some(1));
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("--report-name: '../escape' is a path"),
-        "{stderr}"
-    );
+    assert_exit_one(&output, "the run must fail");
+    let stderr = stderr_of(&output);
+    assert_contains(&stderr, "--report-name: '../escape' is a path");
     assert!(files.is_empty(), "{files:?}");
 }
 
@@ -6081,9 +5454,8 @@ fn the_dashboard_says_it_ignores_the_report_name() {
         "--reporters",
         "silent",
         scan.to_str().unwrap(),
-    ])
-    .expect("cpd binary must exist");
-    let stderr = String::from_utf8_lossy(&output.stderr);
+    ]);
+    let stderr = stderr_of(&output);
     assert!(
         stderr.contains(
             "Warning: --report-name is ignored by --dashboard, which writes jscpd-dashboard.*"
@@ -6097,9 +5469,6 @@ fn the_dashboard_says_it_ignores_the_report_name() {
 /// clones on an unchanged tree.
 #[test]
 fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
-    if maybe_bin().is_none() {
-        return;
-    }
     let root = std::env::temp_dir().join(format!("cpd-1302-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let src = root.join("src");
@@ -6180,7 +5549,7 @@ fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
     let run_once = |extra: &[&str]| -> (Output, serde_json::Value) {
         let report_file = report_dir.join("jscpd-report.json");
         let _ = std::fs::remove_file(&report_file);
-        let mut cmd = Command::new(maybe_bin().unwrap());
+        let mut cmd = Command::new(cpd_bin());
         cmd.current_dir(&root)
             .arg("--config")
             .arg(&config_path)
@@ -6192,48 +5561,35 @@ fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
     };
 
     let pair_signatures = |json: &serde_json::Value| -> Vec<serde_json::Value> {
-        json["duplicates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|d| {
-                serde_json::json!({
-                    "format": d["format"],
-                    "kind": d["kind"],
-                    "method": d["method"],
-                    "similarity": d["similarity"],
-                    "first": {
-                        "name": d["firstFile"]["name"],
-                        "startLoc": d["firstFile"]["startLoc"],
-                        "endLoc": d["firstFile"]["endLoc"],
-                        "nodes": d["firstFile"]["nodes"],
-                    },
-                    "second": {
-                        "name": d["secondFile"]["name"],
-                        "startLoc": d["secondFile"]["startLoc"],
-                        "endLoc": d["secondFile"]["endLoc"],
-                        "nodes": d["secondFile"]["nodes"],
-                    },
-                })
+        each_clone(json, |d| {
+            serde_json::json!({
+                "format": d["format"],
+                "kind": d["kind"],
+                "method": d["method"],
+                "similarity": d["similarity"],
+                "first": {
+                    "name": d["firstFile"]["name"],
+                    "startLoc": d["firstFile"]["startLoc"],
+                    "endLoc": d["firstFile"]["endLoc"],
+                    "nodes": d["firstFile"]["nodes"],
+                },
+                "second": {
+                    "name": d["secondFile"]["name"],
+                    "startLoc": d["secondFile"]["startLoc"],
+                    "endLoc": d["secondFile"]["endLoc"],
+                    "nodes": d["secondFile"]["nodes"],
+                },
             })
-            .collect()
+        })
     };
 
     let (init_out, init_json) = run_once(&["--workers", "1", "--update-baseline"]);
-    assert!(
-        init_out.status.success(),
-        "initial --update-baseline failed: {}",
-        String::from_utf8_lossy(&init_out.stderr)
-    );
-    assert_eq!(init_json["duplicates"].as_array().unwrap().len(), 5);
+    assert_ok(&init_out, "initial --update-baseline failed: ");
+    assert_eq!(duplicates(&init_json).len(), 5);
     let expected_baseline = std::fs::read_to_string(&baseline_path).unwrap();
 
     let (first_check_out, first_check_json) = run_once(&["--workers", "1"]);
-    assert!(
-        first_check_out.status.success(),
-        "initial baseline check failed: {}",
-        String::from_utf8_lossy(&first_check_out.stderr)
-    );
+    assert_ok(&first_check_out, "initial baseline check failed: ");
     assert_eq!(
         pair_signatures(&init_json),
         pair_signatures(&first_check_json),
@@ -6249,7 +5605,7 @@ fn similarity_and_baseline_stay_deterministic_across_runs_and_workers() {
             assert!(
                 out.status.success(),
                 "workers={workers} run={run_idx} failed baseline gate: {}",
-                String::from_utf8_lossy(&out.stderr)
+                stderr_of(&out)
             );
             assert_eq!(
                 json["duplicates"], expected_dups,

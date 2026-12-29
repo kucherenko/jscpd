@@ -123,6 +123,17 @@ pub struct DeadCodeView {
     pub largest: Vec<LargeFinding>,
 }
 
+impl DeadCodeView {
+    /// The findings of each category on one line: `3 unused-export · 1 unused-file`.
+    fn categories(&self) -> String {
+        self.by_category
+            .iter()
+            .map(|c| format!("{} {}", c.count, c.category))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct CategoryFindings {
     pub category: &'static str,
@@ -137,6 +148,16 @@ pub struct LargeFinding {
     pub name: String,
     pub line: u32,
     pub lines: u32,
+}
+
+impl LargeFinding {
+    /// Where it is: the file, and for a declaration its line and name.
+    fn place(&self) -> String {
+        match self.name.is_empty() {
+            true => self.path.clone(),
+            false => format!("{}:{} {}", self.path, self.line, self.name),
+        }
+    }
 }
 
 const WIDTH: usize = 60;
@@ -494,12 +515,7 @@ pub fn print_dashboard(view: &DashboardView, top: usize, elapsed: Duration, styl
                 plural(dead.findings, "finding"),
                 plural(dead.files, "file")
             );
-            let by_category = dead
-                .by_category
-                .iter()
-                .map(|c| format!("{} {}", c.count, c.category))
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let by_category = dead.categories();
             if !by_category.is_empty() {
                 println!("  {by_category}");
             }
@@ -508,13 +524,7 @@ pub fn print_dashboard(view: &DashboardView, top: usize, elapsed: Duration, styl
                 let rows: Vec<Vec<String>> = dead
                     .largest
                     .iter()
-                    .map(|f| {
-                        let place = match f.name.is_empty() {
-                            true => f.path.clone(),
-                            false => format!("{}:{} {}", f.path, f.line, f.name),
-                        };
-                        vec![f.lines.to_string(), f.category.to_string(), place]
-                    })
+                    .map(|f| vec![f.lines.to_string(), f.category.to_string(), f.place()])
                     .collect();
                 table(&["LINES", "CATEGORY", "WHERE"], 1, &rows, style);
             }
@@ -629,27 +639,18 @@ pub fn render_markdown(view: &DashboardView) -> String {
                 plural(dead.findings, "finding"),
                 plural(dead.files, "file")
             ));
-            let by_category = dead
-                .by_category
-                .iter()
-                .map(|c| format!("{} {}", c.count, c.category))
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let by_category = dead.categories();
             if !by_category.is_empty() {
                 md.push_str(&format!("{by_category}\n\n"));
             }
             if !dead.largest.is_empty() {
                 md.push_str("| Lines | Category | Where |\n|---:|---|---|\n");
                 for f in &dead.largest {
-                    let place = match f.name.is_empty() {
-                        true => f.path.clone(),
-                        false => format!("{}:{} {}", f.path, f.line, f.name),
-                    };
                     md.push_str(&format!(
                         "| {} | {} | {} |\n",
                         f.lines,
                         f.category,
-                        health_render::markdown_cell(&place)
+                        health_render::markdown_cell(&f.place())
                     ));
                 }
                 md.push('\n');
@@ -763,12 +764,7 @@ pub fn render_html(view: &DashboardView) -> String {
                 plural(dead.findings, "finding"),
                 plural(dead.files, "file")
             ));
-            let by_category = dead
-                .by_category
-                .iter()
-                .map(|c| format!("{} {}", c.count, c.category))
-                .collect::<Vec<_>>()
-                .join(" · ");
+            let by_category = dead.categories();
             if !by_category.is_empty() {
                 body.push_str(&format!("<p>{}</p>\n", health_render::escape(&by_category)));
             }
@@ -777,15 +773,11 @@ pub fn render_html(view: &DashboardView) -> String {
                     "<table>\n<thead><tr><th>Lines</th><th>Category</th><th>Where</th></tr></thead>\n<tbody>\n",
                 );
                 for f in &dead.largest {
-                    let place = match f.name.is_empty() {
-                        true => f.path.clone(),
-                        false => format!("{}:{} {}", f.path, f.line, f.name),
-                    };
                     body.push_str(&format!(
                         "<tr><td>{}</td><td>{}</td><td>{}</td></tr>\n",
                         f.lines,
                         f.category,
-                        health_render::escape(&place)
+                        health_render::escape(&f.place())
                     ));
                 }
                 body.push_str("</tbody>\n</table>\n");

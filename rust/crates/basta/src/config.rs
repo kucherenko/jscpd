@@ -1,7 +1,7 @@
 //! Run configuration: what to scan, what to report, how strict to be.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::framework::Registry;
 use cpd_core::deadcode::Category;
@@ -70,6 +70,30 @@ pub struct BastaConfig {
 pub struct RustDiagnostics {
     pub text: String,
     pub base: Option<PathBuf>,
+}
+
+impl RustDiagnostics {
+    /// Read them from a file, or from stdin for `-`; the error names what
+    /// could not be read.
+    pub fn read(path: &Path) -> Result<Self, String> {
+        if path.as_os_str() == "-" {
+            let mut text = String::new();
+            return match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
+                Ok(_) => Ok(Self { text, base: None }),
+                Err(error) => Err(format!("could not read stdin: {error}")),
+            };
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let base = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
+        Ok(Self {
+            text,
+            base: Some(base),
+        })
+    }
 }
 
 impl Default for BastaConfig {

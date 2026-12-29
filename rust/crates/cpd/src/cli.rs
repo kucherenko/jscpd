@@ -1886,66 +1886,44 @@ fn build_config_result_in(
     path: &Path,
     base: &Path,
 ) -> ConfigResult {
-    let mut field_diagnostics = take_secrets(&mut value, path);
-    field_diagnostics.extend(scan_unknown_fields(&value, path));
+    let mut diagnostics = take_secrets(&mut value, path);
+    diagnostics.extend(scan_unknown_fields(&value, path));
     normalize_v4_config(&mut value);
 
-    match serde_json::from_value::<ConfigFile>(value.clone()) {
-        Ok(mut cfg) => {
-            resolve_config_paths(&mut cfg, base);
-            let mut validation_diagnostics = validate_config(&cfg, path);
-            field_diagnostics.append(&mut validation_diagnostics);
-
+    // A recognized field with a value of the wrong JSON type (a string
+    // where `entry` needs an array, say) makes serde refuse the whole
+    // object — the same as a config file it cannot parse at all — even
+    // though every other field, `threshold` included, was perfectly
+    // fine. Recover it the way an unknown field already is: warn about
+    // the one field and keep the rest, instead of quietly falling back
+    // to defaults for the whole file.
+    let parsed = serde_json::from_value::<ConfigFile>(value.clone()).or_else(|error| {
+        let Some((stripped, invalid)) = strip_invalid_fields(&value, path) else {
+            return Err(error);
+        };
+        diagnostics.extend(invalid);
+        serde_json::from_value(stripped)
+    });
+    match parsed {
+        Ok(mut config) => {
+            resolve_config_paths(&mut config, base);
+            diagnostics.extend(validate_config(&config, path));
             ConfigResult {
-                config: cfg,
+                config,
                 source: Some(source),
-                diagnostics: field_diagnostics,
+                diagnostics,
             }
         }
-        // A recognized field with a value of the wrong JSON type (a string
-        // where `entry` needs an array, say) makes serde refuse the whole
-        // object — the same as a config file it cannot parse at all — even
-        // though every other field, `threshold` included, was perfectly
-        // fine. Recover it the way an unknown field already is: warn about
-        // the one field and keep the rest, instead of quietly falling back
-        // to defaults for the whole file.
-        Err(e) => match strip_invalid_fields(&value, path) {
-            Some((stripped, mut invalid_field_diagnostics)) => {
-                match serde_json::from_value::<ConfigFile>(stripped) {
-                    Ok(mut cfg) => {
-                        resolve_config_paths(&mut cfg, base);
-                        let mut validation_diagnostics = validate_config(&cfg, path);
-                        field_diagnostics.append(&mut invalid_field_diagnostics);
-                        field_diagnostics.append(&mut validation_diagnostics);
-
-                        ConfigResult {
-                            config: cfg,
-                            source: Some(source),
-                            diagnostics: field_diagnostics,
-                        }
-                    }
-                    // Stripping every individually-bad field still leaves
-                    // something serde refuses: give up exactly as before.
-                    Err(e) => ConfigResult {
-                        config: ConfigFile::default(),
-                        source: Some(source),
-                        diagnostics: vec![ConfigDiagnostic::ParseError {
-                            source: path.to_path_buf(),
-                            line: Some(e.line()),
-                            error: e.to_string(),
-                        }],
-                    },
-                }
-            }
-            None => ConfigResult {
-                config: ConfigFile::default(),
-                source: Some(source),
-                diagnostics: vec![ConfigDiagnostic::ParseError {
-                    source: path.to_path_buf(),
-                    line: Some(e.line()),
-                    error: e.to_string(),
-                }],
-            },
+        // Stripping every individually-bad field still leaves something
+        // serde refuses: give up on the whole file.
+        Err(e) => ConfigResult {
+            config: ConfigFile::default(),
+            source: Some(source),
+            diagnostics: vec![ConfigDiagnostic::ParseError {
+                source: path.to_path_buf(),
+                line: Some(e.line()),
+                error: e.to_string(),
+            }],
         },
     }
 }
@@ -3775,29 +3753,41 @@ mod tests {
         );
     }
 
-    // kebab-case alias tests
     #[test]
-    fn config_file_kebab_case_min_tokens() {
-        let v: ConfigFile = serde_json::from_str(r#"{"min-tokens": 30}"#).unwrap();
-        assert_eq!(v.min_tokens, Some(30));
-    }
-
-    #[test]
-    fn config_file_kebab_case_min_lines() {
-        let v: ConfigFile = serde_json::from_str(r#"{"min-lines": 10}"#).unwrap();
-        assert_eq!(v.min_lines, Some(10));
-    }
-
-    #[test]
-    fn config_file_kebab_case_max_lines() {
-        let v: ConfigFile = serde_json::from_str(r#"{"max-lines": 500}"#).unwrap();
-        assert_eq!(v.max_lines, Some(500));
-    }
-
-    #[test]
-    fn config_file_kebab_case_max_size() {
-        let v: ConfigFile = serde_json::from_str(r#"{"max-size": "100kb"}"#).unwrap();
-        assert_eq!(v.max_size, Some("100kb".to_string()));
+    fn config_file_reads_kebab_case_keys() {
+        type Check = fn(&ConfigFile) -> bool;
+        let cases: &[(&str, Check)] = &[
+            (r#"{"min-tokens": 30}"#, |c| c.min_tokens == Some(30)),
+            (r#"{"min-lines": 10}"#, |c| c.min_lines == Some(10)),
+            (r#"{"max-lines": 500}"#, |c| c.max_lines == Some(500)),
+            (r#"{"max-size": "100kb"}"#, |c| {
+                c.max_size == Some("100kb".to_string())
+            }),
+            (r#"{"ignore-case": true}"#, |c| c.ignore_case == Some(true)),
+            (r#"{"no-gitignore": true}"#, |c| {
+                c.no_gitignore == Some(true)
+            }),
+            (r#"{"follow-symlinks": true}"#, |c| {
+                c.follow_symlinks == Some(true)
+            }),
+            (r#"{"skip-local": true}"#, |c| c.skip_local == Some(true)),
+            (r#"{"exit-code": 2}"#, |c| c.exit_code == Some(2)),
+            (r#"{"no-colors": true}"#, |c| c.no_colors == Some(true)),
+            (r#"{"no-tips": true}"#, |c| c.no_tips == Some(true)),
+            (r#"{"formats-exts": "javascript:es,mjs"}"#, |c| {
+                c.formats_exts == Some("javascript:es,mjs".to_string())
+            }),
+            (r#"{"formats-names": "makefile:Makefile"}"#, |c| {
+                c.formats_names == Some("makefile:Makefile".to_string())
+            }),
+            (r#"{"ignore-pattern": ["**/node_modules/**"]}"#, |c| {
+                c.ignore_pattern == Some(vec!["**/node_modules/**".to_string()])
+            }),
+        ];
+        for (json, read) in cases {
+            let config: ConfigFile = serde_json::from_str(json).unwrap();
+            assert!(read(&config), "{json}");
+        }
     }
 
     #[test]
@@ -3806,30 +3796,6 @@ mod tests {
         assert_eq!(v.sarif_error_tokens, Some(150));
         let v: ConfigFile = serde_json::from_str(r#"{"sarif-error-tokens": 150}"#).unwrap();
         assert_eq!(v.sarif_error_tokens, Some(150));
-    }
-
-    #[test]
-    fn config_file_kebab_case_ignore_case() {
-        let v: ConfigFile = serde_json::from_str(r#"{"ignore-case": true}"#).unwrap();
-        assert_eq!(v.ignore_case, Some(true));
-    }
-
-    #[test]
-    fn config_file_kebab_case_no_gitignore() {
-        let v: ConfigFile = serde_json::from_str(r#"{"no-gitignore": true}"#).unwrap();
-        assert_eq!(v.no_gitignore, Some(true));
-    }
-
-    #[test]
-    fn config_file_kebab_case_follow_symlinks() {
-        let v: ConfigFile = serde_json::from_str(r#"{"follow-symlinks": true}"#).unwrap();
-        assert_eq!(v.follow_symlinks, Some(true));
-    }
-
-    #[test]
-    fn config_file_kebab_case_skip_local() {
-        let v: ConfigFile = serde_json::from_str(r#"{"skip-local": true}"#).unwrap();
-        assert_eq!(v.skip_local, Some(true));
     }
 
     #[test]
@@ -3866,48 +3832,6 @@ mod tests {
         assert_eq!(
             parse_skip_isolated("packages/a,libs/a|libs/b"),
             vec![vec!["libs/a".to_string(), "libs/b".to_string()]]
-        );
-    }
-
-    #[test]
-    fn config_file_kebab_case_exit_code() {
-        let v: ConfigFile = serde_json::from_str(r#"{"exit-code": 2}"#).unwrap();
-        assert_eq!(v.exit_code, Some(2));
-    }
-
-    #[test]
-    fn config_file_kebab_case_no_colors() {
-        let v: ConfigFile = serde_json::from_str(r#"{"no-colors": true}"#).unwrap();
-        assert_eq!(v.no_colors, Some(true));
-    }
-
-    #[test]
-    fn config_file_kebab_case_no_tips() {
-        let v: ConfigFile = serde_json::from_str(r#"{"no-tips": true}"#).unwrap();
-        assert_eq!(v.no_tips, Some(true));
-    }
-
-    #[test]
-    fn config_file_kebab_case_formats_exts() {
-        let v: ConfigFile =
-            serde_json::from_str(r#"{"formats-exts": "javascript:es,mjs"}"#).unwrap();
-        assert_eq!(v.formats_exts, Some("javascript:es,mjs".to_string()));
-    }
-
-    #[test]
-    fn config_file_kebab_case_formats_names() {
-        let v: ConfigFile =
-            serde_json::from_str(r#"{"formats-names": "makefile:Makefile"}"#).unwrap();
-        assert_eq!(v.formats_names, Some("makefile:Makefile".to_string()));
-    }
-
-    #[test]
-    fn config_file_kebab_case_ignore_pattern() {
-        let v: ConfigFile =
-            serde_json::from_str(r#"{"ignore-pattern": ["**/node_modules/**"]}"#).unwrap();
-        assert_eq!(
-            v.ignore_pattern,
-            Some(vec!["**/node_modules/**".to_string()])
         );
     }
 
