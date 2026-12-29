@@ -20,6 +20,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The GitHub Action could show the numbers of an earlier run.** When jscpd could not write its report and the output folder still had an old one, the outputs came from the old file, and an old SARIF file was uploaded to code scanning. The Action now reads only the files this run wrote. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
 
+- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
+
 ---
 
 ## 5.5.0
