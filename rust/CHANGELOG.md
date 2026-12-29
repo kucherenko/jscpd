@@ -30,6 +30,10 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A `>` in an attribute ended the opening tag of a Vue or Svelte block.** In `<script setup generic="T extends Item<string>" lang="ts">` the tag ended inside `generic`, so the script was read as JavaScript and began with the rest of the tag. The tag now ends at the first `>` outside a quoted value. ([#1440](https://github.com/kucherenko/jscpd/pull/1440), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
 
+### Performance
+
+- **The SARIF report takes almost no time or memory of its own.** For both sides of every clone the reporter went through the list of all files named so far, so the time grew with the clones times the files, and it held several copies of all results until the file was written. It now looks the files up in a hash map and writes the results one at a time. On the PostHog tree (80,026 clones, a 141 MB report) a run with `--reporters sarif` went from 31.5 s to 20.9 s, where a run without a report takes 19.1 s, and the peak from 6.3 GB to 3.6 GB, the same as without a report. The report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1414](https://github.com/kucherenko/jscpd/pull/1414), thanks [@lkjsxc](https://github.com/lkjsxc))
+
 ---
 
 ## 5.5.0
