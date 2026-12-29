@@ -99,7 +99,7 @@ jscpd fixtures/semantic-demo
 # Found 0 clones.
 
 jscpd fixtures/semantic-demo --semantic
-# Semantic clones (experimental): embedding 38 functions with nomic-ai/CodeRankEmbed on this machine
+# Semantic clones (experimental): ...
 # Clone found (rust, semantic ~0.55)
 #  - backend/src/feeds.rs [10:1 - 22:2] (13 lines, 58 tokens)
 #    frontend/src/lib/components/ArticleCard.svelte:typescript [7:3 - 16:4]

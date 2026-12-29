@@ -61,7 +61,8 @@ A README is run as one shell session in a copy of the repository, from its root:
   a `#` line is a note.
 - A command that fails says so with `# (exit 1)`.
 - `bash needs=model` marks a block that needs more than jscpd. It is skipped and
-  listed, `--with model` runs it.
+  listed, `--with model` runs it (it downloads about 1 GB once). CI runs the blocks
+  with `model` and `cargo`.
 
 A folder without a README is scanned at the default limits, and the files and
 clones of each format are compared with `scripts/fixture-counts.json`.

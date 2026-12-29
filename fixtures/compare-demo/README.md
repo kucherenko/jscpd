@@ -32,7 +32,7 @@ cd fixtures/compare-demo
 jscpd --compare python typescript
 ```
 
-```text
+```text output
 Code
  71% 5 of 7 functions in python have a counterpart in typescript
  80% 4 of 5 functions in typescript have a counterpart in python
@@ -94,7 +94,7 @@ jscpd --compare python typescript -r console-full
 
 The console report above, with the pairs of each block at its end:
 
-```text
+```text output
 Code
 Pairs (5):
   python                               typescript                         similarity
@@ -124,7 +124,7 @@ A `--pattern` that picks the test files of both languages compares the tests alo
 jscpd --compare python typescript --pattern "**/{test_*.py,*.test.ts}"
 ```
 
-```text
+```text output
 Tests
  75% 3 of 4 tests in python have a counterpart in typescript
 100% 3 of 3 tests in typescript have a counterpart in python
@@ -148,7 +148,7 @@ Only in python (1):
 jscpd --compare python typescript -r json,markdown -o report
 ```
 
-```text
+```text output
 JSON report saved to report/jscpd-compare.json
 Markdown report saved to report/jscpd-compare.md
 ```
@@ -161,7 +161,7 @@ The JSON report has one entry per side (`path`, `functions`, `matched`, `percent
 jscpd --compare python typescript -r html -o report
 ```
 
-```text
+```text output
 HTML report saved to report/jscpd-compare.html
 ```
 
