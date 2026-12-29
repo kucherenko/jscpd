@@ -346,6 +346,7 @@ const DOT_MEMBERS: &[&str] = &[
     "apex",
     "arduino",
     "bison",
+    "blood",
     "c",
     "c-header",
     "cfscript",
@@ -737,15 +738,16 @@ pub fn strips_annotations(format: &str) -> bool {
             | "python"
             | "dart"
             | "swift"
+            | "blood"
     )
 }
 
 /// Flag `@Name`, `@a.b.Name` and `@Name(...)` token runs so the detection
 /// path drops them (issue #998). Whitespace tokens inside a run are tolerated
 /// only between the name and its argument list. Returns one flag per token,
-/// or an empty vector when nothing matched. `own_keywords` is that of the
-/// format's [`NameRules`].
-fn mark_annotations(tokens: &[Token], own_keywords: bool) -> Vec<bool> {
+/// or an empty vector when nothing matched. `any_name` is false in formats
+/// where a keyword after `@` is no annotation.
+fn mark_annotations(tokens: &[Token], any_name: bool) -> Vec<bool> {
     let n = tokens.len();
     let mut i = 0;
     let mut flags: Vec<bool> = Vec::new();
@@ -757,7 +759,7 @@ fn mark_annotations(tokens: &[Token], own_keywords: bool) -> Vec<bool> {
         let starts_annotation = tokens[i].value == "@"
             && tokens[i].kind != TokenKind::Ignore
             && tokens.get(i + 1).is_some_and(|t| {
-                t.kind == TokenKind::Identifier && (own_keywords || !is_common_keyword(&t.value))
+                t.kind == TokenKind::Identifier && (any_name || !is_common_keyword(&t.value))
             });
         if !starts_annotation {
             i += 1;
@@ -853,7 +855,9 @@ pub fn tokenize_to_detection(
         _ => dispatch_tokenizer(format, source, options.mode),
     };
     let annotation = if options.ignore_annotations && strips_annotations(format) {
-        mark_annotations(&raw, NameRules::of(format).own_keywords)
+        // `@inline` and `@export` are attributes of Blood.
+        let any_name = format == "blood" || NameRules::of(format).own_keywords;
+        mark_annotations(&raw, any_name)
     } else {
         Vec::new()
     };
@@ -1442,6 +1446,23 @@ mod tests {
         assert_eq!(hashes(&a), hashes(&b), "colors fold like numbers");
         assert_eq!(literal_placeholder("#t"), None, "only a color is a number");
         assert_eq!(literal_placeholder("#\"re\""), None);
+    }
+
+    #[test]
+    fn ignore_annotations_drops_blood_attributes_named_like_keywords() {
+        let options = TokenizeOptions {
+            ignore_annotations: true,
+            ..TokenizeOptions::new(Mode::Mild)
+        };
+        let plain = "pub fn size(l: Line) -> u64 { l.qty }";
+        let marked = format!("@inline @derive(Copy, Eq) @overflow(wrap)\n{plain}");
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        assert_eq!(hashes(&marked), hashes(plain));
     }
 
     #[test]
