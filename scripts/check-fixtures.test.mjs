@@ -69,6 +69,21 @@ test("loops and functions stay one command", () => {
   assert.deepEqual(block.steps[0].commands.map((c) => c.split("\n")[0]), ["for a in 1 2; do", "f() {", "x |"]);
 });
 
+test("indentation alone does not join commands", () => {
+  const [block] = parseReadme("```bash\nfalse\n  echo 'if (a'\necho \"two\nlines\"\n```");
+  assert.deepEqual(block.steps[0].commands, ["false\n", "  echo 'if (a'\n", 'echo "two\nlines"\n']);
+});
+
+test("a # line after an empty line is a note, also below a command without output", () => {
+  const [block] = parseReadme("```bash\njscpd a\n\n# a note\njscpd b\n```");
+  assert.deepEqual(block.steps.map((s) => s.expected.length), [0, 0]);
+});
+
+test("a block ends at a longer fence too", () => {
+  const [block] = parseReadme("```bash\njscpd a\n````\ntext\n");
+  assert.deepEqual(block.steps[0].commands, ["jscpd a\n"]);
+});
+
 test("... at the start of a line does not hide the rest of it", () => {
   assert.equal(checkStep(step("  ... 27  src/a.js"), printed("1 2 27 src/a.js\n")), null);
   assert.ok(checkStep(step("  ... 27  src/a.js"), printed("1 2 5 src/a.js\n")));

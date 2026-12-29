@@ -35,7 +35,8 @@ export function parseReadme(markdown) {
     const [, ticks, lang, info] = fence;
     const body = [];
     const line = i + 2;
-    while (++i < lines.length && lines[i].trimEnd() !== ticks) body.push(lines[i]);
+    const closing = new RegExp("^" + ticks + "`*\\s*$");
+    while (++i < lines.length && !closing.test(lines[i])) body.push(lines[i]);
     if (lang === "bash") {
       const needs = info.match(/\bneeds=(\S+)/)?.[1];
       blocks.push({ line, needs, steps: parseSteps(body, line) });
@@ -48,9 +49,18 @@ export function parseReadme(markdown) {
   return blocks;
 }
 
-/// A line that goes on with the command of the line before it.
-const continues = (before, text) =>
-  /(\\|\||&&|\{|\(|\bdo|\bthen|\belse)\s*$/.test(before) || /^(\s|\}|\)|do\b|done\b|then\b|else\b|fi\b)/.test(text);
+/// Whether a command goes on in the next line: after an operator, inside
+/// quotes, and until a loop, a condition or a function is closed.
+function isOpen(command) {
+  const code = command.replace(/\\\n/g, " ").replace(/'[^']*'|"(\\.|[^"\\])*"/g, "''").trimEnd();
+  const count = (pattern) => (code.match(pattern) ?? []).length;
+  return (
+    /(\\|\||&&)\s*$/.test(command) ||
+    /['"]/.test(code.replaceAll("''", "")) ||
+    count(/\b(do|if|case)\b/g) > count(/\b(done|fi|esac)\b/g) ||
+    count(/[{(]$/gm) > count(/^\s*[})]/gm)
+  );
+}
 
 /// Splits a block into steps, the commands up to an output. The comment lines right below a command are
 /// its output; a comment after a blank line is a note for the reader.
@@ -66,14 +76,14 @@ function parseSteps(body, firstLine) {
     } else if (text.startsWith("#")) {
       if (step) step.expected.push({ line, text: text.replace(/^# ?/, "") });
     } else if (!text.trim()) {
-      if (step?.expected.length) step = null;
+      if (!step || !isOpen(step.commands.at(-1))) step = null;
     } else {
       if (!step || step.expected.length) {
         step = { line, commands: [], expected: [] };
         steps.push(step);
       }
       const last = step.commands.length - 1;
-      if (last >= 0 && continues(step.commands[last], text)) step.commands[last] += `${text}\n`;
+      if (last >= 0 && isOpen(step.commands[last])) step.commands[last] += `${text}\n`;
       else step.commands.push(`${text}\n`);
       heredoc = text.match(/<<-?\s*['"]?(\w+)['"]?/)?.[1] ?? null;
     }
@@ -201,15 +211,20 @@ async function checkReadme(demo, { env, tmp, features, verbose }) {
   const repo = path.join(tmp, demo, "repo");
   const out = path.join(tmp, demo, "out");
   fs.mkdirSync(repo, { recursive: true });
+  // Where the mktemp of a demo goes, so that it is removed with the rest.
+  const demoTmp = path.join(tmp, demo, "tmp");
   fs.mkdirSync(out);
+  fs.mkdirSync(demoTmp);
   copyRepo(repo, env);
+  // mktemp of macOS does not look at TMPDIR.
+  const mktemp = 'mktemp() { command mktemp "$@" "$TMPDIR/XXXXXX"; }\n';
   const script = steps
     .flatMap(({ commands }, i) =>
       commands.map((code) => `{\n${code}} >>"$OUT/${i}.out" 2>>"$OUT/${i}.err"\necho $? >>"$OUT/${i}.codes"\n`),
     )
     .join("");
   const timeout = features.has("model") ? MODEL_TIMEOUT_MS : TIMEOUT_MS;
-  const session = await run("bash", ["-c", script], { cwd: repo, env: { ...env, OUT: out }, timeout });
+  const session = await run("bash", ["-c", mktemp + script], { cwd: repo, env: { ...env, OUT: out, TMPDIR: demoTmp }, timeout });
 
   const read = (i, kind) => {
     const file = path.join(out, `${i}.${kind}`);
