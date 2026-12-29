@@ -20,6 +20,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The GitHub Action could show the numbers of an earlier run.** When jscpd could not write its report and the output folder still had an old one, the outputs came from the old file, and an old SARIF file was uploaded to code scanning. The Action now reads only the files this run wrote. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
 
+- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
+
 ---
 
 ## 5.5.0
@@ -85,8 +87,6 @@ What changed:
 - **An absolute scan path could make `--ignore` drop every file.** The folders above the scan path counted too: in a folder `proj`, `jscpd $PWD/src --ignore 'proj/**'` scanned no file and exited 0, while `jscpd src --ignore 'proj/**'` scanned them all. A `.jscpd.json` with `"path": ["crates"]` and `"ignore": [".worktrees/**"]` scanned nothing in a checkout under `.worktrees/`. A glob now sees the path of a file from the working directory, or from the scan path outside it, and an absolute glob around the scan path, such as `--ignore "$PWD/**"` with `$PWD/src`, no longer empties the scan. ([#1354](https://github.com/kucherenko/jscpd/issues/1354), [#1384](https://github.com/kucherenko/jscpd/pull/1384), thanks [@robin11030o](https://github.com/robin11030o))
 
 - **`--ignore-identifiers` did not rename some JavaScript and TypeScript names.** A variable named `from`, `type`, `get`, `string`, `end` or `match` was kept as if it were a keyword, so it matched no other name and cut the clone: the same function with `[from, to]` in one file and `[first, last]` in the other was not found. Such a word is now renamed where it is a name and kept where it is a keyword, as in `import a from 'b'`. In JavaScript and TypeScript, `--ignore-annotations` now also drops a decorator with a name such as `@match`. ([#1430](https://github.com/kucherenko/jscpd/pull/1430), thanks [@abrahamguo](https://github.com/abrahamguo))
-
-- **A Vue template was cut at the first `<template>` inside it.** The template block ended at the first `</template>`, also when that one closed a `<template v-if>` or a `<template #slot>`, and the markup after it was left out of the scan. Two copies of a component with a `<template v-if>` near the top gave `Found 0 clones`. The block now ends where Vue ends it. A project with such components can report more clones, so a `--threshold` may need a look. ([#1435](https://github.com/kucherenko/jscpd/pull/1435))
 
 ### Other
 
