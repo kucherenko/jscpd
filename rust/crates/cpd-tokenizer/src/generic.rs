@@ -287,6 +287,22 @@ impl<'a> LineCursor<'a> {
             .is_some_and(|&(_, c)| c == '{');
         (matches!(digits, 3 | 4 | 6 | 8) && !name_goes_on && !opens_block).then_some(1 + digits)
     }
+
+    /// The Rust lifetime or loop label at the cursor, which sits on a `'`:
+    /// `'a` and `'static`, while `'a'` is a character. In a string over
+    /// several lines, which is read as code, `'src/**'` is quoted text, and
+    /// must not open a block comment.
+    fn lifetime(&self) -> Option<&'a str> {
+        let rest = self.line[self.byte(self.at)..].strip_prefix('\'')?;
+        let is_name = |c: char| c.is_alphanumeric() || c == '_';
+        let name = &rest[..rest.find(|c| !is_name(c)).unwrap_or(rest.len())];
+        let is_quoted = self.peek(2) == Some('\'')
+            || rest
+                .chars()
+                .take_while(|&c| c != '\'' && !c.is_whitespace())
+                .any(|c| c == '/');
+        (!name.is_empty() && !is_quoted).then_some(name)
+    }
 }
 
 /// Whether a line comment in this style starts at the cursor.
@@ -311,6 +327,8 @@ struct LineState {
     in_block_comment: bool,
     /// In a style sheet, whether the cursor is in the value of a declaration.
     in_value: Option<bool>,
+    /// Whether a `'` can start a lifetime.
+    has_lifetimes: bool,
     /// In Blood, the byte ranges of the strings from here on.
     strings: std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>,
 }
@@ -373,6 +391,11 @@ fn tokenize_line_content(
         } else if opens_line_comment(style, &cursor) {
             cursor.take_rest(cursor.kind(TokenKind::Comment));
             break;
+        } else if ch == '\''
+            && state.has_lifetimes
+            && let Some(name) = cursor.lifetime()
+        {
+            cursor.take(cursor.kind(TokenKind::Identifier), 1 + name.chars().count());
         } else if ch == '"' || ch == '\'' {
             cursor.take_string();
         } else if ch.is_whitespace() {
@@ -442,6 +465,7 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
         style: comment_style(format),
         in_block_comment: false,
         in_value: has_hex_colors(format).then_some(false),
+        has_lifetimes: format == "rust",
         strings: match format {
             "blood" => blood::strings(source),
             _ => Vec::new(),
@@ -751,5 +775,50 @@ The next line.
         let tokens = tokenize_generic("x = 1\ny = 2\n", "python");
         let first = tokens.first().expect("at least one token");
         assert_eq!(first.start.line, 1);
+    }
+
+    #[test]
+    fn rust_lifetimes_and_labels_are_names() {
+        let source =
+            "fn f<'a>(x: &'a str) -> &'static str { // note\n'outer: loop { break 'outer }\n";
+        let tokens = tokenize_generic(source, "rust");
+        let names: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Identifier && t.value.starts_with('\''))
+            .map(|t| t.value.as_str())
+            .collect();
+        assert_eq!(names, ["'a", "'a", "'static", "'outer", "'outer"]);
+        assert!(tokens.iter().all(|t| t.kind != TokenKind::Literal));
+        assert_eq!(comment_lines(source, "rust"), [1]);
+    }
+
+    /// Strings over several lines are read as code.
+    #[test]
+    fn a_quoted_path_in_a_rust_string_opens_no_comment() {
+        let source = "let help = \"\n  'src/**' or 'https://a.b/*'\n\";\nrun();\n";
+        assert_eq!(comment_lines(source, "rust"), []);
+    }
+
+    #[test]
+    fn rust_characters_stay_literals() {
+        let source = r"['x', '_', '\n', '\'', '\\', '\x7f', '\u{1F600}', '🦀', b'q']";
+        let tokens = tokenize_generic(source, "rust");
+        let literals: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Literal)
+            .map(|t| t.value.as_str())
+            .collect();
+        let expected = [
+            "'x'",
+            "'_'",
+            r"'\n'",
+            r"'\''",
+            r"'\\'",
+            r"'\x7f'",
+            r"'\u{1F600}'",
+            "'🦀'",
+            "'q'",
+        ];
+        assert_eq!(literals, expected);
     }
 }
