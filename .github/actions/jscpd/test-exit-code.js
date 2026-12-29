@@ -45,6 +45,8 @@ for (const [exitCode, description] of [
             INPUT_REPORTERS: "json",
             INPUT_OUTPUT: temp.replace(/\\/g, "/"),
             TEST_JSCPD_EXIT_CODE: String(exitCode),
+            // A workflow can have its own variable of this name.
+            EXIT_CODE: "3",
           },
         },
       );
