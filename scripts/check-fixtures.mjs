@@ -52,7 +52,9 @@ export function parseReadme(markdown) {
 /// Whether a command goes on in the next line: after an operator, inside
 /// quotes, and until a loop, a condition or a function is closed.
 function isOpen(command) {
-  const code = command.replace(/\\\n/g, " ").replace(/'[^']*'|"(\\.|[^"\\])*"/g, "''").trimEnd();
+  const code = command
+    .replace(/(<<-?\s*['"]?(\w+)['"]?.*\n)[\s\S]*?^\s*\2$/gm, "$1")
+    .replace(/\\\n/g, " ").replace(/'[^']*'|"(\\.|[^"\\])*"/g, "''").trimEnd();
   const count = (pattern) => (code.match(pattern) ?? []).length;
   return (
     /(\\|\||&&)\s*$/.test(command) ||
@@ -216,8 +218,9 @@ async function checkReadme(demo, { env, tmp, features, verbose }) {
   fs.mkdirSync(out);
   fs.mkdirSync(demoTmp);
   copyRepo(repo, env);
-  // mktemp of macOS does not look at TMPDIR.
-  const mktemp = 'mktemp() { command mktemp "$@" "$TMPDIR/XXXXXX"; }\n';
+  // mktemp of macOS looks at TMPDIR only when the template names it.
+  const mktemp =
+    'mktemp() { case "$*" in *XXX*) command mktemp "$@" ;; *) command mktemp "$@" "$TMPDIR/XXXXXX" ;; esac; }\n';
   const script = steps
     .flatMap(({ commands }, i) =>
       commands.map((code) => `{\n${code}} >>"$OUT/${i}.out" 2>>"$OUT/${i}.err"\necho $? >>"$OUT/${i}.codes"\n`),

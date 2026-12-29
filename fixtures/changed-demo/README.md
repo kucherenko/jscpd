@@ -158,14 +158,15 @@ The four copies of `Queue` make one group, reported as the pairs of
 `circle.js`. The code of all three pairs is the same and the baseline knows one
 such clone, so two of the three are new.
 
-```bash needs=fix-changed-only
+```bash
 jscpd --changed-only src --no-colors --no-tips
-# Clone found (javascript) [NEW]
+# Clone found (javascript)
 #  - circle.js [1:21 - 17:2] (17 lines, 112 tokens)
 #    deque.js [1:20 - 17:2]
 # ...
-# Found 1 clones (1 new).
+# Found 1 clones.
 ```
 
-`--changed-only` sees only the two new files, so it reports the
-one clone between them.
+`--changed-only` sees only the two new files, so it reports the one clone
+between them. It is not marked new: HEAD has the same code in `queue.js` and
+`ring.js`, which this run does not scan. Use `--changed` for a gate.

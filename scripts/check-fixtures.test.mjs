@@ -79,6 +79,11 @@ test("a # line after an empty line is a note, also below a command without outpu
   assert.deepEqual(block.steps.map((s) => s.expected.length), [0, 0]);
 });
 
+test("the text of a heredoc is no shell code", () => {
+  const [block] = parseReadme("```bash\ncat > a.js <<'EOF'\nif (a) it's\nEOF\ngit add a.js\n```");
+  assert.deepEqual(block.steps[0].commands, ["cat > a.js <<'EOF'\nif (a) it's\nEOF\n", "git add a.js\n"]);
+});
+
 test("a block ends at a longer fence too", () => {
   const [block] = parseReadme("```bash\njscpd a\n````\ntext\n");
   assert.deepEqual(block.steps[0].commands, ["jscpd a\n"]);
