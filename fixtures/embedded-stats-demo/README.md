@@ -29,10 +29,9 @@ code and nothing else: 13 lines of TypeScript each.
 
 ```bash
 jscpd fixtures/embedded-stats-demo/markdown
-# Found 1 clones.
-#
 # │ markdown   │ 2 │ 130 │ 2584 │ 0 │ 0 (0.00%)   │ 0 (0.00%)   │
 # │ typescript │ 2 │  26 │  378 │ 1 │ 13 (50.00%) │ 189 (50.00%) │
+# Found 1 clones.
 ```
 
 The clone's fragment runs from line 23 to line 57, because it covers both
@@ -47,11 +46,10 @@ the markdown row, which is where they already were.
 
 ```bash
 jscpd fixtures/embedded-stats-demo/component
-# Found 1 clones.
-#
 # │ html       │ 2 │  60 │ 1134 │ 0 │ 0 (0.00%)   │ 0 (0.00%)   │
 # │ typescript │ 2 │  26 │  378 │ 1 │ 13 (50.00%) │ 189 (50.00%) │
-# │ vue        │ 2 │  98 │ 1512 │ 0 │ 0 (0.00%)   │ 0 (0.00%)   │
+# │ vue        │ 2 │  96 │ 1512 │ 0 │ 0 (0.00%)   │ 0 (0.00%)   │
+# Found 1 clones.
 ```
 
 Here the clone itself is one unbroken block, so the duplicated lines were

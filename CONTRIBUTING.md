@@ -37,6 +37,37 @@ cargo build --release -p jscpd
 ./target/release/jscpd ../fixtures --reporters console,json --output ../smoke-report --min-tokens 50
 ```
 
+### Fixtures
+
+`fixtures/<feature>-demo/README.md` lists commands with their output, and CI
+runs them. To run them yourself:
+
+```bash
+node scripts/check-fixtures.mjs                  # build this checkout, check all fixtures
+node scripts/check-fixtures.mjs type2 cobol      # only these
+node scripts/check-fixtures.mjs --jscpd 5.5.0    # a version from npm, or a tag such as latest
+node scripts/check-fixtures.mjs --jscpd ./jscpd  # a binary you have
+```
+
+The fixtures are always those of the checkout, so an older version fails where
+its output was different.
+
+A README is run as one shell session in a copy of the repository, from its root:
+
+- The `bash` blocks run from top to bottom, a `cd` or a variable stays for the
+  next block. A block that is only an example is marked `sh`.
+- The `#` lines right below a command are its output, in this order. Lines you
+  leave out are fine, `...` and `<name>` stand for any text. After an empty line
+  a `#` line is a note.
+- A command that fails says so with `# (exit 1)`.
+- `bash needs=model` marks a block that needs more than jscpd. It is skipped and
+  listed, `--with model` runs it (it downloads about 1 GB once). CI runs the blocks
+  with `model` and `cargo`.
+
+A folder without a README is scanned at the default limits, and the files and
+clones of each format are compared with `scripts/fixture-counts.json`.
+`--update` writes the new counts, look at the diff before you commit it.
+
 A Rust API example lives in [`examples/rust-cpd-finder`](examples/rust-cpd-finder).
 After changing the tokenizer's format table, regenerate
 [`FORMATS.md`](FORMATS.md) with `node rust/scripts/gen-formats-md.mjs`.

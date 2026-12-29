@@ -71,6 +71,8 @@ pub fn language(format: &str) -> Option<&'static str> {
         "c-header" => "c",
         "cpp-header" => "cpp",
         "razor" => "cshtml",
+        // Prism has no Blood, whose syntax is close to Rust's.
+        "blood" => "rust",
         "vue" | "svelte" | "astro" | "cfml" => "markup",
         other => other,
     };
@@ -163,6 +165,7 @@ mod tests {
             ("c-header", Some("c")),
             ("cpp-header", Some("cpp")),
             ("razor", Some("cshtml")),
+            ("blood", Some("rust")),
             ("vue", Some("markup")),
             ("html", Some("markup")),
             ("coffee", Some("coffeescript")),

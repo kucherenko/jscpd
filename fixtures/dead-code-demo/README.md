@@ -276,7 +276,7 @@ table of some fifty frameworks compiled into the binary:
 basta --list-frameworks
 # vite           vite.config.{js,mjs,cjs,ts,mts,cts}, dependency vite
 # next           next.config.{js,mjs,cjs,ts,mts}, dependency next
-# jest           jest.config.{…}, dependency jest, package.json "jest"
+# jest           jest.config.{js,mjs,cjs,ts,mts,cts,json}, dependency jest, package.json "jest"
 # …
 ```
 
@@ -496,9 +496,9 @@ basta never runs cargo itself. Running it would execute the project's build
 scripts and procedural macros, and everything else basta does is safe to run
 on a repository nobody has read. You run cargo and hand basta the output:
 
-```bash
-cd fixtures/dead-code-demo/rust
-cargo check --all-targets --message-format=json | basta . --rust-diagnostics -
+```bash needs=cargo
+(cd fixtures/dead-code-demo/rust &&
+  cargo check --all-targets --message-format=json | basta . --rust-diagnostics -)
 ```
 
 `rust/cargo-check.json` is that output, committed so the commands here work
@@ -557,7 +557,7 @@ perfect score, because nothing was read.
 
 In CI, keep the check you already run and add one flag:
 
-```bash
+```sh
 cargo check --all-targets --message-format=json > target/check.json
 basta . --rust-diagnostics target/check.json --reporters sarif
 cargo check --all-targets --message-format=json | jscpd . --health --rust-diagnostics - --reporters badge
@@ -570,7 +570,7 @@ be wrong. Raise the floor to see only what basta is sure of:
 
 ```bash
 jscpd --dead-code fixtures/dead-code-demo --min-confidence 90 --no-colors
-# Found 19 dead code findings in 46 files (26.6% of 444 lines).
+# Found 19 dead code findings in 47 files (26.3% of 449 lines).
 ```
 
 The seven exported names drop out — they are the findings a caller outside the
@@ -580,7 +580,7 @@ scan could invalidate.
 
 ```bash
 jscpd --dead-code fixtures/dead-code-demo --no-colors
-# Found 26 dead code findings in 46 files (31.1% of 444 lines).
+# Found 26 dead code findings in 47 files (30.7% of 449 lines).
 ```
 
 The eight projects do not interfere with each other: basta resolves imports
@@ -598,4 +598,5 @@ without the duplication half of jscpd:
 
 ```bash
 basta fixtures/dead-code-demo --no-colors
+# Found 26 dead code findings in 47 files (30.7% of 449 lines).
 ```

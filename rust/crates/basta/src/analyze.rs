@@ -12,7 +12,7 @@
 use crate::classify;
 use crate::config::BastaConfig;
 use crate::entry;
-use crate::finding::{CategoryCount, Finding, Report, Stats};
+use crate::finding::{Finding, Report, Stats};
 use crate::framework::DetectedFramework;
 use crate::graph::{Graph, ModuleInput};
 use crate::lang::{self, AnalyzeInput, Analyzer};
@@ -334,33 +334,6 @@ fn count_lines(source: &str) -> u32 {
 }
 
 fn stats(graph: &Graph, findings: &[Finding], total_lines: u32, entry_points: usize) -> Stats {
-    let mut by_category: Vec<CategoryCount> = Vec::new();
-    for finding in findings {
-        match by_category
-            .iter_mut()
-            .find(|c| c.category == finding.category)
-        {
-            Some(existing) => {
-                existing.count += 1;
-                existing.lines += finding.lines;
-            }
-            None => by_category.push(CategoryCount {
-                category: finding.category,
-                count: 1,
-                lines: finding.lines,
-            }),
-        }
-    }
-    by_category.sort_by_key(|c| c.category);
-
-    // Lines are counted once per file even when several findings overlap, so
-    // the percentage cannot exceed 100 on a file whose every declaration is
-    // dead.
-    let dead_lines = by_category
-        .iter()
-        .map(|c| c.lines)
-        .sum::<u32>()
-        .min(total_lines);
     let scanned = || graph.modules.iter().filter(|m| !m.external);
     let unparsed_files: Vec<String> = scanned()
         .filter(|m| m.parse_failed)
@@ -377,15 +350,7 @@ fn stats(graph: &Graph, findings: &[Finding], total_lines: u32, entry_points: us
             .map(|m| graph.symbols_of(m.id).iter().count())
             .sum::<usize>() as u32,
         entry_points: entry_points as u32,
-        by_category,
-        dead_lines,
-        total_lines,
-        percentage: if total_lines == 0 {
-            0.0
-        } else {
-            (f64::from(dead_lines) / f64::from(total_lines)) * 100.0
-        },
-        detection_date: cpd_core::time::now_iso8601(),
+        ..Stats::of(findings, total_lines)
     }
 }
 
