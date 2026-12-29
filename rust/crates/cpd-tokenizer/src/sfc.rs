@@ -183,7 +183,9 @@ fn find_tag_bounds(
     {
         return None;
     }
-    let tag_end = source_lower[open_start..].find('>')? + open_start + 1;
+    // A `>` in a value does not end the tag, as in `generic="T extends Foo<Bar>"`.
+    let open_tag = &source_lower[open_start..];
+    let tag_end = open_tag_end(open_tag).or_else(|| open_tag.find('>'))? + open_start + 1;
     // Only an HTML template nests: Vue reads one in another language as text
     // up to the first closing tag.
     let html_template = tag == "template"
@@ -639,6 +641,39 @@ const x: number = 5;
         let source = "<template data-lang=\"md\"><template #a>1</template><c/></template>\n<script data-lang=\"md\" lang=\"ts\">\nlet a = 1;\n</script>\n";
         assert_eq!(vue_template_body(source), "<template #a>1</template><c/>");
         assert_eq!(embedded_blocks(source, "vue")[1].0, "typescript");
+    }
+
+    #[test]
+    fn a_bracket_in_an_attribute_value_does_not_end_the_opening_tag() {
+        let cases = [
+            (
+                "vue",
+                r#"<script setup generic="T extends Item<string>" lang="ts">"#,
+            ),
+            (
+                "vue",
+                r#"<script setup lang="ts" generic="K, V extends Map<K, Set<K>>">"#,
+            ),
+            (
+                "svelte",
+                r#"<script generics="T extends Record<string, unknown>" lang='ts'>"#,
+            ),
+        ];
+        for (format, open) in cases {
+            let source = format!("{open}\nlet a = 1;\n</script>\n");
+            let blocks = embedded_blocks(&source, format);
+            assert_eq!(blocks.len(), 1, "{open}");
+            let (language, range) = &blocks[0];
+            assert_eq!(language, "typescript", "{open}");
+            assert_eq!(&source[range.clone()], "\nlet a = 1;\n", "{open}");
+        }
+    }
+
+    #[test]
+    fn an_opening_tag_with_an_open_quote_ends_at_the_first_bracket() {
+        let source = "<script lang=\"ts>\nlet a = 1;\n</script>\n";
+        let blocks = embedded_blocks(source, "vue");
+        assert_eq!(&source[blocks[0].1.clone()], "\nlet a = 1;\n");
     }
 
     #[test]
