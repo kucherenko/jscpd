@@ -27,7 +27,7 @@ jscpd fixtures/summary-demo --summary --summary-by complexity --no-colors --no-t
 #       88     21   446   8   0.0  swift/Profile.swift
 #      103     19   584   5   0.0  python/report.py
 #       96     19   441   4   0.0  typescript/form.ts
-#     1142     84  4.3K   0   0.0  README.md
+#     1293    105  5.1K   0   0.0  README.md
 ```
 
 Every `CX` value equals the hand count in the table above. This README is
@@ -91,7 +91,7 @@ reserves.
 [lizard](https://github.com/terryyin/lizard) agrees with every row except two,
 and in both it is the reference that counts fewer paths than are there:
 
-```bash
+```sh
 pip install lizard
 lizard fixtures/summary-demo
 ```

@@ -20,7 +20,7 @@ set; v5 follows them only on request):
 ```bash
 cd fixtures/follow-symlinks-demo/root
 jscpd --min-tokens 20 .
-# Duplications detection: Found 0 exact clones with 0(0.00%) duplicated lines in 1 (1 formats) files.
+# Found 0 clones.
 ```
 
 ## A followed file keeps the path it was found at
@@ -36,7 +36,7 @@ jscpd --min-tokens 20 --follow-symlinks .
 #  - candidate/app.js [1:1 - 8:24] (8 lines, 56 tokens)
 #    corpus/S1/app.js [1:1 - 8:24]
 # ...
-# Duplications detection: Found 1 exact clones with 7(43.75%) duplicated lines in 2 (1 formats) files.
+# Found 1 clones.
 ```
 
 `--absolute` prints the same names under the scan root
@@ -49,7 +49,7 @@ report shows works as expected:
 
 ```bash
 jscpd --min-tokens 20 --follow-symlinks --ignore 'corpus/**' .
-# Duplications detection: Found 0 exact clones with 0(0.00%) duplicated lines in 1 (1 formats) files.
+# Found 0 clones.
 ```
 
 `--ignore '**/outside/**'` changes nothing: `outside` is the link target, a

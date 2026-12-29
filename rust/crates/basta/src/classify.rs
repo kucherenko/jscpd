@@ -58,13 +58,7 @@ pub fn findings(graph: &Graph, config: &BastaConfig) -> Vec<Finding> {
     }
 
     out.retain(|f| f.confidence >= config.min_confidence && f.lines >= config.min_lines);
-    out.sort_by(|a, b| {
-        (a.category != Category::UnusedFile)
-            .cmp(&(b.category != Category::UnusedFile))
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.start.line.cmp(&b.start.line))
-            .then_with(|| a.name.cmp(&b.name))
-    });
+    out.sort_by(Finding::report_order);
     out
 }
 

@@ -12,7 +12,7 @@ use basta::config::BastaConfig;
 use basta::framework::{Registry, Sources};
 use basta::run::{OutputOptions, run_and_report};
 use cpd_core::deadcode::Category;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 /// Run dead-code detection and return the process exit code.
 pub fn run(cli: &Cli, opts: &Options, paths: &[PathBuf]) -> i32 {
@@ -235,27 +235,10 @@ fn rust_diagnostics(
         (None, Some(path)) => (path, "deadCode.rustDiagnostics"),
         (None, None) => return Ok(None),
     };
-    if path.as_os_str() == "-" {
-        let mut text = String::new();
-        return match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
-            Ok(_) => Ok(Some(basta::config::RustDiagnostics { text, base: None })),
-            Err(error) => {
-                notes.push(format!("Error: {what}: could not read stdin: {error}"));
-                Err(())
-            }
-        };
-    }
-    match std::fs::read_to_string(path) {
-        Ok(text) => Ok(Some(basta::config::RustDiagnostics {
-            text,
-            base: Some(
-                path.parent()
-                    .filter(|p| !p.as_os_str().is_empty())
-                    .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-            ),
-        })),
+    match basta::config::RustDiagnostics::read(path) {
+        Ok(read) => Ok(Some(read)),
         Err(error) => {
-            notes.push(format!("Error: {what}: {}: {error}", path.display()));
+            notes.push(format!("Error: {what}: {error}"));
             Err(())
         }
     }

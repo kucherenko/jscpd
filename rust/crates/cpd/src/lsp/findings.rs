@@ -444,10 +444,10 @@ pub fn block_comment_syntax(format: &str) -> Option<(&'static str, &'static str)
 /// "Ignore this clone"; `None` for a format without comments we know.
 pub fn comment_syntax(format: &str) -> Option<(&'static str, &'static str)> {
     Some(match format {
-        "actionscript" | "apex" | "aql" | "arduino" | "asciidoc" | "bicep" | "bison" | "c"
-        | "c-header" | "cfscript" | "clike" | "cpp" | "cpp-header" | "csharp" | "cypher" | "d"
-        | "dart" | "flow" | "fsharp" | "glsl" | "gml" | "go" | "go-module" | "groovy" | "haxe"
-        | "hlsl" | "io" | "java" | "javascript" | "jolie" | "json5" | "jsx" | "kotlin"
+        "actionscript" | "apex" | "aql" | "arduino" | "asciidoc" | "bicep" | "bison" | "blood"
+        | "c" | "c-header" | "cfscript" | "clike" | "cpp" | "cpp-header" | "csharp" | "cypher"
+        | "d" | "dart" | "flow" | "fsharp" | "glsl" | "gml" | "go" | "go-module" | "groovy"
+        | "haxe" | "hlsl" | "io" | "java" | "javascript" | "jolie" | "json5" | "jsx" | "kotlin"
         | "kusto" | "less" | "mel" | "mongodb" | "n4js" | "objectivec" | "odin" | "opencl"
         | "openqasm" | "pascal" | "php" | "processing" | "protobuf" | "pure" | "qsharp"
         | "reason" | "rescript" | "rust" | "sass" | "scala" | "scss" | "solidity" | "stata"
@@ -474,15 +474,9 @@ pub fn comment_syntax(format: &str) -> Option<(&'static str, &'static str)> {
         "lolcode" => ("BTW ", ""),
         "mizar" => (":: ", ""),
         "rest" => (".. ", ""),
-        "css" => ("/* ", " */"),
-        "markdown" | "markup" | "vue" | "svelte" | "astro" | "wiki" => ("<!-- ", " -->"),
-        "django" => ("{# ", " #}"),
-        "ebnf" => ("(* ", " *)"),
-        "erb" => ("<%# ", " %>"),
-        "ftl" => ("<#-- ", " -->"),
-        "inform7" => ("[ ", " ]"),
         "liquid" => ("{% comment %} ", " {% endcomment %}"),
-        _ => return None,
+        // The rest have block comments only.
+        _ => return block_comment_syntax(format),
     })
 }
 

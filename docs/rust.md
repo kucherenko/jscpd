@@ -132,6 +132,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--baseline-from-ref` | | Compare against an ephemeral baseline built from a git ref's tree (e.g. `origin/main`). Conflicts with `--baseline` | — |
 | `--changed` | | Report only the clones of the files git lists as changed, compared with every file of the scan. The first run saves the clones of HEAD as the baseline. See [Changed files](#changed-files) | off |
 | `--changed-only` | | Like `--changed`, with only the changed files scanned: they are compared with one another. See [Changed files](#changed-files) | off |
+| `--har` | | Scan the responses of a recorded page load, a HAR file, instead of files on disk. See [Recorded pages](#recorded-pages) | — |
 | `--sarif-error-tokens` | | Report SARIF results as `error` for clones with at least this many tokens (smaller clones stay `warning`). When overall duplication exceeds `--threshold`, all SARIF results become `error` regardless of size. | — (all `warning`) |
 | `--mcp` | | Serve the [Model Context Protocol over stdio](ai-ready.md#stdio-transport-rust-v5): scan PATHs, then answer an assistant's tool calls (`check_duplication`, `get_file_clones`, `get_statistics`, `check_current_directory`, `compare_folders`). By default the tools report what `jscpd` reports with the same options, and a call can ask for any of the four types of clone (see [Clone types](ai-ready.md#clone-types)) | off |
 | `--lsp` | | Serve the Language Server Protocol over stdio: an editor starts jscpd for its workspace and gets clones, similar functions, semantic clones, dead code and complexity as diagnostics in the files it edits. See [Editors](#editors-with---lsp) | off |
@@ -408,6 +409,33 @@ When a fingerprint occurs more often than the baseline allows, the clones of the
 `--changed-only` scans the changed files alone, and they match only one another: a new file that copies an unchanged one is not reported. The `--format`, `--ignore`, `--pattern`, `.gitignore` and size filters apply as usual. The baseline of HEAD still takes every file, so the file is the same for both flags. That has one blind spot: when HEAD already has the same code in an unchanged file, a new copy of it between two changed files is not marked new. With nothing changed `--changed-only` scans no file, builds no baseline and doesn't fail `--fail-on-empty`. It does not go with `--update-baseline` or `--history`, which need every file.
 
 With `--changed`, the statistics count the files of the whole scan and the clones of the changed files. With `--changed-only`, they count the changed files only. `--threshold`, `--exit-code` and `--fail-on-new-clones` look at the clones reported. The paths must be inside a git repository (a jj workspace counts when it is colocated with git, jscpd runs git there), and git runs without taking its index lock, so a commit at the same time doesn't fail. Both flags are command line only, like `--update-baseline`: a `.jscpd.json` shared with CI can't narrow a CI run to the changed files of a clean checkout. See [`fixtures/changed-demo`](../fixtures/changed-demo/README.md) for a runnable example.
+
+### Recorded pages
+
+`--har` finds duplicated code in what a page sends to the browser: the same helper compiled into two bundles, or one library loaded from two places. It reads a HAR file, which DevTools exports from the Network panel ("Export HAR (with content)") and Playwright writes with `recordHar`:
+
+```bash
+jscpd --har page.har
+
+# The page's own bundles, as a gate in CI
+jscpd --har page.har --ignore "**/cdn.example.com/**" --threshold 10 --reporters console,json
+```
+
+Every response with a text body is a file named by its URL, such as `example.com/js/app.js`. The query string is left out, since it often carries tokens; when two responses of one path differ, the second is `app-2.js`. The MIME type gives the format, and the URL when the MIME type names none (`text/plain`, `application/octet-stream`): by its file name or extension, `--formats-names` and `--formats-exts` included, as for a file. A mapping of an extension holds for its MIME type too: `--formats-exts typescript:js` scans every JavaScript response as TypeScript. Images, fonts and media are skipped, and a warning names the text types jscpd has no format for. Filters, reporters and `--baseline` work as they do on files, and `--ignore`, `--pattern` and `--format` apply to the repeated responses below too. The options that need a project (scan paths, `--changed`, `--blame`, `--history`, `--baseline-from-ref`, `--absolute` and the other modes) cannot be combined with `--har`, and their config keys and `boundaries` are ignored.
+
+A minified bundle is one long line, so `--min-lines` is 0 and `--max-size` has no limit here, unless the command line or the config file sets them. For the same reason `--threshold` is compared with the percentage of duplicated tokens, not lines: one small clone makes all of a one-line bundle duplicated lines.
+
+A body received more than once is listed after the clones, with the number of responses, its size and the bytes all of them took over the network, when the recording says. A response from the browser's cache takes none:
+
+```
+Repeated responses:
+  4x example.com/js/lib.js, 120.5K each, 241.0K over the network
+  2x example.com/app.css and 1 more URL, 8.0K each
+```
+
+The JSON report has all of them under `repeatedResponses`, each with `count`, `files`, `size` and `transferred` (`null` when unknown).
+
+The recording needs its response bodies: jscpd exits 1 when it has none. Playwright embeds them with `content: 'embed'`; bodies it stores beside the HAR file (`content: 'attach'`) or in a `.zip` are not read. See [`fixtures/har-demo`](../fixtures/har-demo/README.md) for a runnable example.
 
 ### Blame Output
 
@@ -945,7 +973,7 @@ The code of each diagnostic is the id of its rule, such as `jscpd/duplicate-code
 
 jscpd is a token-based detector, but the tokens come from each language's own syntax rather than from splitting text on whitespace. A scan goes through these stages:
 
-1. **Format detection.** A conventional file name (`Makefile`, `Dockerfile`, `go.mod`, `CMakeLists.txt`) or else the file extension selects one of the 224 formats, and the format selects the tokenizer. [FORMATS.md](../FORMATS.md) lists every built-in extension and file name; `--formats-exts` and `--formats-names` add mappings and win over the built-in ones. See [`fixtures/file-names-demo`](../fixtures/file-names-demo/README.md) for a runnable example.
+1. **Format detection.** A conventional file name (`Makefile`, `Dockerfile`, `go.mod`, `CMakeLists.txt`) or else the file extension selects one of the 225 formats, and the format selects the tokenizer. [FORMATS.md](../FORMATS.md) lists every built-in extension and file name; `--formats-exts` and `--formats-names` add mappings and win over the built-in ones. See [`fixtures/file-names-demo`](../fixtures/file-names-demo/README.md) for a runnable example.
 2. **Tokenization.** Every format has its comment style (`//` and `/* */`, `#`, `--`, Lua's `--[[ ]]`, `;`, Visual Basic's `'`, none for Markdown) and string-literal rules, so a comment marker inside a string, or a `/*` in Markdown prose, does not swallow the rest of the file. Each token is classified as identifier, literal, punctuation, comment or whitespace.
    - **JavaScript, TypeScript, JSX, TSX** are tokenized by the [oxc](https://oxc.rs) parser: template literals, regular expressions, JSX and decorators come out as the tokens the language defines, and a recoverable parse error does not change the stream. With `--cross-formats`, erasable TypeScript-only syntax (type annotations, interfaces, type aliases, generics, access modifiers) is removed via the syntax tree so the remaining tokens match the equivalent JavaScript; constructs with runtime meaning (`enum`, non-declare `namespace`, parameter properties) are kept.
    - **Vue, Svelte, Astro** files are split into `<template>`, `<script>` and `<style>` blocks, and each block is tokenized as the language its `lang` attribute names. **Markdown** fences are tokenized as the language of the fence. **Razor** views tokenize the C# of their `@` expressions and blocks as C# and the rest as HTML, in one `razor` stream in the order of the text. Clones are reported with the line range of the block, and a `<script lang="ts">` block matches `.ts` files. The console, `ai` and HTML reports name a block by its file and language, as in `guide.md:markup`; the reports that tools read (JSON, XML, xcode, SARIF, Code Climate, EDN) and the language server name the file itself, so an editor opens it, and JSON gives the block's language as the clone's `format`.
@@ -1314,7 +1342,7 @@ build can resolve.
 
 JavaScript, TypeScript, JSX and TSX are tokenized by the [oxc](https://oxc.rs) lexer; a parse diagnostic (a redeclaration, a recoverable syntax error) does not change the token stream, so such files still match files that parse cleanly. Only a source the parser gives up on entirely falls back to a word-split tokenizer, and that file then matches only other fallback-tokenized files. See [`fixtures/parse-errors-demo`](../fixtures/parse-errors-demo/README.md).
 
-jscpd supports **224 formats**. Use `jscpd --list` to see the full list, or see [FORMATS.md](../FORMATS.md) for names, file extensions and descriptions.
+jscpd supports **225 formats**. Use `jscpd --list` to see the full list, or see [FORMATS.md](../FORMATS.md) for names, file extensions and descriptions.
 
 ### Cross-Format Detection
 
@@ -1391,7 +1419,7 @@ println!("Analyzed {} files", result.statistics.total.sources);
 ```
 cpd / jscpd (CLI binary)        basta (CLI binary)
  ├── cpd-core      — Detection algorithm (Rabin-Karp rolling hash), report models
- ├── cpd-tokenizer — Language tokenization (224 formats)
+ ├── cpd-tokenizer — Language tokenization (225 formats)
  ├── cpd-finder    — File walking, orchestration, git blame
  ├── cpd-reporter  — Output formatting (15 reporters, for both modes)
  └── basta         — Dead code: per-language analyzers, module graph, reachability

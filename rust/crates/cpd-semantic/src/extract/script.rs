@@ -10,6 +10,7 @@ use super::{FunctionExtractor, RawFunction};
 use cpd_tokenizer::line_index::LineIndex;
 use oxc_allocator::Allocator;
 use oxc_ast::AstKind;
+use oxc_ast::ast::PropertyKey;
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_span::GetSpan;
@@ -153,6 +154,12 @@ impl Extractor<'_> {
         self.pending_name.take()
     }
 
+    /// Name the next function after the key of the member it is the value of.
+    fn name_by_key(&mut self, key: &PropertyKey<'_>, value: Option<u32>) {
+        self.pending_name = key.static_name().map(|n| n.display().to_string());
+        self.name_head(key.span().start, value);
+    }
+
     /// Remember where the code naming the next function starts, for the
     /// function that is the named value itself (`value` starts there), not
     /// one nested in it.
@@ -172,20 +179,16 @@ impl<'a> Visit<'a> for Extractor<'_> {
                 self.name_head(d.span.start, d.init.as_ref().map(|v| v.span().start));
             }
             AstKind::MethodDefinition(m) => {
-                self.pending_name = m.key.static_name().map(|n| n.display().to_string());
-                self.name_head(m.key.span().start, Some(m.value.span.start));
+                self.name_by_key(&m.key, Some(m.value.span.start));
             }
             AstKind::PropertyDefinition(p) => {
-                self.pending_name = p.key.static_name().map(|n| n.display().to_string());
-                self.name_head(p.key.span().start, p.value.as_ref().map(|v| v.span().start));
+                self.name_by_key(&p.key, p.value.as_ref().map(|v| v.span().start));
             }
             AstKind::ObjectProperty(p) => {
-                self.pending_name = p.key.static_name().map(|n| n.display().to_string());
-                self.name_head(p.key.span().start, Some(p.value.span().start));
+                self.name_by_key(&p.key, Some(p.value.span().start));
             }
             AstKind::ObjectMethodProperty(m) => {
-                self.pending_name = m.key.static_name().map(|n| n.display().to_string());
-                self.name_head(m.key.span().start, Some(m.value.span.start));
+                self.name_by_key(&m.key, Some(m.value.span.start));
             }
             AstKind::CallExpression(call) => {
                 if let Some((title, callback)) = test_case(call) {

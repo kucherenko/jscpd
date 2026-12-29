@@ -13,7 +13,7 @@ use crate::section::Section;
 use clap::Parser;
 use cpd_core::deadcode::Category;
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Parser, Debug)]
 #[command(
@@ -252,42 +252,17 @@ pub fn resolve(cli: &Cli) -> (BastaConfig, OutputOptions, Vec<Diagnostic>) {
 
     // Read now rather than in the run: a file that cannot be read is an
     // error the user can act on, and stdin is only readable once.
-    let rust_diagnostics = match cli
+    let rust_diagnostics = cli
         .rust_diagnostics
-        .clone()
-        .or_else(|| section.rust_diagnostics.clone())
-    {
-        None => None,
-        Some(path) if path.as_os_str() == "-" => {
-            let mut text = String::new();
-            match std::io::Read::read_to_string(&mut std::io::stdin(), &mut text) {
-                Ok(_) => Some(RustDiagnostics { text, base: None }),
-                Err(error) => {
-                    diagnostics.push(Diagnostic::Error(format!(
-                        "--rust-diagnostics: could not read stdin: {error}"
-                    )));
-                    None
-                }
-            }
-        }
-        Some(path) => match std::fs::read_to_string(&path) {
-            Ok(text) => Some(RustDiagnostics {
-                text,
-                base: Some(
-                    path.parent()
-                        .filter(|p| !p.as_os_str().is_empty())
-                        .map_or_else(|| PathBuf::from("."), Path::to_path_buf),
-                ),
-            }),
+        .as_ref()
+        .or(section.rust_diagnostics.as_ref())
+        .and_then(|path| match RustDiagnostics::read(path) {
+            Ok(read) => Some(read),
             Err(error) => {
-                diagnostics.push(Diagnostic::Error(format!(
-                    "--rust-diagnostics: {}: {error}",
-                    path.display()
-                )));
+                diagnostics.push(Diagnostic::Error(format!("--rust-diagnostics: {error}")));
                 None
             }
-        },
-    };
+        });
 
     for path in &cli.paths {
         if !path.exists() {

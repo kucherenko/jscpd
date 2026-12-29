@@ -1,6 +1,6 @@
 # jscpd — Rust engine
 
-Copy/paste detector for programming source code. A self-contained binary that finds duplicated blocks across 224 language formats, writes reports in 15 formats and can fail CI when duplication grows.
+Copy/paste detector for programming source code. A self-contained binary that finds duplicated blocks across 225 language formats, writes reports in 15 formats and can fail CI when duplication grows.
 
 Published as [`jscpd`](https://www.npmjs.com/package/jscpd) on npm (installs the `jscpd` command), [`cpd`](https://www.npmjs.com/package/cpd) on npm (installs the `cpd` command), and [`jscpd`](https://crates.io/crates/jscpd) on crates.io (installs both). Full documentation: [jscpd.dev](https://jscpd.dev) and [docs/rust.md](../docs/rust.md).
 
@@ -84,7 +84,7 @@ jscpd --list
 ```
 jscpd/cpd (CLI binary)
  ├── cpd-core      — Detection algorithm (Rabin-Karp rolling hash)
- ├── cpd-tokenizer — Language tokenization (224 formats)
+ ├── cpd-tokenizer — Language tokenization (225 formats)
  ├── cpd-finder    — File walking, orchestration, baseline, git blame
  └── cpd-reporter  — Output formatting (15 reporters)
 ```
@@ -93,7 +93,7 @@ jscpd/cpd (CLI binary)
 |-------|---------|
 | [`jscpd`](https://crates.io/crates/jscpd) | CLI binary and entry point (`crates/cpd`) |
 | [`cpd-core`](https://crates.io/crates/cpd-core) | Detection algorithm, rolling hash, models |
-| [`cpd-tokenizer`](https://crates.io/crates/cpd-tokenizer) | Language tokenization (224 formats); pure, no I/O |
+| [`cpd-tokenizer`](https://crates.io/crates/cpd-tokenizer) | Language tokenization (225 formats); pure, no I/O |
 | [`cpd-finder`](https://crates.io/crates/cpd-finder) | File walking, orchestration, git blame |
 | [`cpd-reporter`](https://crates.io/crates/cpd-reporter) | Output formatting (15 reporters) |
 | [`cpd-semantic`](https://crates.io/crates/cpd-semantic) | Semantic clones (`--semantic`): function extraction, code embeddings, pairing |

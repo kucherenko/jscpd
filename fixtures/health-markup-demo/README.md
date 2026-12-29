@@ -37,7 +37,7 @@ The health score reads the same run and skips that clone:
 
 ```bash
 jscpd fixtures/health-markup-demo --health --no-colors --no-tips
-# Health  C   69/100  ████████████████▌░░░░░░░  67 lines of code (XS)
+# Health  C   68/100  ████████████████▌░░░░░░░  65 lines of code (XS)
 #   duplication   76  █████████▏░░  0.0% in vue (no markup/text)
 ```
 

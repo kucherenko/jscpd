@@ -204,6 +204,20 @@ const pypiVersion = toPep440(npmVersion);
   }
 }
 
+// Sync the BibTeX entry of the README's Citation section with CITATION.cff:
+// the same version, and the year of its release.
+const bibtexVersion = /^( {2}version +)= \{.*\},$/m;
+const bibtexYear = /^( {2}year +)= \{.*\},$/m;
+{
+  const citation = fs.readFileSync(path.join(root, "..", "CITATION.cff"), "utf8");
+  const year = /^date-released: (\d{4})/m.exec(citation)[1];
+  const changed = updateCargoToml(path.join(root, "..", "README.md"), [
+    [bibtexVersion, `$1= {${npmVersion}},`],
+    [bibtexYear, `$1= {${year}},`],
+  ]);
+  console.log(`${changed ? "Updated" : "No change"} ../README.md citation to ${npmVersion}`);
+}
+
 // Sync the repository-root pyproject.toml. It is a private project whose only
 // job is to make `pre-commit` (language: python, see .pre-commit-hooks.yaml)
 // install the `jscpd` binary from PyPI when a project points its hook at this
@@ -236,6 +250,12 @@ const pypiVersion = toPep440(npmVersion);
     const version = /^version: (.*)$/m.exec(citation)?.[1];
     if (version !== npmVersion) {
       problems.push(`../CITATION.cff: version is ${version}, expected ${npmVersion}`);
+    }
+  }
+  {
+    const readme = fs.readFileSync(path.join(root, "..", "README.md"), "utf8");
+    if (!bibtexVersion.exec(readme)?.[0].includes(`{${npmVersion}}`)) {
+      problems.push(`../README.md: the BibTeX entry does not cite ${npmVersion}`);
     }
   }
   {

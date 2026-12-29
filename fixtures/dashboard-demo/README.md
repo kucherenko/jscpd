@@ -28,8 +28,8 @@ jscpd fixtures/dashboard-demo --dashboard --no-colors
 #   complexity    76  █████████▏░░  0.0% in complex files
 #
 # ── Project ─────────────────────────────────────────────────
-#   7 files · 419 lines · 2.1K tokens · 3 formats
-#   largest: bash 163, markdown 163, typescript 93 lines
+#   7 files · 324 lines · 2.1K tokens · 3 formats
+#   largest: markdown 163, typescript 93, bash 68 lines
 #   Largest code files:
 #     LINES  TOKENS  SIZE  PATH
 #        35     182   757  src/rates.ts
@@ -39,7 +39,7 @@ jscpd fixtures/dashboard-demo --dashboard --no-colors
 #        10     113   430  src/legacy/manifest.ts
 #
 # ── Duplication ─────────────────────────────────────────────
-#   1.19% duplicated lines · 1 clone (1 exact)
+#   1.54% duplicated lines · 1 clone (1 exact)
 #   By format:
 #     DUP%  LINES  CLONES  FORMAT
 #      5.4      5       1  typescript
@@ -155,10 +155,10 @@ jscpd fixtures/dashboard-demo --complexity --no-colors --no-tips
 #      109     11   409   3  src/labels.ts
 #      113     10   430   3  src/legacy/manifest.ts
 #       97     16   423   2  src/index.ts
-#     1289    163  7.9K   0  README.md
+#     1289    163  8.0K   0  README.md
 # Top folders:
 #   FILES  TOKENS  LINES  SIZE  CX  PATH
 #       4     557     83  2.2K   5  src
 #       1     113     10   430   3  src/legacy
-#       1    1289    163  7.9K   0  .
+#       1    1289    163  8.0K   0  .
 ```

@@ -125,6 +125,8 @@ struct JsonReport<'a> {
     duplicates: Duplicates<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     history: Option<serde_json::Value>,
+    #[serde(rename = "repeatedResponses", skip_serializing_if = "Option::is_none")]
+    repeated_responses: Option<serde_json::Value>,
     statistics: serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<serde_json::Value>,
@@ -197,13 +199,15 @@ impl Reporter for JsonReporter {
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
         let report = JsonReport {
-            // Additive only: these three keys are absent unless the config
-            // has boundary rules, or --history or --summary was requested, so
-            // the report schema is unchanged for existing consumers.
+            // Additive only: these four keys are absent unless the config
+            // has boundary rules, or --har, --history or --summary was
+            // requested, so the report schema is unchanged for existing
+            // consumers.
             boundaries: ctx
                 .boundaries
                 .map(crate::boundaries_render::boundaries_json),
             history: ctx.history.map(to_value).transpose()?,
+            repeated_responses: ctx.repeats.map(|r| to_value(&r)).transpose()?,
             summary: ctx.summary.map(to_value).transpose()?,
             statistics: to_value(ctx.stats)?,
             duplicates: Duplicates {

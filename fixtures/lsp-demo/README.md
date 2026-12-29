@@ -19,6 +19,9 @@ This prints what the server publishes for one file. It needs Neovim 0.10 or late
 
 ```bash
 cd fixtures/lsp-demo
+```
+
+```bash needs=nvim
 nvim --headless --clean src/loans.js \
   -c "lua vim.lsp.start({ name = 'jscpd', cmd = { 'jscpd', '--lsp' }, root_dir = vim.fn.getcwd() })" \
   -c "lua vim.wait(3000)" \
@@ -49,10 +52,16 @@ The clone runs from line 4 to line 13 because it takes in the `export function` 
 Each analysis of the server is a mode of the CLI:
 
 ```bash
-jscpd .                   # Found 1 clones.
-jscpd --similarity 0.85 . # Found 2 clones. (the second is similar (ast) ~0.94)
-jscpd --dead-code .       # Found 2 dead code findings in 4 files (4.6% of 87 lines).
-jscpd --complexity .      # src/loans.js first, at CX 27 for the whole file
+jscpd .
+# Found 1 clones.
+jscpd --similarity 0.85 .
+# Clone found (javascript, similar (ast) ~0.94)
+# Found 2 clones.
+jscpd --dead-code .
+# Found 2 dead code findings in 4 files (4.6% of 87 lines).
+jscpd --complexity .
+#   TOKENS  LINES  SIZE  CX  PATH
+#      ... 27  src/loans.js
 ```
 
 The server counts complexity per function as well, which is why `loanStatus` gets a diagnostic of its own at CX 20.
@@ -61,7 +70,7 @@ The server counts complexity per function as well, which is why `loanStatus` get
 
 The demo leaves the semantic analysis off, since it needs the embedding model. To try it, download the model once and add `"semantic": { "enabled": true }` to the `lsp` section:
 
-```bash
+```bash needs=model
 jscpd --semantic-download
 ```
 

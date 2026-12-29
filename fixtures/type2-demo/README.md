@@ -172,7 +172,8 @@ jscpd fixtures/type2-demo --ignore-identifiers=blind --ignore-literals --ignore-
 # Found 21 clones.
 
 jscpd fixtures/type2-demo --ignore-identifiers --ignore-literals --ignore-annotations --reporters json,silent --output report
-# report/jscpd-report.json: every entry in "duplicates" has "kind": "renamed"
+jq -c '[.duplicates[].kind] | unique' report/jscpd-report.json
+# ["renamed"]
 ```
 
 Normalized runs report more, and longer, clones than exact runs, so their
