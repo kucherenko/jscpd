@@ -1,6 +1,6 @@
 [package]
 name = "cpd-tokenizer"
-version = "0.1.23"
+version = "0.2.0"
 edition.workspace = true
 publish = false
 rust-version.workspace = true
@@ -13,7 +13,7 @@ keywords = ["duplicate-code", "clone-detection", "tokenizer", "cpd", "static-ana
 categories = ["development-tools", "parsing"]
 
 [dependencies]
-cpd-core = { version = "0.1.24", path = "../cpd-core" }
+cpd-core = { version = "0.2.0", path = "../cpd-core" }
 oxc_parser = { version = "0.163", features = ["benchmarking"] }
 oxc_allocator = "0.163"
 oxc_span = "0.163"

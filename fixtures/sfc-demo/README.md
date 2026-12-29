@@ -10,6 +10,7 @@ thresholds; the `Found N clones.` line is the console reporter's.
 | Directory | What it shows | Default scan |
 |-----------|---------------|--------------|
 | `template-range/` | a shared `<template>` between two Vue files with different scripts and styles | 1 html clone, template lines only |
+| `nested-template/` | markup shared after a `<template v-if>` in one file and a `<template #title>` in the other | 1 html clone |
 
 ## `template-range/` — the clone stops at the template
 
@@ -35,3 +36,21 @@ to the last `</style>` and add the script and style bodies to the
 duplicated-line count. Svelte and Astro have no
 template wrapper: their top-level markup is the html stream and is scanned
 as a whole.
+
+## `nested-template/`: the scan goes on after an inner `<template>`
+
+`ShipmentPanel.vue` has a `<template v-if>` near the top, `ShipmentDialog.vue`
+a `<template #title>`. The list of facts, the stops and the tracking link below
+them are the same. The template block of a Vue file ends at the `</template>`
+that closes it, so this markup is scanned:
+
+```bash
+jscpd fixtures/sfc-demo/nested-template
+# Clone found (html)
+#  - ShipmentDialog.vue:html [3:52 - 17:5] (15 lines, 143 tokens)
+#    ShipmentPanel.vue:html [5:5 - 19:5]
+# Found 1 clones.
+```
+
+jscpd 5.5.0 and earlier stop at the first `</template>` and report
+`Found 0 clones.` here.
