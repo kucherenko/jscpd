@@ -59,6 +59,19 @@ pub struct ProjectView {
     pub largest_files: Vec<LargeFile>,
 }
 
+impl ProjectView {
+    /// What was scanned, on one line.
+    fn totals(&self) -> String {
+        format!(
+            "{} · {} lines · {} tokens · {}",
+            plural(self.files, "file"),
+            thousands(self.lines),
+            thousands(self.tokens),
+            plural(self.formats.len() as u64, "format")
+        )
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct FormatLines {
     pub format: String,
@@ -402,13 +415,7 @@ pub fn print_dashboard(view: &DashboardView, top: usize, elapsed: Duration, styl
 
     heading("Project", style);
     let project = &view.project;
-    println!(
-        "  {} · {} lines · {} tokens · {}",
-        plural(project.files, "file"),
-        thousands(project.lines),
-        thousands(project.tokens),
-        plural(project.formats.len() as u64, "format")
-    );
+    println!("  {}", project.totals());
     if !project.formats.is_empty() {
         let largest = project
             .formats
@@ -552,13 +559,7 @@ pub fn render_markdown(view: &DashboardView) -> String {
 
     md.push_str("## Project\n\n");
     let project = &view.project;
-    md.push_str(&format!(
-        "{} · {} lines · {} tokens · {}\n\n",
-        plural(project.files, "file"),
-        thousands(project.lines),
-        thousands(project.tokens),
-        plural(project.formats.len() as u64, "format")
-    ));
+    md.push_str(&format!("{}\n\n", project.totals()));
     if !project.formats.is_empty() {
         md.push_str("| Format | Lines |\n|---|---:|\n");
         for f in &project.formats {
@@ -672,13 +673,7 @@ pub fn render_html(view: &DashboardView) -> String {
 
     body.push_str("<h2>Project</h2>\n");
     let project = &view.project;
-    body.push_str(&format!(
-        "<p>{} · {} lines · {} tokens · {}</p>\n",
-        plural(project.files, "file"),
-        thousands(project.lines),
-        thousands(project.tokens),
-        plural(project.formats.len() as u64, "format")
-    ));
+    body.push_str(&format!("<p>{}</p>\n", project.totals()));
     if !project.formats.is_empty() {
         body.push_str("<table>\n<thead><tr><th>Format</th><th>Lines</th></tr></thead>\n<tbody>\n");
         for f in &project.formats {

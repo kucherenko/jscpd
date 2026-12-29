@@ -1351,23 +1351,7 @@ fn complexity_reports_without_detecting_clones() {
 /// `--dashboard`: one screen with every section, filled from one run.
 #[test]
 fn dashboard_shows_duplication_complexity_and_dead_code() {
-    let branchy = "export function route(req) {\n  if (req.a && req.b) {\n    return 1;\n  }\n  for (const x of req.items) {\n    if (x || req.c) { return 2; }\n  }\n  return 3;\n}\n";
-    let dir = config_dir(
-        "dashboard",
-        &[
-            (
-                "package.json",
-                r#"{"name": "demo", "main": "src/index.js"}"#,
-            ),
-            (
-                "src/index.js",
-                "import { route } from './route.js';\nroute({ items: [] });\n",
-            ),
-            ("src/route.js", branchy),
-            ("src/a.js", GREET_DUP),
-            ("src/b.js", GREET_DUP),
-        ],
-    );
+    let dir = health_project("dashboard");
     let output = run_ok_in(&dir, &["--dashboard", "--no-colors", "--min-tokens", "20"]);
     let stdout = stdout_of(&output);
     std::fs::remove_dir_all(&dir).ok();
@@ -2898,20 +2882,15 @@ fn cross_formats_fixture_dir() -> PathBuf {
     fixtures_dir().join("cross_formats")
 }
 
-fn run_cross_formats(extra_args: &[&str]) -> Output {
+/// Scan the cross-formats fixture with `flags` and `extra_args`.
+fn scan_cross_formats(flags: &[&str], extra_args: &[&str]) -> Output {
     let dir = cross_formats_fixture_dir();
-    let mut args: Vec<&str> = vec![
-        "--min-tokens",
-        "20",
-        "--min-lines",
-        "1",
-        "--reporters",
-        "console",
-    ];
-    args.extend_from_slice(extra_args);
-    let dir_str = dir.to_str().unwrap();
-    args.push(dir_str);
-    run_cpd(args)
+    let base = ["--min-tokens", "20", "--min-lines", "1"];
+    run_cpd([&base, flags, extra_args, &[dir.to_str().unwrap()]].concat())
+}
+
+fn run_cross_formats(extra_args: &[&str]) -> Output {
+    scan_cross_formats(&["--reporters", "console"], extra_args)
 }
 
 fn stdout_of(output: &Output) -> String {
@@ -3008,19 +2987,7 @@ fn tips_are_not_printed_when_stdout_is_not_a_tty() {
 // --- --summary ---
 
 fn run_summary(extra_args: &[&str]) -> Output {
-    let dir = cross_formats_fixture_dir();
-    let mut args: Vec<&str> = vec![
-        "--min-tokens",
-        "20",
-        "--min-lines",
-        "1",
-        "--no-colors",
-        "--no-tips",
-    ];
-    args.extend_from_slice(extra_args);
-    let dir_str = dir.to_str().unwrap();
-    args.push(dir_str);
-    run_cpd(args)
+    scan_cross_formats(&["--no-colors", "--no-tips"], extra_args)
 }
 
 #[test]
