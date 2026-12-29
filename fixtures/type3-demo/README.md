@@ -31,46 +31,46 @@ the middle.
 ```bash
 jscpd fixtures/type3-demo/inserted-line
 # Clone found (javascript)
-#  - save-account.js [1:1 - 6:5] (6 lines, 60 tokens)
-#    save-user.js [1:1 - 6:6]
+#  - save-account.js [1:1 - 5:57] (5 lines, 60 tokens)
+#    save-user.js [1:1 - 5:57]
 # Clone found (javascript)
 #  - save-account.js [6:66 - 12:2] (7 lines, 100 tokens)
 #    save-user.js [5:55 - 11:2]
 # Found 2 clones.
 
 jscpd fixtures/type3-demo/inserted-line --max-gap-lines 1
-# Clone found (javascript, similar (gap) ~0.91)
-#  - save-account.js [1:1 - 12:2] (12 lines, 157 tokens)
+# Clone found (javascript, similar (gap) ~0.92)
+#  - save-account.js [1:1 - 12:2] (12 lines, 158 tokens)
 #    save-user.js [1:1 - 11:2]
 # Found 1 clones.
 ```
 
-The two exact windows overlap by three tokens at the boundary (the end of
+The two exact windows overlap by two tokens at the boundary (the end of
 `save-user.js` line 5 is where the second window starts), so the merged
-clone matches 157 tokens, not 160.
+clone matches 158 tokens, not 160.
 
-## `wide-gap/` — a three-line block, two lines of gap
+## `wide-gap/` — a three-line block, three lines of gap
 
 `place-order-guarded.js` is `place-order.js` with a three-line `if` block
-inserted. The first exact clone ends on the `if` line and the second starts
-on the `const payment` line right after the block, leaving the two lines of
-the block's body unmatched between them, so a limit of 1 keeps the halves
-apart and a limit of 2 merges them.
+inserted. The first exact clone ends on the line before the `if` and the second
+starts on the `const payment` line right after the block, leaving the three
+lines of the block unmatched between them, so a limit of 2 keeps the halves
+apart and a limit of 3 merges them.
 
 ```bash
-jscpd fixtures/type3-demo/wide-gap --max-gap-lines 1
+jscpd fixtures/type3-demo/wide-gap --max-gap-lines 2
 # Found 2 clones.
 
-jscpd fixtures/type3-demo/wide-gap --max-gap-lines 2
+jscpd fixtures/type3-demo/wide-gap --max-gap-lines 3
 # Clone found (javascript, similar (gap) ~0.91)
-#  - place-order-guarded.js [1:1 - 15:2] (15 lines, 172 tokens)
+#  - place-order-guarded.js [1:1 - 15:2] (12 lines, 173 tokens)
 #    place-order.js [1:1 - 12:2]
 # Found 1 clones.
 ```
 
 The statistics table under the clone counts the matched lines only: the
-merged clone spans 15 lines of `place-order-guarded.js`, but its two gap
-lines are not duplicated code, so `Duplicated lines` reads `12`, not `14`,
+merged clone spans 15 lines of `place-order-guarded.js`, but its three gap
+lines are not duplicated code, so `Duplicated lines` reads `12`, not `15`,
 and `--threshold` does not get stricter because merging is on.
 
 ## `long-line/` — a gap wider than the match is not a near-miss
@@ -173,24 +173,27 @@ again.
 jscpd fixtures/type3-demo
 # Found 6 clones.   (two exact halves each in inserted-line/, wide-gap/ and long-line/)
 
-jscpd fixtures/type3-demo --max-gap-lines 2
+jscpd fixtures/type3-demo --max-gap-lines 3
 # Found 4 clones.   (inserted-line/ and wide-gap/ merge; long-line/ is refused and keeps its halves)
 
 jscpd fixtures/type3-demo --similarity 0.6
-# Found 10 clones.  (the six exact halves, plus the function pairs of inserted-line/,
-#                    wide-gap/, long-line/ and similar-functions/; renamed-halves/
-#                    calls other methods)
+# Found 10 clones.  (the six exact halves and four function pairs)
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6
-# Found 6 clones.   (two merged, two refused halves, and the function pairs of
-#                    long-line/ and similar-functions/; merged clones already
-#                    cover the whole functions, so those pairs are not reported again)
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6
+# Found 6 clones.   (two merged, two refused halves and two function pairs)
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --reporters json,silent --output report
-# every merged or function-level entry in "duplicates" has "kind": "similar", a
-# "similarity" value and "method": "gap" or "ast" — the two scores are not on
-# the same scale; the long-line/ halves keep "kind": "exact"
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --reporters json,silent --output report
+jq -c '[.duplicates[] | [.kind, .method]] | unique' report/jscpd-report.json
+# [["exact",null],["similar","ast"],["similar","gap"]]
 ```
+
+Every merged or function-level entry in `duplicates` has a `similarity` value
+too. The two scores are not on the same scale.
+
+The function pairs of the second command are those of `inserted-line/`,
+`wide-gap/`, `long-line/` and `similar-functions/`; `renamed-halves/` calls
+other methods. The third command leaves out the first two: their merged clones
+already cover the whole functions.
 
 ## Keeping one kind: `--kind`
 
@@ -200,19 +203,19 @@ found, `gap` (`--max-gap-lines`) and `ast` (`--similarity`). Statistics are
 computed after the filter, so the percentages describe the clones shown.
 
 ```bash
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --kind exact
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --kind exact
 # Found 2 clones.   (the long-line/ halves)
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --kind gap
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --kind gap
 # Found 2 clones.   (inserted-line/ and wide-gap/ merged)
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --kind ast
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --kind ast
 # Found 2 clones.   (the function pairs of long-line/ and similar-functions/)
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --kind gap,ast
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --kind gap,ast
 # Found 4 clones.
 
-jscpd fixtures/type3-demo --max-gap-lines 2 --similarity 0.6 --ignore-identifiers --kind renamed
+jscpd fixtures/type3-demo --max-gap-lines 3 --similarity 0.6 --ignore-identifiers --kind renamed
 # Found 2 clones.
 ```
 
@@ -225,7 +228,8 @@ jscpd fixtures/type3-demo --kind ast
 # Found 0 clones.
 
 jscpd fixtures/type3-demo --kind near-miss
-# Error: --kind: unknown clone kind 'near-miss': must be one of: exact, renamed, similar, gap, ast
+# Error: --kind: unknown clone kind 'near-miss': must be one of: exact, renamed, similar, gap, ast, semantic
+# (exit 1)
 ```
 
 In SARIF the clones merged across a gap use the rule `jscpd/similar-code`,

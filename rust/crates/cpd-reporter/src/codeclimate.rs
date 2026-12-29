@@ -14,7 +14,7 @@
 // the pair a merge request touches.
 
 use crate::context::ReportContext;
-use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::reporter::{Reporter, ReporterError, ReporterOptions, ThresholdCheck};
 use crate::shared::{Style, clean_source_id, clone_pair_hash, path_from_base, write_report_file};
 use cpd_core::models::{CpdClone, Fragment};
 use serde_json::{Value, json};
@@ -26,7 +26,7 @@ use xxhash_rust::xxh3::xxh3_64;
 
 pub struct CodeClimateReporter {
     style: Style,
-    threshold: Option<f64>,
+    threshold: ThresholdCheck,
     /// The folder paths start from when a scan path lies inside it, from
     /// [`ReporterOptions::sarif_root`]. GitLab looks for `location.path` from
     /// the repository root, so `jscpd ./src` must write `src/a.ts`, not `a.ts`.
@@ -37,7 +37,7 @@ impl CodeClimateReporter {
     pub fn new(opts: &ReporterOptions) -> Self {
         Self {
             style: Style::new(opts.no_colors),
-            threshold: opts.threshold,
+            threshold: ThresholdCheck::new(opts),
             base: opts.sarif_root.clone(),
         }
     }
@@ -126,9 +126,7 @@ impl Reporter for CodeClimateReporter {
         ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        let over_threshold = self
-            .threshold
-            .is_some_and(|t| ctx.stats.total.percentage > t);
+        let over_threshold = self.threshold.exceeded(&ctx.stats.total);
 
         let base = self.base.as_deref();
         let mut file_cache = HashMap::new();

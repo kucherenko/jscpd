@@ -231,7 +231,7 @@ fn xml_report_is_pmd_cpd_with_both_files() {
             "codefragment"
         ]
     );
-    assert_eq!(tags[1].1["lines"], "10");
+    assert_eq!(tags[1].1["lines"], "11", "lines 10 to 20");
     assert_eq!(tags[2].1["path"], "src/app.js");
     assert_eq!(tags[2].1["line"], "10");
     assert_eq!(tags[4].1["path"], "src/utils.js");

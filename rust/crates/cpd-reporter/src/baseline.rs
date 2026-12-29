@@ -24,6 +24,7 @@ use cpd_core::hash::snippet_pair_hash;
 use cpd_core::models::{CpdClone, Statistics};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::Path;
 
 pub const BASELINE_VERSION: u32 = 2;
@@ -151,14 +152,7 @@ pub fn save(path: &Path, baseline: &BaselineFile) -> Result<(), BaselineError> {
         path: display.clone(),
         error: e.to_string(),
     })?;
-    // A temporary file renamed into place: a run stopped halfway leaves the
-    // old file whole, and a symlink at `path` is replaced, not followed.
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written =
-        std::fs::write(&temporary, content + "\n").and_then(|()| std::fs::rename(&temporary, path));
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
+    crate::shared::replace_file(path, |out| writeln!(out, "{content}")).map_err(|e| {
         BaselineError::Io {
             path: display,
             error: e,
@@ -261,8 +255,8 @@ pub fn mark_new_first(
 }
 
 /// Fill `newClones` / `newDuplicatedLines` on the total and per-format stat
-/// rows from the `is_new` markers. Line counting mirrors `duplicated_lines`
-/// in cpd-finder statistics (fragment A end line minus start line).
+/// rows from the `is_new` markers. Lines are counted as `duplicated_lines`
+/// in cpd-finder statistics counts them: [`CpdClone::matched_lines`].
 pub fn apply_to_stats(clones: &[CpdClone], stats: &mut Statistics) {
     stats.total.new_clones = 0;
     stats.total.new_duplicated_lines = 0;
@@ -271,11 +265,7 @@ pub fn apply_to_stats(clones: &[CpdClone], stats: &mut Statistics) {
         row.new_duplicated_lines = 0;
     }
     for clone in clones.iter().filter(|c| c.is_new) {
-        let lines = clone
-            .fragment_a
-            .end
-            .line
-            .saturating_sub(clone.fragment_a.start.line) as u64;
+        let lines = clone.matched_lines();
         stats.total.new_clones += 1;
         stats.total.new_duplicated_lines += lines;
         if let Some(row) = stats.formats.get_mut(&clone.format) {
@@ -432,9 +422,10 @@ mod tests {
         let mut stats = one_clone_stats();
         apply_to_stats(&clones, &mut stats);
         assert_eq!(stats.total.new_clones, 1);
-        assert_eq!(stats.total.new_duplicated_lines, 9);
+        // Lines 1-10, as `duplicatedLines` counts them (#1357).
+        assert_eq!(stats.total.new_duplicated_lines, 10);
         assert_eq!(stats.formats["javascript"].new_clones, 1);
-        assert_eq!(stats.formats["javascript"].new_duplicated_lines, 9);
+        assert_eq!(stats.formats["javascript"].new_duplicated_lines, 10);
     }
 
     #[test]

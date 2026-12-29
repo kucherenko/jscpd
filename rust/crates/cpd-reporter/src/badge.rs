@@ -2,10 +2,10 @@
 
 use crate::context::ReportContext;
 use crate::reporter::{Reporter, ReporterError, ReporterOptions};
-use crate::shared::Style;
+use crate::shared::{Style, replace_file};
 use cpd_core::health::Health;
 use cpd_core::models::CpdClone;
-use std::{fs, path::Path};
+use std::{fs, io::Write, path::Path};
 
 pub struct BadgeReporter {
     style: Style,
@@ -35,11 +35,15 @@ impl Reporter for BadgeReporter {
         let pct = format!("{:.1}%", ctx.stats.total.percentage);
         let color = duplication_color(ctx.stats.total.percentage);
         let badge_svg = make_badge("duplication", &pct, color);
-        fs::write(output_dir.join("jscpd-badge.svg"), badge_svg)?;
+        replace_file(&output_dir.join("jscpd-badge.svg"), |out| {
+            out.write_all(badge_svg.as_bytes())
+        })?;
 
         let lines_str = ctx.stats.total.duplicated_lines.to_string();
         let lines_badge = make_badge("dup lines", &lines_str, "#3498db");
-        fs::write(output_dir.join("jscpd-lines-badge.svg"), lines_badge)?;
+        replace_file(&output_dir.join("jscpd-lines-badge.svg"), |out| {
+            out.write_all(lines_badge.as_bytes())
+        })?;
 
         println!(
             "{}",

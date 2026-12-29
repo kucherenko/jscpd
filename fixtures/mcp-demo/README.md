@@ -57,20 +57,20 @@ mcp fixtures/mcp-demo check_duplication "$(jq -nc --rawfile code fixtures/mcp-de
 
 Semantic clones (Type-4) and `compare_folders` need the embedding model, which jscpd downloads once (548 MB):
 
-```bash
+```bash needs=model
 jscpd --semantic-download
 ```
 
 The [semantic demo](../semantic-demo/README.md) holds eight rules written in both Rust and Svelte:
 
-```bash
+```bash needs=model
 mcp fixtures/semantic-demo get_statistics '{"kinds":["semantic"]}' | jq -c .byKind
 # {"semantic":8}
 ```
 
 A snippet in another language finds the functions that do its job. `snippets/cart_totals.py` is a Python version of the semantic demo's cart totals, and it matches the Rust original and the Svelte copy:
 
-```bash
+```bash needs=model
 mcp fixtures/semantic-demo check_duplication "$(jq -nc --rawfile code fixtures/mcp-demo/snippets/cart_totals.py '{code: $code, format: "py", kinds: ["semantic"]}')" |
   jq -c '.duplications[] | {file, name, similarity}'
 # {"file":"backend/src/pricing.rs","name":"cart_totals","similarity":0.889}
@@ -79,7 +79,7 @@ mcp fixtures/semantic-demo check_duplication "$(jq -nc --rawfile code fixtures/m
 
 `compare_folders` pairs the functions of two folders as [`--compare`](../compare-demo/README.md) does. It resolves a relative path against the folder the server scans:
 
-```bash
+```bash needs=model
 mcp fixtures/compare-demo compare_folders '{"left":"python","right":"typescript"}' |
   jq -c '.code.sides[] | {path, matched, functions}'
 # {"path":"fixtures/compare-demo/python","matched":5,"functions":7}

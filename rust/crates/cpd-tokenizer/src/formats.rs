@@ -8,7 +8,7 @@ pub struct FormatEntry {
     pub parent: Option<&'static str>,
 }
 
-/// All supported language formats (223 entries).
+/// All supported language formats (225 entries).
 pub static SUPPORTED_FORMATS: &[FormatEntry] = &[
     FormatEntry {
         name: "abap",
@@ -848,6 +848,11 @@ pub static SUPPORTED_FORMATS: &[FormatEntry] = &[
         parent: None,
     },
     FormatEntry {
+        name: "blood",
+        extensions: &["blood"],
+        parent: None,
+    },
+    FormatEntry {
         name: "bnf",
         extensions: &["bnf"],
         parent: None,
@@ -1405,8 +1410,8 @@ mod tests {
     }
 
     #[test]
-    fn supported_formats_has_224_entries() {
-        assert_eq!(SUPPORTED_FORMATS.len(), 224);
+    fn supported_formats_has_225_entries() {
+        assert_eq!(SUPPORTED_FORMATS.len(), 225);
     }
 
     #[test]

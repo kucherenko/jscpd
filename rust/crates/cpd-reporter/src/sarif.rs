@@ -2,7 +2,7 @@
 // SARIF 2.1.0 reporter: writes jscpd-report.sarif.
 
 use crate::context::ReportContext;
-use crate::reporter::{Reporter, ReporterError, ReporterOptions};
+use crate::reporter::{Reporter, ReporterError, ReporterOptions, ThresholdCheck};
 use crate::rules::{self, rule_id};
 use crate::shared::{Style, clone_pair_hash, path_from_base, uri_path, write_report_file_with};
 use cpd_core::models::CpdClone;
@@ -60,7 +60,7 @@ pub struct SarifReporter {
     style: Style,
     tool_version: String,
     error_tokens: Option<u32>,
-    threshold: Option<f64>,
+    threshold: ThresholdCheck,
     /// `--report-name` with this report's extension.
     file_name: String,
     /// The folder URIs start from when a scan path lies inside it, from
@@ -77,7 +77,7 @@ impl SarifReporter {
             style: Style::new(opts.no_colors),
             tool_version: opts.tool_version.clone(),
             error_tokens: opts.sarif_error_tokens,
-            threshold: opts.threshold,
+            threshold: ThresholdCheck::new(opts),
             file_name: opts.report_file("sarif"),
             base: opts.sarif_root.clone(),
         }
@@ -242,8 +242,8 @@ impl Serialize for Results<'_> {
 
 fn artifact_location((root, uri): &Artifact, base_ids: &HashMap<String, String>) -> Value {
     let mut loc = json!({ "uri": uri_path(uri) });
-    if let Some(root) = root {
-        loc["uriBaseId"] = json!(base_ids[root]);
+    if let Some(id) = root.as_ref().and_then(|root| base_ids.get(root)) {
+        loc["uriBaseId"] = json!(id);
     }
     loc
 }
@@ -335,14 +335,17 @@ impl Reporter for SarifReporter {
         ctx: &ReportContext,
         output_dir: &Path,
     ) -> Result<(), ReporterError> {
-        let over_threshold = self
-            .threshold
-            .is_some_and(|t| ctx.stats.total.percentage > t);
+        let over_threshold = self.threshold.exceeded(&ctx.stats.total);
 
-        // Every source file is read here, before the report is opened: a scan
-        // can hold the report of an earlier run, and opening empties it.
+        // `artifacts` comes before `results` in the file, so the files are
+        // numbered before the first result is written.
         let (artifacts, parts) = collect_parts(self, clones);
-        let base_ids = uri_base_ids(self.base.as_deref(), &artifacts);
+        // A recording is scanned in a temporary folder, gone when the report
+        // is read: its URIs stand alone.
+        let base_ids = match ctx.repeats {
+            Some(_) => HashMap::new(),
+            None => uri_base_ids(self.base.as_deref(), &artifacts),
+        };
 
         let original_uri_base_ids: serde_json::Map<String, Value> = base_ids
             .iter()
@@ -442,7 +445,7 @@ mod tests {
                 .unwrap()
                 .to_owned();
             let path = dir.join(name);
-            fs::write(&path, &lines).unwrap();
+            std::fs::write(&path, &lines).unwrap();
             fragment.source_id = path.to_string_lossy().into_owned();
         }
     }

@@ -323,6 +323,25 @@ impl CpdClone {
         span.saturating_sub(self.unmatched_lines[index]) as u64
     }
 
+    /// Lines a report shows for this clone on its own: [`matched_lines`],
+    /// but the whole span for a `--similarity` pair. There
+    /// `unmatched_lines` holds the lines other clones already count in the
+    /// statistics, and the pair itself would show too few, or none.
+    ///
+    /// [`matched_lines`]: Self::matched_lines
+    pub fn reported_lines(&self) -> u64 {
+        if self.similarity_method == Some(SimilarityMethod::Ast) {
+            let span = self
+                .fragment_a
+                .end
+                .line
+                .saturating_sub(self.fragment_a.start.line)
+                + 1;
+            return u64::from(span);
+        }
+        self.matched_lines()
+    }
+
     /// An exact clone with no baseline, similarity or gap metadata.
     pub fn exact(
         format: impl Into<String>,
@@ -353,6 +372,17 @@ impl CpdClone {
             &self.fragment_b.source_id,
             self.fragment_b.start.line,
         )
+    }
+
+    /// The order function pairs are reported in: the most similar first, then
+    /// by language and by [`Self::position_key`].
+    pub fn structure_order(&self, other: &Self) -> std::cmp::Ordering {
+        let score = |c: &Self| c.structure.as_ref().map_or(0.0, StructuralMatch::score);
+        let language = |c: &Self| c.structure.as_ref().map(|s| s.language.clone());
+        score(other)
+            .total_cmp(&score(self))
+            .then_with(|| language(self).cmp(&language(other)))
+            .then_with(|| self.position_key().cmp(&other.position_key()))
     }
 
     /// `similarity` rounded to three decimals as an f64, the form reporters

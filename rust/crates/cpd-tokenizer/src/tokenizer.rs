@@ -67,6 +67,10 @@ pub struct TokenizeOptions {
     /// Drop `@Name`, `@a.b.Name` and `@Name(...)` annotation/decorator
     /// sequences before hashing, in formats listed by [`strips_annotations`].
     pub ignore_annotations: bool,
+    /// Leave the prose of a Markdown file out: its front matter and its code
+    /// fences are still tokenized, each in its own language, but for a fence
+    /// of Markdown (issue #1004).
+    pub no_prose: bool,
     /// Pre-compiled code-level regex patterns inherited from v4 `ignorePattern`.
     /// Before tokenization, these are matched against the source text and
     /// overlapping byte ranges are added to `ignore_ranges`.
@@ -86,6 +90,7 @@ impl TokenizeOptions {
             ignore_identifiers: false,
             ignore_literals: false,
             ignore_annotations: false,
+            no_prose: false,
             ignore_ranges: Vec::new(),
             code_ignore_regexes: Vec::new(),
             strip_types_formats: std::collections::HashSet::new(),
@@ -102,19 +107,22 @@ pub fn tokenize_format_to_detection(
     source: &str,
     options: &TokenizeOptions,
 ) -> Vec<DetectionToken> {
-    let raw = match format {
-        "javascript" | "typescript" | "jsx" | "tsx" => {
-            if should_strip_types(format, options) {
-                crate::javascript::tokenize_js_stripped(source, format)
-            } else {
-                crate::javascript::tokenize_js(source, format)
-            }
-        }
+    let mut raw = match format {
+        "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         "vue" | "svelte" | "astro" => crate::sfc::tokenize_sfc(source, format, options.mode),
         "markdown" | "md" => crate::generic::tokenize_generic(source, format),
         _ => crate::generic::tokenize_generic(source, format),
     };
+    unify_strings(&mut raw, format, options);
     tokens_to_detection(raw, options, NameRules::of(format))
+}
+
+/// Strings over several lines match like code does: whatever their line
+/// endings, and in the modes that skip whitespace whatever their indentation.
+fn unify_strings(tokens: &mut [Token], format: &str, options: &TokenizeOptions) {
+    if format == "blood" {
+        crate::blood::unify_lines(tokens, options.mode == Mode::Strict);
+    }
 }
 
 /// [`tokenize_format_to_detection`] for the block of a host file that
@@ -137,6 +145,7 @@ pub fn tokenize_block_to_detection(
         ignore_identifiers: options.ignore_identifiers,
         ignore_literals: options.ignore_literals,
         ignore_annotations: options.ignore_annotations,
+        no_prose: options.no_prose,
         code_ignore_regexes: Vec::new(),
         strip_types_formats: options.strip_types_formats.clone(),
     };
@@ -156,6 +165,16 @@ pub fn ranges_in(ranges: &[[usize; 2]], block: std::ops::Range<usize>) -> Vec<[u
             ]
         })
         .collect()
+}
+
+/// The tokens of a JavaScript or TypeScript source, as `options` ask for them.
+fn tokenize_js_for(source: &str, format: &str, options: &TokenizeOptions) -> Vec<Token> {
+    crate::javascript::tokenize_js_with(
+        source,
+        format,
+        should_strip_types(format, options),
+        options.ignore_identifiers,
+    )
 }
 
 /// True when this format's TypeScript-only syntax must be stripped for
@@ -198,7 +217,7 @@ pub fn push_token(
     start: cpd_core::models::Location,
     end: cpd_core::models::Location,
     options: &TokenizeOptions,
-    fold_names: bool,
+    rules: NameRules,
     member: bool,
 ) -> bool {
     // Drop Ignore-marked tokens in all modes.
@@ -233,7 +252,7 @@ pub fn push_token(
         Mode::Strict => {} // keep everything (except Ignore, handled above)
     }
     let raw_hash = hash_token(kind.discriminant(), value, options.ignore_case);
-    let (hash, name) = match normalized_value(&kind, value, options) {
+    let (hash, name) = match normalized_value(&kind, value, options, rules) {
         Some(placeholder) => {
             // The language decides whether a name keeps its case, whatever
             // --ignore-case says, and a member is another name than a local
@@ -241,9 +260,9 @@ pub fn push_token(
             // identifiers.
             let name = match placeholder {
                 RENAMED_IDENTIFIER => {
-                    let name = match fold_names == options.ignore_case {
+                    let name = match rules.fold_case == options.ignore_case {
                         true => raw_hash,
-                        false => hash_token(kind.discriminant(), value, fold_names),
+                        false => hash_token(kind.discriminant(), value, rules.fold_case),
                     };
                     match member {
                         true => name | MEMBER_NAME,
@@ -309,6 +328,9 @@ pub struct NameRules {
     pub members: bool,
     /// A name after `->` is a member, as in C, C++ and PHP.
     pub arrows: bool,
+    /// The tokenizer tells keywords from names, so a name listed in
+    /// [`COMMON_KEYWORDS`], such as `end`, is a name like any other.
+    pub own_keywords: bool,
 }
 
 impl NameRules {
@@ -322,6 +344,7 @@ impl NameRules {
             fold_case: names_ignore_case(format),
             members: DOT_MEMBERS.contains(&format),
             arrows: ARROW_MEMBERS.contains(&format),
+            own_keywords: matches!(format, "javascript" | "typescript" | "jsx" | "tsx"),
         }
     }
 }
@@ -332,6 +355,7 @@ const DOT_MEMBERS: &[&str] = &[
     "apex",
     "arduino",
     "bison",
+    "blood",
     "c",
     "c-header",
     "cfscript",
@@ -514,7 +538,7 @@ pub(crate) fn detection_tokens(
             t.start,
             t.end,
             options,
-            rules.fold_case,
+            rules,
             member,
         );
         if track && kept && !comment {
@@ -534,10 +558,11 @@ fn normalized_value(
     kind: &TokenKind,
     value: &str,
     options: &TokenizeOptions,
+    rules: NameRules,
 ) -> Option<&'static str> {
     match kind {
         TokenKind::Identifier if options.ignore_identifiers => {
-            if is_common_keyword(value) {
+            if !rules.own_keywords && is_common_keyword(value) {
                 None
             } else {
                 Some(RENAMED_IDENTIFIER)
@@ -573,11 +598,13 @@ fn literal_placeholder(value: &str) -> Option<&'static str> {
         return Some("$num");
     }
     if first.is_ascii_alphabetic() || first == b'@' {
-        let quote_at = bytes
+        // Raw strings such as Blood's `r###"..."###` take any number of `#`.
+        let hashes = bytes[1..].iter().take_while(|&&b| b == b'#').count();
+        let quoted = bytes
             .iter()
-            .take(4)
-            .position(|b| matches!(b, b'"' | b'\'' | b'`'));
-        if quote_at.is_some() {
+            .take(4.max(hashes + 2))
+            .any(|b| matches!(b, b'"' | b'\'' | b'`'));
+        if quoted {
             return Some("$str");
         }
     }
@@ -722,14 +749,16 @@ pub fn strips_annotations(format: &str) -> bool {
             | "python"
             | "dart"
             | "swift"
+            | "blood"
     )
 }
 
 /// Flag `@Name`, `@a.b.Name` and `@Name(...)` token runs so the detection
 /// path drops them (issue #998). Whitespace tokens inside a run are tolerated
 /// only between the name and its argument list. Returns one flag per token,
-/// or an empty vector when nothing matched.
-fn mark_annotations(tokens: &[Token]) -> Vec<bool> {
+/// or an empty vector when nothing matched. `any_name` is false in formats
+/// where a keyword after `@` is no annotation.
+fn mark_annotations(tokens: &[Token], any_name: bool) -> Vec<bool> {
     let n = tokens.len();
     let mut i = 0;
     let mut flags: Vec<bool> = Vec::new();
@@ -740,9 +769,9 @@ fn mark_annotations(tokens: &[Token]) -> Vec<bool> {
         // identifier.
         let starts_annotation = tokens[i].value == "@"
             && tokens[i].kind != TokenKind::Ignore
-            && tokens
-                .get(i + 1)
-                .is_some_and(|t| t.kind == TokenKind::Identifier && !is_common_keyword(&t.value));
+            && tokens.get(i + 1).is_some_and(|t| {
+                t.kind == TokenKind::Identifier && (any_name || !is_common_keyword(&t.value))
+            });
         if !starts_annotation {
             i += 1;
             continue;
@@ -832,13 +861,15 @@ pub fn tokenize_to_detection(
     // without risk of introducing per-tokenizer bugs. The conversion is O(n)
     // and eliminates the separate filter pass and hash computation that
     // previously happened inside detect.rs.
-    let raw = if should_strip_types(format, options) {
-        crate::javascript::tokenize_js_stripped(source, format)
-    } else {
-        dispatch_tokenizer(format, source, options.mode)
+    let mut raw = match format {
+        "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
+        _ => dispatch_tokenizer(format, source, options.mode),
     };
+    unify_strings(&mut raw, format, options);
     let annotation = if options.ignore_annotations && strips_annotations(format) {
-        mark_annotations(&raw)
+        // `@inline` and `@export` are attributes of Blood.
+        let any_name = format == "blood" || NameRules::of(format).own_keywords;
+        mark_annotations(&raw, any_name)
     } else {
         Vec::new()
     };
@@ -1274,6 +1305,127 @@ mod tests {
     }
 
     #[test]
+    fn a_name_that_is_a_keyword_elsewhere_is_renamed() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        let code = |name: &str| {
+            format!(
+                "const [{name}, b] = f(a.{name});\nfor (const {name} of c) g({{ {name}, d: {name} + 1 }});\n"
+            )
+        };
+        for format in ["javascript", "typescript", "jsx", "tsx"] {
+            let renamed = hashes(&det(&code("start"), format, &opts));
+            // The last three are keywords in other languages only.
+            for name in [
+                "from", "of", "as", "type", "get", "set", "async", "source", "target", "meta",
+                "module", "require", "symbol", "object", "string", "number", "end", "match", "ref",
+            ] {
+                assert_eq!(
+                    hashes(&det(&code(name), format, &opts)),
+                    renamed,
+                    "{format}: {name}"
+                );
+            }
+        }
+        let a = det("const a = <Field type={b} />;", "tsx", &opts);
+        let b = det("const a = <Field size={b} />;", "tsx", &opts);
+        assert_eq!(hashes(&a), hashes(&b), "a JSX attribute is a name");
+    }
+
+    #[test]
+    fn a_keyword_that_is_a_name_elsewhere_is_kept() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        for (a, b) in [
+            ("let a: string;", "let a: number;"),
+            ("let a: string;", "let a: B;"),
+            ("a as B;", "a satisfies B;"),
+            ("a as const;", "a as B;"),
+            (
+                "({ get a() { return 1; } });",
+                "({ async a() { return 1; } });",
+            ),
+            ("for (const a of b) c();", "for (const a in b) c();"),
+            ("class A { readonly b = 1 }", "class A { static b = 1 }"),
+            ("class A { constructor() {} }", "class A { start() {} }"),
+            ("f(undefined);", "f(a);"),
+        ] {
+            assert_ne!(
+                hashes(&det(a, "typescript", &opts)),
+                hashes(&det(b, "typescript", &opts)),
+                "{a} / {b}"
+            );
+        }
+        let code = "import { from } from 'a';\nimport.meta.url;";
+        let texts: Vec<&str> = names(code, "typescript", &opts)
+            .into_iter()
+            .map(|(text, _)| text)
+            .collect();
+        assert_eq!(texts, ["from", "url"], "only the imported `from`");
+    }
+
+    #[test]
+    fn a_fragment_renames_the_names_its_source_does() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        // The tail of one function and the head of the next, which the parser
+        // gives up on.
+        let fragment = "  const { type, end } = await import(from);\n  return { get: b.get(type), of: end as string, meta: import.meta };\n}\n\nexport async function g(source: string) {\n  for (const target of source) if (target in set) set.type = target;\n";
+        let source = format!("async function f(from, b) {{\n{fragment}}}\n");
+        let whole = hashes(&det(&source, "typescript", &opts));
+        let part = hashes(&det(fragment, "typescript", &opts));
+        assert!(part.len() > 60, "{}", part.len());
+        assert!(whole.windows(part.len()).any(|w| w == part));
+    }
+
+    #[test]
+    fn a_word_in_a_fragment_is_the_name_it_is_in_its_source() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        for code in [
+            "async(value);",
+            "a = async (x) => x;",
+            "a = async (x: B): Promise<C> => x;",
+            "const string = 1; use(string);",
+            "function f(object: object, symbol = 1) { return object; }",
+            "const a = { string, number: 1, object };",
+            "if (typeof string !== 'string' || !object) f(a, string);",
+            "const a = from[b] * from * c + out[0];",
+            "const a = of(b); for (const c of (d)) f(of(c));",
+            "type A = keyof (B);",
+            "const a = b as (C);",
+            "const a = 3 as 2;",
+            "if (!satisfies(a, b)) f();",
+            "let a: [string, number]; let b: Map<string, number>;",
+            "class A { get [b]() { return 1; } async *c() {} }",
+        ] {
+            // The parser gives up on the first `}`.
+            let fragment = format!("}}\n{code}\n");
+            let whole = hashes(&det(
+                &format!("function f() {{\n{fragment}"),
+                "typescript",
+                &opts,
+            ));
+            let part = hashes(&det(&fragment, "typescript", &opts));
+            assert!(whole.ends_with(&part), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_decorator_can_have_the_name_of_a_keyword_of_another_language() {
+        for ignore_identifiers in [false, true] {
+            let mut opts = TokenizeOptions::new(Mode::Mild);
+            opts.ignore_annotations = true;
+            opts.ignore_identifiers = ignore_identifiers;
+            let plain = hashes(&det("class A {}", "typescript", &opts));
+            for name in ["Component", "end", "match", "ref"] {
+                let code = format!("@{name} class A {{}}");
+                assert_eq!(hashes(&det(&code, "typescript", &opts)), plain, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn ignore_literals_folds_strings_and_numbers_separately() {
         let mut opts = TokenizeOptions::new(Mode::Mild);
         opts.ignore_literals = true;
@@ -1306,6 +1458,64 @@ mod tests {
         assert_eq!(hashes(&a), hashes(&b), "colors fold like numbers");
         assert_eq!(literal_placeholder("#t"), None, "only a color is a number");
         assert_eq!(literal_placeholder("#\"re\""), None);
+    }
+
+    #[test]
+    fn the_indentation_of_a_blood_string_counts_in_strict_mode_only() {
+        let hashes = |source: &str, mode: Mode| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &TokenizeOptions::new(mode))
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = "f(\"one\n  two\")";
+        for (mode, same) in [
+            (Mode::Strict, false),
+            (Mode::Mild, true),
+            (Mode::Weak, true),
+        ] {
+            assert_eq!(hashes(plain, mode), hashes("f(\"one\r\n  two\")", mode));
+            let indented = hashes("f(\"one\n    two\")", mode);
+            assert_eq!(hashes(plain, mode) == indented, same);
+        }
+    }
+
+    #[test]
+    fn ignore_literals_folds_every_string_of_blood() {
+        let mut options = TokenizeOptions::new(Mode::Mild);
+        options.ignore_literals = true;
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = hashes("f(\"a\", 1)");
+        for string in [
+            "\"\"\"\n  1 item\n  ${n} more\n  \"\"\"",
+            "\"one\ntwo\"",
+            "r####\"x\"###\"####",
+            "b\"x\"",
+        ] {
+            assert_eq!(hashes(&format!("f({string}, 2)")), plain, "{string}");
+        }
+    }
+
+    #[test]
+    fn ignore_annotations_drops_blood_attributes_named_like_keywords() {
+        let options = TokenizeOptions {
+            ignore_annotations: true,
+            ..TokenizeOptions::new(Mode::Mild)
+        };
+        let plain = "pub fn size(l: Line) -> u64 { l.qty }";
+        let marked = format!("@inline @derive(Copy, Eq) @overflow(wrap)\n{plain}");
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        assert_eq!(hashes(&marked), hashes(plain));
     }
 
     #[test]

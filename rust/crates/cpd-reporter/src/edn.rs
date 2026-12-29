@@ -70,14 +70,7 @@ impl Reporter for EdnReporter {
 /// `--similarity` pairs are left out: they are among `similar`.
 pub fn render(similar: &[CpdClone], clones: &[CpdClone]) -> String {
     let mut candidates: Vec<&CpdClone> = similar.iter().filter(|c| c.structure.is_some()).collect();
-    candidates.sort_by(|x, y| {
-        let score = |c: &CpdClone| c.structure.as_ref().map_or(0.0, |s| s.score());
-        let language = |c: &CpdClone| c.structure.as_ref().map(|s| s.language.clone());
-        score(y)
-            .total_cmp(&score(x))
-            .then_with(|| language(x).cmp(&language(y)))
-            .then_with(|| x.position_key().cmp(&y.position_key()))
-    });
+    candidates.sort_by(|x, y| x.structure_order(y));
     let others: Vec<&CpdClone> = clones
         .iter()
         .filter(|c| c.similarity_method != Some(SimilarityMethod::Ast))

@@ -11,13 +11,13 @@ const packageJson = JSON.parse(
 const npmVersion = packageJson.version;
 
 const subCrates = [
-  { dir: "crates/cpd-core", version: "0.1.24" },
-  { dir: "crates/cpd-tokenizer", version: "0.1.23" },
-  { dir: "crates/cpd-similarity", version: "0.1.2" },
-  { dir: "crates/cpd-finder", version: "0.1.23" },
-  { dir: "crates/cpd-reporter", version: "0.1.25" },
-  { dir: "crates/cpd-semantic", version: "0.1.5" },
-  { dir: "crates/basta", version: "0.3.4" },
+  { dir: "crates/cpd-core", version: "0.2.0" },
+  { dir: "crates/cpd-tokenizer", version: "0.2.0" },
+  { dir: "crates/cpd-similarity", version: "0.2.0" },
+  { dir: "crates/cpd-finder", version: "0.2.0" },
+  { dir: "crates/cpd-reporter", version: "0.2.0" },
+  { dir: "crates/cpd-semantic", version: "0.2.0" },
+  { dir: "crates/basta", version: "0.4.0" },
 ];
 
 const mainCrate = { dir: "crates/cpd", version: npmVersion };
@@ -204,6 +204,20 @@ const pypiVersion = toPep440(npmVersion);
   }
 }
 
+// Sync the BibTeX entry of the README's Citation section with CITATION.cff:
+// the same version, and the year of its release.
+const bibtexVersion = /^( {2}version +)= \{.*\},$/m;
+const bibtexYear = /^( {2}year +)= \{.*\},$/m;
+{
+  const citation = fs.readFileSync(path.join(root, "..", "CITATION.cff"), "utf8");
+  const year = /^date-released: (\d{4})/m.exec(citation)[1];
+  const changed = updateCargoToml(path.join(root, "..", "README.md"), [
+    [bibtexVersion, `$1= {${npmVersion}},`],
+    [bibtexYear, `$1= {${year}},`],
+  ]);
+  console.log(`${changed ? "Updated" : "No change"} ../README.md citation to ${npmVersion}`);
+}
+
 // Sync the repository-root pyproject.toml. It is a private project whose only
 // job is to make `pre-commit` (language: python, see .pre-commit-hooks.yaml)
 // install the `jscpd` binary from PyPI when a project points its hook at this
@@ -236,6 +250,12 @@ const pypiVersion = toPep440(npmVersion);
     const version = /^version: (.*)$/m.exec(citation)?.[1];
     if (version !== npmVersion) {
       problems.push(`../CITATION.cff: version is ${version}, expected ${npmVersion}`);
+    }
+  }
+  {
+    const readme = fs.readFileSync(path.join(root, "..", "README.md"), "utf8");
+    if (!bibtexVersion.exec(readme)?.[0].includes(`{${npmVersion}}`)) {
+      problems.push(`../README.md: the BibTeX entry does not cite ${npmVersion}`);
     }
   }
   {

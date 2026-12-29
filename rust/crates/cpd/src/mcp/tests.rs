@@ -1242,6 +1242,33 @@ fn gap_clones_alone_can_be_asked_for() {
 }
 
 #[test]
+fn a_function_pair_gives_all_its_lines_next_to_exact_clones() {
+    // The line inserted in the middle cuts the token clone in two, and the
+    // two hold nearly every line of the pair.
+    let line = |i: usize| format!("  const v{i} = compute{i}(items, rate, {i}) + offset{i};\n");
+    let top: String = (1..=5).map(line).collect();
+    let end: String = (6..=10).map(line).collect();
+    let function = |middle: &str| {
+        format!("function one(items, rate) {{\n{top}{middle}{end}  return v1 + v10;\n}}\n")
+    };
+    let dir = project(&[
+        ("one.js", &function("")),
+        ("two.js", &function("  if (rate > 3) { log(items); }\n")),
+    ]);
+    let mut s = McpServer::new(Settings::of_run(run_config(&dir, 30)));
+    let found = payload(&call(
+        &mut s,
+        "check_current_directory",
+        json!({ "kinds": ["exact", "ast"] }),
+    ));
+    assert_eq!(found["byKind"]["exact"], 2, "{found}");
+    let dups = found["duplications"].as_array().unwrap();
+    let pair = dups.iter().find(|d| d["method"] == "ast").expect("a pair");
+    let span = pair["endA"].as_u64().unwrap() - pair["startA"].as_u64().unwrap() + 1;
+    assert_eq!(pair["lines"], span, "{found}");
+}
+
+#[test]
 fn a_semantic_check_of_a_format_without_functions_says_why() {
     let dir = project(&[("one.js", ADD), ("two.js", ADD)]);
     let semantic = cpd_semantic::SemanticOptions {
