@@ -8,7 +8,7 @@
 use super::findings::Snapshot;
 use super::settings::{Analyses, Analysis};
 use crate::cli::{
-    Cli, ConfigDiagnostic, ConfigFile, config_from_json, normalize_v4_config, setting_name,
+    Cli, ConfigDiagnostic, ConfigFile, config_from_json, normalize_no_symlinks, setting_name,
 };
 use crate::index::ScanIndex;
 use crate::options::Options;
@@ -94,9 +94,11 @@ pub fn plan(folders: &[PathBuf], config_dirs: &[PathBuf]) -> Vec<Plan> {
 /// that holds both spellings, and the whole config would go with it.
 fn merge_settings(config: &mut serde_json::Value, settings: &serde_json::Value) {
     let mut settings = settings.clone();
-    // Turns `noSymlinks` into `followSymlinks`, its opposite.
-    normalize_v4_config(config);
-    normalize_v4_config(&mut settings);
+    for value in [&mut *config, &mut settings] {
+        if let Some(value) = value.as_object_mut() {
+            normalize_no_symlinks(value);
+        }
+    }
     // The options and the keys of the sections have two spellings. What is
     // deeper can be the user's own names, such as `semantic.params`.
     merge_json(config, &settings, 2);
@@ -589,6 +591,22 @@ mod tests {
     }
 
     #[test]
+    fn format_mappings_merge_format_by_format() {
+        let config = r#"{"formatsExts": {"python": ["projectpy"], "go": ["projectgo"]}}"#;
+        for (settings, python) in [
+            (json!({"formatsExts": {}}), "projectpy"),
+            (
+                json!({"formats-exts": {"python": ["editorpy"]}}),
+                "editorpy",
+            ),
+        ] {
+            let options = options_with_settings("mappings", config, settings);
+            assert_eq!(options.formats_exts["python"], [python]);
+            assert_eq!(options.formats_exts["go"], ["projectgo"]);
+        }
+    }
+
+    #[test]
     fn names_of_the_user_inside_a_section_are_not_spellings() {
         let mut config = json!({"semantic": {"params": {"task-type": "a"}}});
         merge_settings(
@@ -606,6 +624,7 @@ mod tests {
         for (config, follow) in [
             (r#"{"noSymlinks": true}"#, true),
             (r#"{"noSymLinks": false}"#, false),
+            (r#"{"noSymlinks": false, "noSymLinks": true}"#, true),
         ] {
             let options =
                 options_with_settings("symlinks", config, json!({"followSymlinks": follow}));

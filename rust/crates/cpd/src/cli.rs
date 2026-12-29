@@ -1458,6 +1458,26 @@ pub(crate) fn setting_name(key: &str) -> String {
     }
 }
 
+/// Turn v4's `noSymlinks` / `noSymLinks` (bool) into `followSymlinks`, its
+/// opposite. With both spellings the first one counts.
+pub(crate) fn normalize_no_symlinks(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let no_symlinks = obj.remove("noSymlinks");
+    let no_sym_links = obj.remove("noSymLinks");
+    if let Some(val) = no_symlinks.or(no_sym_links) {
+        let inverted = match val {
+            serde_json::Value::Bool(b) => !b,
+            _ => true,
+        };
+        obj.entry("followSymlinks".to_string())
+            .and_modify(|e| {
+                if let serde_json::Value::Bool(existing) = e {
+                    *existing = *existing && inverted;
+                }
+            })
+            .or_insert_with(|| serde_json::Value::Bool(inverted));
+    }
+}
+
 /// Normalize v4 config fields in a JSON value before deserializing to ConfigFile.
 ///
 /// Handles:
@@ -1468,7 +1488,7 @@ pub(crate) fn setting_name(key: &str) -> String {
 /// - `"formatsExts"` / `"formats-exts"` as array or object → converted to string
 /// - `"format"` / `"formats"` as string → wrapped in array
 /// - `"threshold"` as string → converted to number
-pub(crate) fn normalize_v4_config(value: &mut serde_json::Value) {
+fn normalize_v4_config(value: &mut serde_json::Value) {
     let obj = match value.as_object_mut() {
         Some(o) => o,
         None => return,
@@ -1512,23 +1532,7 @@ pub(crate) fn normalize_v4_config(value: &mut serde_json::Value) {
     // "ignorePattern" which is code-level regex). Both are kept as distinct fields
     // in ConfigFile — no merging needed.
 
-    // "noSymlinks" / "noSymLinks" (bool) → inverted "followSymlinks"
-    let no_symlinks_val = obj
-        .remove("noSymlinks")
-        .or_else(|| obj.remove("noSymLinks"));
-    if let Some(val) = no_symlinks_val {
-        let inverted = match val {
-            serde_json::Value::Bool(b) => !b,
-            _ => true,
-        };
-        obj.entry("followSymlinks".to_string())
-            .and_modify(|e| {
-                if let serde_json::Value::Bool(existing) = e {
-                    *existing = *existing && inverted;
-                }
-            })
-            .or_insert_with(|| serde_json::Value::Bool(inverted));
-    }
+    normalize_no_symlinks(obj);
 
     // "formatsExts" / "formats-exts" type coercion: accept array or object, convert to string
     for key in &["formatsExts", "formats-exts"] {
