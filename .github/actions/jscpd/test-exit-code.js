@@ -40,6 +40,7 @@ for (const [exitCode, description] of [
           env: {
             ...process.env,
             GITHUB_OUTPUT: output.replace(/\\/g, "/"),
+            GITHUB_ACTION_PATH: path.dirname(actionPath).replace(/\\/g, "/"),
             INPUT_PATH: ".",
             INPUT_REPORTERS: "json",
             INPUT_OUTPUT: temp.replace(/\\/g, "/"),
@@ -49,7 +50,9 @@ for (const [exitCode, description] of [
       );
       assert.ifError(result.error);
       assert.equal(result.status, exitCode, result.stderr);
-      assert.equal(fs.readFileSync(output, "utf8").trim(), `exit-code=${exitCode}`);
+      assert.match(fs.readFileSync(output, "utf8"), new RegExp(`^exit-code=${exitCode}$`, "m"));
+
+      const [, before] = fs.readFileSync(output, "utf8").match(/^reports-before=(.*)$/m);
 
       // Reporting must still work after a failed detection step.
       fs.writeFileSync(path.join(temp, "jscpd-report.json"), JSON.stringify({
@@ -59,7 +62,7 @@ for (const [exitCode, description] of [
       }));
       const parsed = spawnSync(process.execPath, [path.join(__dirname, "parse-output.js"), temp], {
         encoding: "utf8",
-        env: { ...process.env, GITHUB_OUTPUT: output },
+        env: { ...process.env, GITHUB_OUTPUT: output, REPORTS_BEFORE: before },
       });
       assert.equal(parsed.status, 0, parsed.stderr);
       const outputs = fs.readFileSync(output, "utf8");
