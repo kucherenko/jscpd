@@ -825,6 +825,7 @@ pub struct ConfigFile {
     #[serde(alias = "no-colors")]
     pub no_colors: Option<bool>,
     pub absolute: Option<bool>,
+    #[serde(alias = "git-root")]
     pub git_root: Option<bool>,
     #[serde(alias = "ignore-case")]
     pub ignore_case: Option<bool>,
@@ -1257,6 +1258,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "noColors",
     "absolute",
     "gitRoot",
+    "git-root",
     "ignoreCase",
     "ignoreIdentifiers",
     "ignoreLiterals",
@@ -1440,6 +1442,44 @@ fn check_v4_migration(field: &str) -> Option<String> {
         .map(|(_, v)| v.to_string())
 }
 
+/// The one name of a config key that has several: `min-tokens` is
+/// `minTokens`, and `formats` and `basta` are the aliases of `ConfigFile`
+/// that are other words.
+pub(crate) fn setting_name(key: &str) -> String {
+    let mut words = key.split('-');
+    let mut name = words.next().unwrap_or_default().to_string();
+    for word in words {
+        let mut chars = word.chars();
+        name.extend(chars.next().map(|c| c.to_ascii_uppercase()));
+        name.push_str(chars.as_str());
+    }
+    match name.as_str() {
+        "formats" => "format".to_string(),
+        "basta" => "deadCode".to_string(),
+        _ => name,
+    }
+}
+
+/// Turn v4's `noSymlinks` / `noSymLinks` (bool) into `followSymlinks`, its
+/// opposite. With both spellings the first one counts.
+pub(crate) fn normalize_no_symlinks(obj: &mut serde_json::Map<String, serde_json::Value>) {
+    let no_symlinks = obj.remove("noSymlinks");
+    let no_sym_links = obj.remove("noSymLinks");
+    if let Some(val) = no_symlinks.or(no_sym_links) {
+        let inverted = match val {
+            serde_json::Value::Bool(b) => !b,
+            _ => true,
+        };
+        obj.entry("followSymlinks".to_string())
+            .and_modify(|e| {
+                if let serde_json::Value::Bool(existing) = e {
+                    *existing = *existing && inverted;
+                }
+            })
+            .or_insert_with(|| serde_json::Value::Bool(inverted));
+    }
+}
+
 /// Normalize v4 config fields in a JSON value before deserializing to ConfigFile.
 ///
 /// Handles:
@@ -1494,23 +1534,7 @@ fn normalize_v4_config(value: &mut serde_json::Value) {
     // "ignorePattern" which is code-level regex). Both are kept as distinct fields
     // in ConfigFile — no merging needed.
 
-    // "noSymlinks" / "noSymLinks" (bool) → inverted "followSymlinks"
-    let no_symlinks_val = obj
-        .remove("noSymlinks")
-        .or_else(|| obj.remove("noSymLinks"));
-    if let Some(val) = no_symlinks_val {
-        let inverted = match val {
-            serde_json::Value::Bool(b) => !b,
-            _ => true,
-        };
-        obj.entry("followSymlinks".to_string())
-            .and_modify(|e| {
-                if let serde_json::Value::Bool(existing) = e {
-                    *existing = *existing && inverted;
-                }
-            })
-            .or_insert_with(|| serde_json::Value::Bool(inverted));
-    }
+    normalize_no_symlinks(obj);
 
     // "formatsExts" / "formats-exts" type coercion: accept array or object, convert to string
     for key in &["formatsExts", "formats-exts"] {
@@ -3268,6 +3292,37 @@ mod tests {
     #[ignore = "known bug: summary, summaryTop, summaryBy and fail-on-empty are applied from the config but warned about as unknown fields"]
     fn summary_keys_in_the_config_are_not_warned_about_as_unknown() {
         assert_eq!(keys_warned_about_as_unknown(), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_editor_and_the_config_can_spell_every_key_differently() {
+        // Two spellings of one key left side by side are a "duplicate field",
+        // which costs the project its whole config.
+        let keys = config_file_keys();
+        // A spelling the parser does not know would take the value of the
+        // one it does.
+        for key in &keys {
+            let kebab = key.chars().fold(String::new(), |mut kebab, c| {
+                if c.is_ascii_uppercase() {
+                    kebab.push('-');
+                }
+                kebab.push(c.to_ascii_lowercase());
+                kebab
+            });
+            assert!(keys.contains(&kebab.as_str()), "{key} has no {kebab}");
+        }
+        for config_key in &keys {
+            for editor_key in &keys {
+                let spelled = serde_json::json!({ *config_key: null, *editor_key: null });
+                let one_field = serde_json::from_value::<ConfigFile>(spelled)
+                    .is_err_and(|e| e.to_string().contains("duplicate field"));
+                assert_eq!(
+                    setting_name(config_key) == setting_name(editor_key),
+                    one_field || config_key == editor_key,
+                    "{config_key} and {editor_key}"
+                );
+            }
+        }
     }
 
     #[test]
