@@ -2,12 +2,14 @@
 // Runs the demos in fixtures/ and compares what jscpd prints with what their
 // READMEs promise. See "Fixtures" in CONTRIBUTING.md for the rules.
 //
-//   node rust/scripts/check-fixtures.mjs                 every fixture
-//   node rust/scripts/check-fixtures.mjs type2 go        only these
-//   node rust/scripts/check-fixtures.mjs --with model    also the blocks marked needs=model
-//   node rust/scripts/check-fixtures.mjs --update        rewrite the counts of the folders without a README
-//   node rust/scripts/check-fixtures.mjs --verbose       print every command as it is checked
-//   node rust/scripts/check-fixtures.mjs --bin <dir>     where jscpd and basta are (default rust/target/release)
+//   node scripts/check-fixtures.mjs                 every fixture
+//   node scripts/check-fixtures.mjs type2 go        only these
+//   node scripts/check-fixtures.mjs --with model    also the blocks marked needs=model
+//   node scripts/check-fixtures.mjs --update        rewrite the counts of the folders without a README
+//   node scripts/check-fixtures.mjs --verbose       print every command as it is checked
+//   node scripts/check-fixtures.mjs --jscpd source   build this checkout and check it (the default)
+//   node scripts/check-fixtures.mjs --jscpd 5.5.0    a version from npm, or a tag such as latest
+//   node scripts/check-fixtures.mjs --jscpd <path>   a binary that is already there
 
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
@@ -16,8 +18,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
-const COUNTS = path.join(ROOT, "rust/scripts/fixture-counts.json");
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const COUNTS = path.join(ROOT, "scripts/fixture-counts.json");
 const TIMEOUT_MS = 120_000;
 
 /// The `bash` blocks of a README and the `text output` blocks after them:
@@ -148,10 +150,27 @@ function copyRepo(target) {
   execFileSync("git", ["init", "-q"], { cwd: target });
 }
 
+/// The folder with the jscpd to check: built from this checkout, installed
+/// from npm into `tmp`, or the one of a path.
+export function findJscpd(spec, tmp, exec = execFileSync) {
+  if (spec === "source") {
+    const cwd = path.join(ROOT, "rust");
+    exec("cargo", ["build", "--release", "--locked", "-p", "jscpd", "-p", "basta"], { cwd, stdio: "inherit" });
+    return path.resolve(cwd, process.env.CARGO_TARGET_DIR ?? "target", "release");
+  }
+  if (spec.includes("/")) return path.dirname(path.resolve(spec));
+  const flags = ["--prefix", tmp, "--ignore-scripts", "--no-audit", "--no-fund", "--prefer-offline", "--loglevel=error"];
+  exec("npm", ["install", ...flags, `jscpd@${spec}`], { stdio: ["ignore", "ignore", "inherit"] });
+  return path.join(tmp, "node_modules/.bin");
+}
+
 /// Runs a README as one shell session that starts at the repository root.
 async function checkReadme(demo, { env, tmp, features, verbose }) {
   const readme = `fixtures/${demo}/README.md`;
   const blocks = parseReadme(fs.readFileSync(path.join(ROOT, readme), "utf8"));
+  // basta is a package of its own, a jscpd from npm comes without it.
+  const runsBasta = ({ steps }) => steps.some(({ code }) => /(^|[|;&(])\s*basta\s/m.test(code));
+  if (!features.has("basta")) blocks.filter(runsBasta).forEach((b) => (b.needs ??= "basta"));
   const skipped = blocks.filter((b) => b.needs && !features.has(b.needs));
   const steps = blocks.filter((b) => !skipped.includes(b)).flatMap((b) => b.steps);
 
@@ -217,18 +236,15 @@ async function main() {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
     options: {
-      bin: { type: "string", default: path.join(ROOT, "rust/target/release") },
+      jscpd: { type: "string", default: "source" },
       with: { type: "string", multiple: true, default: [] },
       update: { type: "boolean", default: false },
       verbose: { type: "boolean", default: false },
     },
   });
-  const bin = path.resolve(values.bin);
-  for (const name of ["jscpd", "basta"]) {
-    if (!fs.existsSync(path.join(bin, name))) {
-      console.error(`${path.join(bin, name)} is missing, build it: (cd rust && cargo build --release -p jscpd -p basta)`);
-      process.exit(2);
-    }
+  if (values.update && values.jscpd !== "source") {
+    console.error("--update records what this checkout does, so it works without --jscpd only");
+    process.exit(2);
   }
 
   const folders = fs
@@ -248,53 +264,61 @@ async function main() {
   const hasReadme = (name) => fs.existsSync(path.join(ROOT, "fixtures", name, "README.md"));
 
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "jscpd-fixtures-"));
+  process.on("exit", () => fs.rmSync(tmp, { recursive: true, force: true }));
+  let bin;
+  try {
+    bin = findJscpd(values.jscpd, path.join(tmp, "npm"));
+    const version = execFileSync(path.join(bin, "jscpd"), ["--version"], { encoding: "utf8" }).trim();
+    console.log(`Checking ${version.replace(/^(jscpd )?/, "jscpd ")} (${values.jscpd})`);
+  } catch (error) {
+    console.error(`no jscpd to check for --jscpd ${values.jscpd}: ${error.message}`);
+    process.exit(2);
+  }
+  const features = new Set(values.with);
+  if (fs.existsSync(path.join(bin, "basta"))) features.add("basta");
   const context = {
     tmp,
     verbose: values.verbose,
-    features: new Set(values.with),
+    features,
     env: { ...process.env, BIN: bin, PATH: `${bin}${path.delimiter}${process.env.PATH}`, NO_COLOR: "1" },
   };
   let failed = 0;
   let unreadable = 0;
   let commands = 0;
   const skipped = [];
-  try {
-    const demos = selected.filter(hasReadme);
-    await forEachParallel(demos, async (demo) => {
-      const result = await checkReadme(demo, context);
-      commands += result.steps;
-      failed += result.failures.length;
-      result.failures.forEach(printFailure);
-      skipped.push(...result.skipped.map((b) => `fixtures/${demo}/README.md:${b.line} needs ${b.needs}`));
-    });
+  const demos = selected.filter(hasReadme);
+  await forEachParallel(demos, async (demo) => {
+    const result = await checkReadme(demo, context);
+    commands += result.steps;
+    failed += result.failures.length;
+    result.failures.forEach(printFailure);
+    skipped.push(...result.skipped.map((b) => `fixtures/${demo}/README.md:${b.line} needs ${b.needs}`));
+  });
 
-    const plain = selected.filter((name) => !hasReadme(name));
-    const known = fs.existsSync(COUNTS) ? JSON.parse(fs.readFileSync(COUNTS, "utf8")) : {};
-    const counts = {};
-    await forEachParallel(plain, async (folder) => {
-      counts[folder] = await countFolder(folder, context);
-      const [was, now] = [known[folder], counts[folder]].map((c) => JSON.stringify(c));
-      if (now === was || (values.update && !counts[folder].error)) return;
-      failed++;
-      if (counts[folder].error) unreadable++;
-      console.log(`\nFAIL fixtures/${folder}\n  expected ${was ?? "nothing, run --update to add it"}\n  got      ${now}`);
-    });
-    if (values.update && !unreadable) {
-      const all = Object.entries({ ...known, ...counts })
-        .filter(([name]) => folders.includes(name) && !hasReadme(name))
-        .sort(([a], [b]) => (a < b ? -1 : 1));
-      const rows = all.map(([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)}`);
-      fs.writeFileSync(COUNTS, `{\n${rows.join(",\n")}\n}\n`);
-    }
-
-    if (skipped.length) console.log(`\nSkipped:\n  ${skipped.sort().join("\n  ")}`);
-    console.log(
-      `\n${demos.length} READMEs with ${commands} commands, ${plain.length} folders without a README: ` +
-        (failed ? `${failed} failed` : "all as described"),
-    );
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
+  const plain = selected.filter((name) => !hasReadme(name));
+  const known = fs.existsSync(COUNTS) ? JSON.parse(fs.readFileSync(COUNTS, "utf8")) : {};
+  const counts = {};
+  await forEachParallel(plain, async (folder) => {
+    counts[folder] = await countFolder(folder, context);
+    const [was, now] = [known[folder], counts[folder]].map((c) => JSON.stringify(c));
+    if (now === was || (values.update && !counts[folder].error)) return;
+    failed++;
+    if (counts[folder].error) unreadable++;
+    console.log(`\nFAIL fixtures/${folder}\n  expected ${was ?? "nothing, run --update to add it"}\n  got      ${now}`);
+  });
+  if (values.update && !unreadable) {
+    const all = Object.entries({ ...known, ...counts })
+      .filter(([name]) => folders.includes(name) && !hasReadme(name))
+      .sort(([a], [b]) => (a < b ? -1 : 1));
+    const rows = all.map(([name, value]) => `  ${JSON.stringify(name)}: ${JSON.stringify(value)}`);
+    fs.writeFileSync(COUNTS, `{\n${rows.join(",\n")}\n}\n`);
   }
+
+  if (skipped.length) console.log(`\nSkipped:\n  ${skipped.sort().join("\n  ")}`);
+  console.log(
+    `\n${demos.length} READMEs with ${commands} commands, ${plain.length} folders without a README: ` +
+      (failed ? `${failed} failed` : "all as described"),
+  );
   process.exitCode = failed ? 1 : 0;
 }
 

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkStep, parseReadme } from "./check-fixtures.mjs";
+import { checkStep, findJscpd, parseReadme } from "./check-fixtures.mjs";
 
 const step = (...expected) => ({ line: 1, code: "", expected: expected.map((text, i) => ({ line: i + 2, text })) });
 const printed = (stdout, { stderr = "", code = 0 } = {}) => ({ stdout, stderr, code });
@@ -52,4 +52,13 @@ test("an exit code the README does not mention is a failure", () => {
   assert.match(checkStep(step("x"), printed("x\n", { code: 1 })).problem, /exit code 1/);
   assert.equal(checkStep(step("x", "(exit code 1)"), printed("x\n", { code: 1 })), null);
   assert.match(checkStep(step("(exit 1)"), printed("")).problem, /exit code 0/);
+});
+
+test("--jscpd takes the sources, a version from npm or a path", () => {
+  const calls = [];
+  const exec = (command, args) => calls.push([command, args.at(-1)]);
+  assert.match(findJscpd("source", "/tmp/x", exec), /release$/);
+  assert.equal(findJscpd("5.4.0", "/tmp/x", exec), "/tmp/x/node_modules/.bin");
+  assert.equal(findJscpd("/opt/bin/jscpd", "/tmp/x", exec), "/opt/bin");
+  assert.deepEqual(calls, [["cargo", "basta"], ["npm", "jscpd@5.4.0"]]);
 });

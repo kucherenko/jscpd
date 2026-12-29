@@ -43,10 +43,14 @@ cargo build --release -p jscpd
 runs them. To run them yourself:
 
 ```bash
-(cd rust && cargo build --release -p jscpd -p basta)
-node rust/scripts/check-fixtures.mjs              # all of them
-node rust/scripts/check-fixtures.mjs type2 cobol  # only these
+node scripts/check-fixtures.mjs                  # build this checkout, check all fixtures
+node scripts/check-fixtures.mjs type2 cobol      # only these
+node scripts/check-fixtures.mjs --jscpd 5.5.0    # a version from npm, or a tag such as latest
+node scripts/check-fixtures.mjs --jscpd ./jscpd  # a binary you have
 ```
+
+The fixtures are always those of the checkout, so an older version fails where
+its output was different.
 
 A README is run as one shell session in a copy of the repository, from its root:
 
@@ -60,7 +64,7 @@ A README is run as one shell session in a copy of the repository, from its root:
   listed, `--with model` runs it.
 
 A folder without a README is scanned at the default limits, and the files and
-clones of each format are compared with `rust/scripts/fixture-counts.json`.
+clones of each format are compared with `scripts/fixture-counts.json`.
 `--update` writes the new counts, look at the diff before you commit it.
 
 A Rust API example lives in [`examples/rust-cpd-finder`](examples/rust-cpd-finder).
