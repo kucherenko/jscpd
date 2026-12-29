@@ -356,11 +356,13 @@ moon run :dup         # 0 clones in each package
 
 | Change after the first run | `root:dupAll` | `a:dup` | `b:dup` |
 |---|---|---|---|
-| Edit `packages/a/src/...` | re-runs | re-runs | cache hit |
+| Edit a tracked file under `packages/a/src/` | re-runs | re-runs | cache hit |
 | Edit the root `.jscpd.json` or `.gitignore` | re-runs | re-runs | re-runs |
 | Delete the JSON reports, keep the folders | restored | restored | restored |
 
-List the JSON file itself in `outputs`. With only the folder listed, moon restored a deleted folder but skipped the restore when the folder still existed. Include any other ignore files or shared settings that affect the scan in `inputs` too.
+List the JSON file itself in `outputs`. With only the folder listed, moon restored a deleted folder but skipped the restore when the folder still existed. If `.jscpd.json` sets `"reportName": "custom"`, use `jscpd-report/custom.json` for `dupAll` and `report/custom.json` for `dup`.
+
+Include other ignore files or shared settings that affect the scan in `inputs` too. With `--no-gitignore` or `"noGitignore": true`, jscpd can scan files that moon skips when hashing globs. For an ignored `packages/a/src/generated.ts`, add that exact path to the root task's inputs and `src/generated.ts` to the inputs in `packages/a/moon.yml`, or run with `--force`. Include `**/report/**` in the config's `ignore` list so the root task skips the package reports.
 
 ### Affected projects and new clones
 
