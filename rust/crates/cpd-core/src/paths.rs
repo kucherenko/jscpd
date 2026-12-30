@@ -13,8 +13,8 @@ use std::path::PathBuf;
 ///
 /// Format-qualified IDs look like `README.md:javascript`. A bare colon inside
 /// a Windows drive letter (`C:\…`) or after a path separator is NOT a format
-/// suffix. A colon in a directory component is also part of the path;
-/// format names never contain a path separator.
+/// suffix. Neither is one in the name of a folder or a file (`src:gen/a.js`,
+/// `a:b.js`): format names have no path separator and no dot.
 pub fn clean_source_id(source_id: &str) -> &str {
     match source_id.rfind(':') {
         Some(pos) if pos > 0 => {
@@ -28,9 +28,9 @@ pub fn clean_source_id(source_id: &str) -> &str {
             if before == b'/' || before == b'\\' {
                 return source_id;
             }
-            // A format suffix cannot contain a path separator. This also
-            // preserves colons in directory names and Windows verbatim drives.
-            if source_id[pos + 1..].contains(['/', '\\']) {
+            // The separator also keeps the drive of a Windows verbatim path
+            // (`\\?\C:\...`), the dot the extension of `a:b.js`.
+            if source_id[pos + 1..].contains(['/', '\\', '.']) {
                 return source_id;
             }
             &source_id[..pos]
@@ -124,6 +124,12 @@ mod tests {
     #[test]
     fn clean_source_id_preserves_bare_path() {
         assert_eq!(clean_source_id("src/a.js"), "src/a.js");
+    }
+
+    #[test]
+    fn clean_source_id_preserves_colon_in_file_name() {
+        assert_eq!(clean_source_id("src/a:b.js"), "src/a:b.js");
+        assert_eq!(clean_source_id("src/a:b.md:c-header"), "src/a:b.md");
     }
 
     #[test]
