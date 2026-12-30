@@ -24,6 +24,7 @@ use cpd_core::hash::snippet_pair_hash;
 use cpd_core::models::{CpdClone, Statistics};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::io::Write;
 use std::path::Path;
 
 pub const BASELINE_VERSION: u32 = 2;
@@ -151,14 +152,7 @@ pub fn save(path: &Path, baseline: &BaselineFile) -> Result<(), BaselineError> {
         path: display.clone(),
         error: e.to_string(),
     })?;
-    // A temporary file renamed into place: a run stopped halfway leaves the
-    // old file whole, and a symlink at `path` is replaced, not followed.
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = path.with_file_name(format!(".{name}.{}.tmp", std::process::id()));
-    let written =
-        std::fs::write(&temporary, content + "\n").and_then(|()| std::fs::rename(&temporary, path));
-    written.map_err(|e| {
-        let _ = std::fs::remove_file(&temporary);
+    crate::shared::replace_file(path, |out| writeln!(out, "{content}")).map_err(|e| {
         BaselineError::Io {
             path: display,
             error: e,

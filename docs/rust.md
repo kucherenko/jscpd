@@ -102,6 +102,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--ignore-identifiers[=MATCHING]` | | Treat identifiers as equal, so clones that differ only in variable, function or type names are found. Alone or as `=consistent`, two fragments match only when every name stands for one name on the other side; `=blind` lets any name match any other, in `--similarity` too, as jscpd 5.4 did. See [Type-2 clones](#type-2-clones-renamed-identifiers-literals-and-annotations) | off |
 | `--ignore-literals` | | Treat all string literals as equal and all numeric literals as equal | off |
 | `--ignore-annotations` | | Skip annotations and decorators (`@Name`, `@Name(...)`) before detection | off |
+| `--no-prose` | | Leave the prose of Markdown files out of detection and of the line and token counts. See [Markdown prose](#markdown-prose) | off |
 | `--max-gap-lines` | | Merge clones of one file pair separated by at most N unmatched lines in both files into one near-miss clone reported as `similar`. See [Type-3 clones](#type-3-clones-near-miss-merging-with---max-gap-lines) | 0 (off) |
 | `--similarity` | | Report pairs of functions whose structure is similar as `similar` clones: the share of subtrees their normalized syntax trees have in common reaches RATIO, a number in `(0, 1]`, 0.8 when the flag has no value. Covers JavaScript, TypeScript, Python, Java, Kotlin, Scala, C#, Go, Rust, C, C++, PHP, Ruby, Swift and Clojure, including the code blocks of Markdown files and the scripts of Vue, Svelte and Astro files. See [function similarity](#function-level-similarity-with---similarity) | off |
 | `--min-nodes` | | The fewest nodes of a normalized syntax tree a function needs for `--similarity` to compare it | 20 |
@@ -131,6 +132,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--baseline-from-ref` | | Compare against an ephemeral baseline built from a git ref's tree (e.g. `origin/main`). Conflicts with `--baseline` | — |
 | `--changed` | | Report only the clones of the files git lists as changed, compared with every file of the scan. The first run saves the clones of HEAD as the baseline. See [Changed files](#changed-files) | off |
 | `--changed-only` | | Like `--changed`, with only the changed files scanned: they are compared with one another. See [Changed files](#changed-files) | off |
+| `--har` | | Scan the responses of a recorded page load, a HAR file, instead of files on disk. See [Recorded pages](#recorded-pages) | — |
 | `--sarif-error-tokens` | | Report SARIF results as `error` for clones with at least this many tokens (smaller clones stay `warning`). When overall duplication exceeds `--threshold`, all SARIF results become `error` regardless of size. | — (all `warning`) |
 | `--mcp` | | Serve the [Model Context Protocol over stdio](ai-ready.md#stdio-transport-rust-v5): scan PATHs, then answer an assistant's tool calls (`check_duplication`, `get_file_clones`, `get_statistics`, `check_current_directory`, `compare_folders`). By default the tools report what `jscpd` reports with the same options, and a call can ask for any of the four types of clone (see [Clone types](ai-ready.md#clone-types)) | off |
 | `--lsp` | | Serve the Language Server Protocol over stdio: an editor starts jscpd for its workspace and gets clones, similar functions, semantic clones, dead code and complexity as diagnostics in the files it edits. See [Editors](#editors-with---lsp) | off |
@@ -408,6 +410,33 @@ When a fingerprint occurs more often than the baseline allows, the clones of the
 
 With `--changed`, the statistics count the files of the whole scan and the clones of the changed files. With `--changed-only`, they count the changed files only. `--threshold`, `--exit-code` and `--fail-on-new-clones` look at the clones reported. The paths must be inside a git repository (a jj workspace counts when it is colocated with git, jscpd runs git there), and git runs without taking its index lock, so a commit at the same time doesn't fail. Both flags are command line only, like `--update-baseline`: a `.jscpd.json` shared with CI can't narrow a CI run to the changed files of a clean checkout. See [`fixtures/changed-demo`](../fixtures/changed-demo/README.md) for a runnable example.
 
+### Recorded pages
+
+`--har` finds duplicated code in what a page sends to the browser: the same helper compiled into two bundles, or one library loaded from two places. It reads a HAR file, which DevTools exports from the Network panel ("Export HAR (with content)") and Playwright writes with `recordHar`:
+
+```bash
+jscpd --har page.har
+
+# The page's own bundles, as a gate in CI
+jscpd --har page.har --ignore "**/cdn.example.com/**" --threshold 10 --reporters console,json
+```
+
+Every response with a text body is a file named by its URL, such as `example.com/js/app.js`. The query string is left out, since it often carries tokens; when two responses of one path differ, the second is `app-2.js`. The MIME type gives the format, and the URL when the MIME type names none (`text/plain`, `application/octet-stream`): by its file name or extension, `--formats-names` and `--formats-exts` included, as for a file. A mapping of an extension holds for its MIME type too: `--formats-exts typescript:js` scans every JavaScript response as TypeScript. Images, fonts and media are skipped, and a warning names the text types jscpd has no format for. Filters, reporters and `--baseline` work as they do on files, and `--ignore`, `--pattern` and `--format` apply to the repeated responses below too. The options that need a project (scan paths, `--changed`, `--blame`, `--history`, `--baseline-from-ref`, `--absolute` and the other modes) cannot be combined with `--har`, and their config keys and `boundaries` are ignored.
+
+A minified bundle is one long line, so `--min-lines` is 0 and `--max-size` has no limit here, unless the command line or the config file sets them. For the same reason `--threshold` is compared with the percentage of duplicated tokens, not lines: one small clone makes all of a one-line bundle duplicated lines.
+
+A body received more than once is listed after the clones, with the number of responses, its size and the bytes all of them took over the network, when the recording says. A response from the browser's cache takes none:
+
+```
+Repeated responses:
+  4x example.com/js/lib.js, 120.5K each, 241.0K over the network
+  2x example.com/app.css and 1 more URL, 8.0K each
+```
+
+The JSON report has all of them under `repeatedResponses`, each with `count`, `files`, `size` and `transferred` (`null` when unknown).
+
+The recording needs its response bodies: jscpd exits 1 when it has none. Playwright embeds them with `content: 'embed'`; bodies it stores beside the HAR file (`content: 'attach'`) or in a `.zip` are not read. See [`fixtures/har-demo`](../fixtures/har-demo/README.md) for a runnable example.
+
 ### Blame Output
 
 With `--blame --reporters console-full`, clones are displayed with a side-by-side author comparison:
@@ -480,6 +509,7 @@ Options can also come from a `.jscpd.json` config file (camelCase keys; existing
   "ignoreIdentifiers": false,
   "ignoreLiterals": false,
   "ignoreAnnotations": false,
+  "markdownProse": true,
   "maxGapLines": 0,
   "gitignore": true,
   "mode": "mild"
@@ -491,6 +521,18 @@ Isolation groups use the nested-array form in the config file: `"skipIsolated": 
 The `boundaries` key holds rules that keep the code of a module, a folder, a file or a method out of other places; see [Boundaries](#boundaries).
 
 Config discovery order: `--config <path>` → `.jscpd.json` → `.config/jscpd.json` (the [dot-config convention](https://dot-config.github.io/), also accepts `.config/.jscpd.json`) → the `jscpd` key in `package.json`. A found config file that cannot be read or is not valid JSON is passed over with a warning for the next one in this order; when every config file found is broken, the run stops with exit code 1, as it does for a broken `--config` file. A `package.json` that is not valid JSON is only a warning, since it may hold no `jscpd` key.
+
+### Markdown prose
+
+A Markdown file is read as its prose, compared with other Markdown, and its blocks: each code fence and the YAML front matter is compared with the code of its own language. With `--no-prose` (or `"markdownProse": false` in `.jscpd.json`) only the blocks are read, so a gate on duplicated code does not count documentation:
+
+```bash
+jscpd --no-prose --threshold 5 .
+```
+
+A file without blocks is then not analyzed, and the lines and tokens of the prose are not counted. A fence of Markdown (` ```md `) is left out like the prose around it. jscpd reads a fence as a block only when it starts in the first column and is closed; any other, such as one indented in a list item, is part of the prose. `--min-lines` and `--max-lines` still count every line: those of the whole file, and for `--min-lines` those between the first and the last line of a clone that spans several fences.
+
+The prose leaves the total line count too, so the percentage can go up when most of the duplication is in code. Check your `--threshold` after you turn `--no-prose` on. See [`fixtures/no-prose-demo`](../fixtures/no-prose-demo/README.md) for a runnable example.
 
 ### Ignoring source regions
 
@@ -931,7 +973,7 @@ The code of each diagnostic is the id of its rule, such as `jscpd/duplicate-code
 
 jscpd is a token-based detector, but the tokens come from each language's own syntax rather than from splitting text on whitespace. A scan goes through these stages:
 
-1. **Format detection.** A conventional file name (`Makefile`, `Dockerfile`, `go.mod`, `CMakeLists.txt`) or else the file extension selects one of the 224 formats, and the format selects the tokenizer. [FORMATS.md](../FORMATS.md) lists every built-in extension and file name; `--formats-exts` and `--formats-names` add mappings and win over the built-in ones. See [`fixtures/file-names-demo`](../fixtures/file-names-demo/README.md) for a runnable example.
+1. **Format detection.** A conventional file name (`Makefile`, `Dockerfile`, `go.mod`, `CMakeLists.txt`) or else the file extension selects one of the 225 formats, and the format selects the tokenizer. [FORMATS.md](../FORMATS.md) lists every built-in extension and file name; `--formats-exts` and `--formats-names` add mappings and win over the built-in ones. See [`fixtures/file-names-demo`](../fixtures/file-names-demo/README.md) for a runnable example.
 2. **Tokenization.** Every format has its comment style (`//` and `/* */`, `#`, `--`, Lua's `--[[ ]]`, `;`, Visual Basic's `'`, none for Markdown) and string-literal rules, so a comment marker inside a string, or a `/*` in Markdown prose, does not swallow the rest of the file. Each token is classified as identifier, literal, punctuation, comment or whitespace.
    - **JavaScript, TypeScript, JSX, TSX** are tokenized by the [oxc](https://oxc.rs) parser: template literals, regular expressions, JSX and decorators come out as the tokens the language defines, and a recoverable parse error does not change the stream. With `--cross-formats`, erasable TypeScript-only syntax (type annotations, interfaces, type aliases, generics, access modifiers) is removed via the syntax tree so the remaining tokens match the equivalent JavaScript; constructs with runtime meaning (`enum`, non-declare `namespace`, parameter properties) are kept.
    - **Vue, Svelte, Astro** files are split into `<template>`, `<script>` and `<style>` blocks, and each block is tokenized as the language its `lang` attribute names. **Markdown** fences are tokenized as the language of the fence. **Razor** views tokenize the C# of their `@` expressions and blocks as C# and the rest as HTML, in one `razor` stream in the order of the text. Clones are reported with the line range of the block, and a `<script lang="ts">` block matches `.ts` files. The console, `ai` and HTML reports name a block by its file and language, as in `guide.md:markup`; the reports that tools read (JSON, XML, xcode, SARIF, Code Climate, EDN) and the language server name the file itself, so an editor opens it, and JSON gives the block's language as the clone's `format`.
@@ -1300,7 +1342,7 @@ build can resolve.
 
 JavaScript, TypeScript, JSX and TSX are tokenized by the [oxc](https://oxc.rs) lexer; a parse diagnostic (a redeclaration, a recoverable syntax error) does not change the token stream, so such files still match files that parse cleanly. Only a source the parser gives up on entirely falls back to a word-split tokenizer, and that file then matches only other fallback-tokenized files. See [`fixtures/parse-errors-demo`](../fixtures/parse-errors-demo/README.md).
 
-jscpd supports **224 formats**. Use `jscpd --list` to see the full list, or see [FORMATS.md](../FORMATS.md) for names, file extensions and descriptions.
+jscpd supports **225 formats**. Use `jscpd --list` to see the full list, or see [FORMATS.md](../FORMATS.md) for names, file extensions and descriptions.
 
 ### Cross-Format Detection
 
@@ -1377,7 +1419,7 @@ println!("Analyzed {} files", result.statistics.total.sources);
 ```
 cpd / jscpd (CLI binary)        basta (CLI binary)
  ├── cpd-core      — Detection algorithm (Rabin-Karp rolling hash), report models
- ├── cpd-tokenizer — Language tokenization (224 formats)
+ ├── cpd-tokenizer — Language tokenization (225 formats)
  ├── cpd-finder    — File walking, orchestration, git blame
  ├── cpd-reporter  — Output formatting (15 reporters, for both modes)
  └── basta         — Dead code: per-language analyzers, module graph, reachability

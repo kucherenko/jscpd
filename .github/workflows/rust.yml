@@ -315,7 +315,7 @@ jobs:
 
       - name: Build release binary
         working-directory: rust
-        run: cargo build --release -p jscpd --locked
+        run: cargo build --release -p jscpd -p basta --locked
 
       # The npm package's launcher, runJscpd() and getJscpdReport(), against
       # the binary just built: index.js falls back to target/release when no
@@ -332,6 +332,29 @@ jobs:
           pct=$(jq -r '(.statistics.total.percentage * 100 | round) / 100' duplication-report/jscpd-report.json)
           echo "percent=$pct" >> "$GITHUB_OUTPUT"
           echo "duplication rust/: ${pct}%"
+
+      # The embedding models of the --semantic demos, about 1 GB. Only master
+      # saves them: a cache of a pull request is of no use to the others.
+      - name: Restore the embedding models
+        id: models
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/jscpd/models
+          key: semantic-models-${{ hashFiles('rust/crates/cpd-semantic/src/embed/models.rs') }}
+
+      # Every command in the READMEs of fixtures/ against the output written
+      # below it, and the file and clone counts of the folders without one.
+      - name: Fixtures do what their READMEs say
+        run: |
+          node --test scripts/check-fixtures.test.mjs
+          node scripts/check-fixtures.mjs --with model --with cargo
+
+      - name: Save the embedding models
+        if: github.ref == 'refs/heads/master' && steps.models.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/jscpd/models
+          key: ${{ steps.models.outputs.cache-primary-key }}
 
       - name: Scan fixtures (console + json)
         working-directory: rust

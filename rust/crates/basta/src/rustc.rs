@@ -25,7 +25,7 @@
 //! target the check did not enable is reported as dead because, for that
 //! build, it is. Every finding says which lint it came from.
 
-use crate::finding::{CategoryCount, Finding, Report, Stats};
+use crate::finding::{Finding, Report, Stats};
 use cpd_core::deadcode::{Category, SymbolKind};
 use cpd_core::models::Location;
 use rustc_hash::FxHashMap;
@@ -93,29 +93,16 @@ pub struct Sources {
 pub fn merge(mut report: Report, findings: Vec<Finding>, rust: Sources) -> Report {
     let total_lines = report.statistics.total_lines + rust.lines;
     report.findings.extend(findings);
-    report.findings.sort_by(|a, b| {
-        (a.category != Category::UnusedFile)
-            .cmp(&(b.category != Category::UnusedFile))
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.start.line.cmp(&b.start.line))
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    let detection_date = report.statistics.detection_date.clone();
-    let files = report.statistics.files + rust.files;
-    let unparsed = report.statistics.unparsed;
-    let unparsed_files = std::mem::take(&mut report.statistics.unparsed_files);
-    let reachable_files = report.statistics.reachable_files;
-    let symbols = report.statistics.symbols;
-    let entry_points = report.statistics.entry_points;
-    let mut statistics = stats(&report.findings, total_lines);
-    statistics.detection_date = detection_date;
-    statistics.files = files;
-    statistics.unparsed = unparsed;
-    statistics.unparsed_files = unparsed_files;
-    statistics.reachable_files = reachable_files;
-    statistics.symbols = symbols;
-    statistics.entry_points = entry_points;
-    report.statistics = statistics;
+    report.findings.sort_by(Finding::report_order);
+    let found = Stats::of(&report.findings, total_lines);
+    report.statistics = Stats {
+        files: report.statistics.files + rust.files,
+        by_category: found.by_category,
+        dead_lines: found.dead_lines,
+        total_lines,
+        percentage: found.percentage,
+        ..report.statistics
+    };
     report
 }
 
@@ -144,49 +131,6 @@ pub fn sources(roots: &[PathBuf], no_gitignore: bool) -> Sources {
         }
     }
     found
-}
-
-fn stats(findings: &[Finding], total_lines: u32) -> Stats {
-    let mut by_category: Vec<CategoryCount> = Vec::new();
-    for finding in findings {
-        match by_category
-            .iter_mut()
-            .find(|c| c.category == finding.category)
-        {
-            Some(existing) => {
-                existing.count += 1;
-                existing.lines += finding.lines;
-            }
-            None => by_category.push(CategoryCount {
-                category: finding.category,
-                count: 1,
-                lines: finding.lines,
-            }),
-        }
-    }
-    by_category.sort_by_key(|c| c.category);
-    let dead_lines = by_category
-        .iter()
-        .map(|c| c.lines)
-        .sum::<u32>()
-        .min(total_lines);
-    Stats {
-        files: 0,
-        unparsed: 0,
-        unparsed_files: Vec::new(),
-        reachable_files: 0,
-        symbols: 0,
-        entry_points: 0,
-        by_category,
-        dead_lines,
-        total_lines,
-        percentage: if total_lines == 0 {
-            0.0
-        } else {
-            (f64::from(dead_lines) / f64::from(total_lines)) * 100.0
-        },
-        detection_date: cpd_core::time::now_iso8601(),
-    }
 }
 
 // ── cargo's JSON ────────────────────────────────────────────────────────────
@@ -822,7 +766,7 @@ mod tests {
             findings: Vec::new(),
             statistics: Stats {
                 total_lines: 6,
-                ..crate::rustc::stats(&[], 6)
+                ..Stats::of(&[], 6)
             },
         };
         let text = message(

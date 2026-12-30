@@ -1,12 +1,15 @@
 // cpd-tokenizer: generic whitespace-and-punctuation tokenizer for non-JS/TS formats.
 // Handles comment styles, ignore regions, and per-line token scanning without regex.
 
+use crate::blood;
 use cpd_core::models::{Location, Token, TokenKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CommentStyle {
     /// Single-line `//`, block `/* */`
     CStyle,
+    /// Single-line `//`
+    DoubleSlash,
     /// Single-line `#`
     Hash,
     /// Single-line `--`
@@ -30,6 +33,9 @@ fn comment_style(format: &str) -> CommentStyle {
         | "groovy" | "d" | "glsl" | "hlsl" | "wgsl" | "openqasm" | "solidity" | "bicep" | "hcl"
         | "json5" | "less" | "scss" | "css" | "objectivec" | "protobuf" | "apex" | "verilog"
         | "zig" | "odin" | "fsharp" | "actionscript" | "cfscript" => CommentStyle::CStyle,
+
+        // Blood refuses `/*`.
+        "blood" => CommentStyle::DoubleSlash,
 
         // Nix belongs here although it also has `/* */`: its `//` is the
         // attribute-set update operator, not a comment. `dockerfile` stays
@@ -289,7 +295,7 @@ impl<'a> LineCursor<'a> {
 /// the same way: the rest of the line is the comment.
 fn opens_line_comment(style: CommentStyle, cursor: &LineCursor) -> bool {
     match style {
-        CommentStyle::CStyle => cursor.looking_at("//"),
+        CommentStyle::CStyle | CommentStyle::DoubleSlash => cursor.looking_at("//"),
         CommentStyle::Hash => cursor.looking_at("#"),
         CommentStyle::DoubleDash | CommentStyle::Lua => cursor.looking_at("--"),
         CommentStyle::Semicolon => cursor.looking_at(";"),
@@ -299,27 +305,71 @@ fn opens_line_comment(style: CommentStyle, cursor: &LineCursor) -> bool {
     }
 }
 
+/// How the lines of a source are read, and what one leaves to the next.
+struct LineState {
+    style: CommentStyle,
+    in_block_comment: bool,
+    /// In a style sheet, whether the cursor is in the value of a declaration.
+    in_value: Option<bool>,
+    /// In Blood, the byte ranges of the strings from here on.
+    strings: std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>,
+}
+
+/// The token of `text`, a string that starts at the cursor and may go on over
+/// several lines.
+fn string_token(kind: TokenKind, text: &str, cursor: &LineCursor) -> Token {
+    let mut token = make_token(
+        kind,
+        text,
+        cursor.line_num,
+        cursor.col,
+        cursor.line_offset + cursor.col,
+    );
+    if let Some((before, last)) = text.rsplit_once('\n') {
+        token.end.line += before.matches('\n').count() as u32 + 1;
+        token.end.column = last.len() as u32;
+    }
+    token
+}
+
 fn tokenize_line_content(
+    source: &str,
     line: &str,
     line_num: u32,
     line_offset: u32,
-    style: CommentStyle,
     in_ignore: bool,
-    in_block_comment: &mut bool,
-    // In a style sheet, whether the cursor is in the value of a declaration.
-    mut in_value: Option<&mut bool>,
+    state: &mut LineState,
 ) -> Vec<Token> {
     let mut cursor = LineCursor::new(line, line_num, line_offset, in_ignore);
+    let style = state.style;
     let c_style = style == CommentStyle::CStyle;
     while let Some(ch) = cursor.peek(0) {
-        if *in_block_comment {
+        let offset = (line_offset + cursor.col) as usize;
+        while state
+            .strings
+            .next_if(|string| string.end <= offset)
+            .is_some()
+        {}
+        if let Some(string) = state.strings.peek().filter(|s| s.start <= offset) {
+            if string.start == offset {
+                let kind = cursor.kind(TokenKind::Literal);
+                cursor
+                    .tokens
+                    .push(string_token(kind, &source[string.clone()], &cursor));
+            }
+            // The token has the lines after this one too.
+            let end = string.end.min(line_offset as usize + line.len());
+            while ((line_offset + cursor.col) as usize) < end {
+                cursor.advance();
+            }
+        } else if state.in_block_comment {
             // Inside `/* … */` each character is a comment token of its own.
             let closes = c_style && cursor.looking_at("*/");
             cursor.take(cursor.kind(TokenKind::Comment), if closes { 2 } else { 1 });
-            *in_block_comment = !closes;
+            state.in_block_comment = !closes;
         } else if c_style && cursor.looking_at("/*") {
             cursor.take(cursor.kind(TokenKind::Comment), 2);
-            *in_block_comment = true;
+            state.in_block_comment = true;
         } else if opens_line_comment(style, &cursor) {
             cursor.take_rest(cursor.kind(TokenKind::Comment));
             break;
@@ -334,7 +384,7 @@ fn tokenize_line_content(
         } else if ch.is_alphabetic() || ch == '_' {
             cursor.take_word();
         } else if ch == '#'
-            && in_value.as_deref() == Some(&true)
+            && state.in_value == Some(true)
             && let Some(len) = cursor.hex_color_len()
         {
             // Read as `#` and a word, `#fee3c909` was a name, which
@@ -343,7 +393,7 @@ fn tokenize_line_content(
             cursor.take(cursor.kind(TokenKind::Literal), len);
         } else {
             // A value runs from a `:` to the end of its declaration or block.
-            if let Some(in_value) = in_value.as_deref_mut() {
+            if let Some(in_value) = state.in_value.as_mut() {
                 match ch {
                     ':' => *in_value = true,
                     ';' | '{' | '}' => *in_value = false,
@@ -386,12 +436,19 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
         return Vec::new();
     }
 
-    let style = comment_style(format);
-    let hex_colors = has_hex_colors(format);
     let mut tokens = Vec::new();
     let mut in_ignore = false;
-    let mut in_block_comment = false;
-    let mut in_value = false;
+    let mut state = LineState {
+        style: comment_style(format),
+        in_block_comment: false,
+        in_value: has_hex_colors(format).then_some(false),
+        strings: match format {
+            "blood" => blood::strings(source),
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .peekable(),
+    };
     let mut offset = 0u32;
 
     // `split_inclusive` keeps each line's ending, so offsets advance by the
@@ -414,15 +471,8 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
             continue;
         }
 
-        let line_tokens = tokenize_line_content(
-            line,
-            line_num,
-            offset,
-            style,
-            in_ignore,
-            &mut in_block_comment,
-            hex_colors.then_some(&mut in_value),
-        );
+        let line_tokens =
+            tokenize_line_content(source, line, line_num, offset, in_ignore, &mut state);
         tokens.extend(line_tokens);
         offset += raw.len() as u32;
     }

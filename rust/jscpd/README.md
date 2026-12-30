@@ -8,7 +8,7 @@
 
 > **jscpd v5** is the Rust engine — a self-contained binary, no Node.js runtime. The TypeScript engine (v4: Node.js API, LevelDB/Redis stores) is maintained on the [`master-v4`](https://github.com/kucherenko/jscpd/tree/master-v4) branch and published as `jscpd@4`.
 
-Copy/paste detector for programming source code. Supports **224 language formats**, **15 output reporters**, and per-line author attribution via git blame. Prebuilt binaries for 8 platforms — no Node.js runtime required.
+Copy/paste detector for programming source code. Supports **225 language formats**, **15 output reporters**, and per-line author attribution via git blame. Prebuilt binaries for 8 platforms — no Node.js runtime required.
 
 ## Packages
 
@@ -112,7 +112,7 @@ Create `.jscpd.json` in your project root:
 
 ## Supported Formats
 
-224 formats including: JavaScript, TypeScript, Python, Go, Rust, Java, C/C++, C#, Ruby, PHP, Swift, Kotlin, Scala, Vue SFC, Svelte, Astro, Markdown, SQL, HTML, CSS, Bash, Dart, Lua, R, Haskell, Clojure, Elixir, Apex, CFML, and 200+ more.
+225 formats including: JavaScript, TypeScript, Python, Go, Rust, Java, C/C++, C#, Ruby, PHP, Swift, Kotlin, Scala, Vue SFC, Svelte, Astro, Markdown, SQL, HTML, CSS, Bash, Dart, Lua, R, Haskell, Clojure, Elixir, Apex, CFML, and 200+ more.
 
 Run `jscpd --list` for the full list, or see [FORMATS.md](https://github.com/kucherenko/jscpd/blob/master/FORMATS.md).
 
@@ -199,7 +199,7 @@ Full table: [docs/rust.md](https://github.com/kucherenko/jscpd/blob/master/docs/
 ```
 jscpd (CLI binary)
  ├── cpd-core      — Detection algorithm (Rabin-Karp rolling hash)
- ├── cpd-tokenizer — Language tokenization (224 formats)
+ ├── cpd-tokenizer — Language tokenization (225 formats)
  ├── cpd-finder    — File walking, orchestration, git blame
  └── cpd-reporter  — Output formatting (15 reporters)
 ```
@@ -208,7 +208,7 @@ jscpd (CLI binary)
 
 - [Homepage](https://jscpd.dev)
 - [Documentation](https://github.com/kucherenko/jscpd/blob/master/docs/rust.md)
-- [FORMATS.md — all 224 formats](https://github.com/kucherenko/jscpd/blob/master/FORMATS.md)
+- [FORMATS.md — all 225 formats](https://github.com/kucherenko/jscpd/blob/master/FORMATS.md)
 - [Benchmark vs other tools](https://github.com/kucherenko/jscpd/blob/master/benchmark/BENCHMARK.md)
 - [AI reporter, MCP server](https://github.com/kucherenko/jscpd/blob/master/docs/ai-ready.md)
 - [GitHub](https://github.com/kucherenko/jscpd)

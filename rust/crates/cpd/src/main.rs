@@ -6,6 +6,7 @@ mod compare;
 mod complexity;
 mod dashboard;
 mod dead_code;
+mod har;
 mod history;
 mod index;
 mod lsp;
@@ -16,8 +17,9 @@ mod testing;
 
 use cli::{Cli, load_config, print_diagnostics};
 use cpd_core::models::{CpdClone, KindFilter, Statistics};
+use cpd_core::repeats::RepeatedResponse;
 use cpd_finder::blame::BlameMap;
-use cpd_finder::orchestrate::{RunConfig, run};
+use cpd_finder::orchestrate::{RunConfig, run, walk_config};
 use cpd_reporter::context::ReportContext;
 use cpd_reporter::reporter::{ReporterError, ReporterOptions, create_reporter};
 use cpd_semantic::embed::catalog;
@@ -65,6 +67,8 @@ fn history_shown(cli: &Cli, opts: &Options, reporters: &[&str]) -> bool {
 #[derive(serde::Serialize)]
 struct MergedConfig {
     paths: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    har: Option<String>,
     min_tokens: usize,
     min_lines: usize,
     max_lines: Option<usize>,
@@ -102,6 +106,7 @@ struct MergedConfig {
     blind_identifiers: bool,
     ignore_literals: bool,
     ignore_annotations: bool,
+    no_prose: bool,
     formats_exts: std::collections::HashMap<String, Vec<String>>,
     formats_names: std::collections::HashMap<String, Vec<String>>,
     cross_formats: Vec<Vec<String>>,
@@ -129,6 +134,7 @@ impl MergedConfig {
                 .iter()
                 .map(|p| p.to_string_lossy().to_string())
                 .collect(),
+            har: opts.har.as_ref().map(|p| p.to_string_lossy().to_string()),
             min_tokens: opts.min_tokens,
             min_lines: opts.min_lines,
             max_lines: opts.max_lines,
@@ -169,6 +175,7 @@ impl MergedConfig {
             blind_identifiers: opts.blind_identifiers,
             ignore_literals: opts.ignore_literals,
             ignore_annotations: opts.ignore_annotations,
+            no_prose: opts.no_prose,
             formats_exts: opts.formats_exts.clone(),
             formats_names: opts.formats_names.clone(),
             cross_formats: opts.cross_formats.clone(),
@@ -245,7 +252,7 @@ fn run_cli(cli: &Cli) -> Result<(), Exit> {
         return Err(Exit(lsp::serve(cli)));
     }
 
-    let opts = load_options(cli)?;
+    let mut opts = load_options(cli)?;
     if cli.debug {
         match serde_json::to_string_pretty(&MergedConfig::from_options(&opts)) {
             Ok(json) => println!("{}", json),
@@ -254,6 +261,18 @@ fn run_cli(cli: &Cli) -> Result<(), Exit> {
         return Err(Exit(0));
     }
     validate_baseline_flags(&opts)?;
+    // Held to the end of the run: the reporters read the files again.
+    let recording = match &opts.har {
+        Some(har) => {
+            let walk = walk_config(&run_config(&opts, &[]));
+            let recording = har::Recording::open(har, &walk);
+            Some(recording.map_err(|e| fatal(format!("--har: {e}")))?)
+        }
+        None => None,
+    };
+    if let Some(recording) = &recording {
+        opts.paths = vec![recording.path().to_path_buf()];
+    }
     let paths = scan_paths(&opts)?;
     let run_config = run_config(&opts, &paths);
 
@@ -299,7 +318,8 @@ fn run_cli(cli: &Cli) -> Result<(), Exit> {
     if cli.mcp {
         return Err(Exit(mcp::serve(mcp::Settings::new(&opts, run_config))));
     }
-    detect_and_report(cli, &opts, &paths, &run_config)
+    let repeats = recording.as_ref().map(|r| r.repeats.as_slice());
+    detect_and_report(cli, &opts, &paths, &run_config, repeats)
 }
 
 /// The merged options, after reporting the config file used, its
@@ -332,6 +352,9 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     }
 
     let mut opts = Options::from_cli_and_config(cli, &config_result.config);
+    if opts.har.is_some() {
+        opts.leave_project();
+    }
     // --similarity is a ratio in (0, 1]; anything else is a typo, not a request.
     if let Some(similarity) = opts.similarity
         && !(similarity > 0.0 && similarity <= 1.0)
@@ -458,6 +481,23 @@ fn load_options(cli: &Cli) -> Result<Options, Exit> {
     check_kinds(&opts, cli.mcp)?;
     if let Some(problem) = options::report_name_problem(&opts.report_name) {
         return Err(fatal(format!("--report-name: {problem}")));
+    }
+    if cli.output.is_none() && options::is_inside_git_dir(&opts.output_dir) {
+        return Err(fatal(format!(
+            "output: {:?} is inside a .git folder, and a config file cannot send reports there; use another folder",
+            opts.output_dir
+        )));
+    }
+    // --changed writes the baseline without --update-baseline.
+    if let Some(baseline) = &opts.baseline
+        && cli.baseline.is_none()
+        && (options::is_inside_git_dir(baseline)
+            // A link at the path itself is replaced where it stands.
+            || baseline.parent().is_some_and(options::is_inside_git_dir))
+    {
+        return Err(fatal(format!(
+            "baseline: {baseline:?} is inside a .git folder, and a config file cannot put it there; use another path"
+        )));
     }
     Ok(opts)
 }
@@ -618,6 +658,7 @@ fn run_config(opts: &Options, paths: &[PathBuf]) -> RunConfig {
         blind_identifiers: opts.blind_identifiers,
         ignore_literals: opts.ignore_literals,
         ignore_annotations: opts.ignore_annotations,
+        no_prose: opts.no_prose,
         formats_exts: opts.formats_exts.clone(),
         formats_names: opts.formats_names.clone(),
         pattern: opts.pattern.clone(),
@@ -629,7 +670,9 @@ fn run_config(opts: &Options, paths: &[PathBuf]) -> RunConfig {
         // Only the detection run narrows; see `detect_and_report`.
         only_files: None,
         skip_files: Vec::new(),
-        match_as: Vec::new(),
+        // The patterns see a recording's files under the HAR file, not in
+        // the temporary folder they were written to.
+        match_as: opts.har.iter().cloned().collect(),
     }
 }
 
@@ -748,6 +791,7 @@ fn detect_and_report(
     opts: &Options,
     paths: &[PathBuf],
     run_config: &RunConfig,
+    repeats: Option<&[RepeatedResponse]>,
 ) -> Result<(), Exit> {
     let timer = std::time::Instant::now();
     // --history: the commits are chosen before the scan, so that a range
@@ -924,6 +968,8 @@ fn detect_and_report(
     let reporter_opts = ReporterOptions {
         output_dir: opts.output_dir.clone(),
         threshold: opts.threshold,
+        // Responses are mostly minified, one line each.
+        threshold_by_tokens: opts.har.is_some(),
         blame: opts.blame,
         no_colors: opts.no_colors,
         blame_data,
@@ -939,7 +985,8 @@ fn detect_and_report(
         .with_summary(summary.as_ref())
         .with_history(history.as_ref())
         .with_similar(&similar)
-        .with_boundaries(boundary_report.as_ref());
+        .with_boundaries(boundary_report.as_ref())
+        .with_repeats(repeats);
     // The totals, the threshold and the exit code stay those of every clone.
     let new_clones: Vec<CpdClone>;
     let listed = match opts.new_only {
@@ -1108,6 +1155,7 @@ fn print_baseline_update(path: &Path, update: &cpd_reporter::baseline::UpdateSum
 fn scan_options(opts: &Options) -> serde_json::Value {
     const REPORT_ONLY: &[&str] = &[
         "paths",
+        "har",
         "reporters",
         "output_dir",
         "report_name",
@@ -1318,9 +1366,13 @@ fn run_reporters(
         match reporter.report(clones, ctx, output_dir) {
             Ok(()) => {}
             Err(ReporterError::ThresholdExceeded { actual, threshold }) => {
+                let unit = if reporter_opts.threshold_by_tokens {
+                    " of tokens"
+                } else {
+                    ""
+                };
                 eprintln!(
-                    "ERROR: jscpd found too many duplicates ({:.1}%) over threshold ({:.1}%)",
-                    actual, threshold
+                    "ERROR: jscpd found too many duplicates ({actual:.1}%{unit}) over threshold ({threshold:.1}%)"
                 );
                 outcome.threshold_exceeded = true;
             }
@@ -1567,8 +1619,13 @@ fn relativize_to_scan_root(
 /// lies inside it (#1353): the working directory, or with --git-root the root of the
 /// repository that holds it, so a run inside a package of a monorepo writes
 /// `packages/app/src/a.ts` where GitHub code scanning and GitLab look for it.
-/// None when a scan path is above that folder or all are outside it.
+/// None when a scan path is above that folder or all are outside it, and for
+/// a recording: its files are named by their URLs wherever the temporary
+/// folder is.
 fn sarif_root(opts: &Options) -> Option<PathBuf> {
+    if opts.har.is_some() {
+        return None;
+    }
     let cwd = std::env::current_dir()
         .and_then(std::fs::canonicalize)
         .ok()?;

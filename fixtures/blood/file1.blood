@@ -1,0 +1,39 @@
+namespace shop.cart
+
+/// One line of a cart.
+@derive(Copy, Eq, Show)
+pub struct Line { sku: u64, qty: u64 = 1, cents: u64 }
+
+pub enum Discount { None, Percent { value: u64 }, Fixed { cents: u64 } }
+
+pub fn Line.total(l: Line) -> u64 { l.qty * l.cents }
+
+// The sum of all lines, with the discount taken off.
+pub fn total(lines: [Line], discount: Discount) -> u64 {
+    let sum: u64 = 0
+    for line in lines {
+        if line.qty == 0 { continue }
+        sum = sum + line.total()
+    }
+    match discount {
+        .None => sum,
+        .Percent { value } => sum - sum * value / 100,
+        .Fixed { cents } => if cents > sum { 0 } else { sum - cents },
+    }
+}
+
+const PATTERN: str = r#"^"sku-[0-9]+" // \d is not used$"#
+
+pub fn receipt(lines: [Line], discount: Discount) -> str {
+    let out: str = ""
+    for line in lines {
+        out.push("${line.qty} x ${label(line.sku, "https://shop.example/*")}\n")
+    }
+    let due = total(lines, discount)
+    out.push("""
+        ----------------
+        // to pay: ${due}
+        ----------------
+        """)
+    out
+}

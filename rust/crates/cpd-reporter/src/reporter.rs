@@ -1,5 +1,5 @@
 use crate::context::ReportContext;
-use cpd_core::models::CpdClone;
+use cpd_core::models::{CpdClone, StatRow};
 use cpd_finder::blame::BlameMap;
 use std::path::{Path, PathBuf};
 
@@ -8,6 +8,10 @@ use std::path::{Path, PathBuf};
 pub struct ReporterOptions {
     pub output_dir: PathBuf,
     pub threshold: Option<f64>,
+    /// Compare `threshold` with the share of duplicated tokens, not lines.
+    /// In minified code, where a file is one line, a small clone makes the
+    /// whole file duplicated lines.
+    pub threshold_by_tokens: bool,
     pub blame: bool,
     pub no_colors: bool,
     pub blame_data: BlameMap,
@@ -61,6 +65,7 @@ impl ReporterOptions {
         Self {
             output_dir,
             threshold: None,
+            threshold_by_tokens: false,
             blame: false,
             no_colors: false,
             blame_data: BlameMap::new(),
@@ -77,6 +82,36 @@ impl ReporterOptions {
     /// so a new one follows `--report-name` too.
     pub fn report_file(&self, extension: &str) -> String {
         format!("{}.{extension}", self.report_name)
+    }
+}
+
+/// The check of `--threshold`, one for every reporter that acts on it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ThresholdCheck {
+    pub(crate) limit: Option<f64>,
+    by_tokens: bool,
+}
+
+impl ThresholdCheck {
+    pub(crate) fn new(opts: &ReporterOptions) -> Self {
+        Self {
+            limit: opts.threshold,
+            by_tokens: opts.threshold_by_tokens,
+        }
+    }
+
+    /// The percentage the limit is compared with.
+    pub(crate) fn actual(&self, total: &StatRow) -> f64 {
+        if self.by_tokens {
+            total.percentage_tokens
+        } else {
+            total.percentage
+        }
+    }
+
+    /// Whether the run is over the limit. A percentage equal to it passes.
+    pub(crate) fn exceeded(&self, total: &StatRow) -> bool {
+        self.limit.is_some_and(|limit| self.actual(total) > limit)
     }
 }
 

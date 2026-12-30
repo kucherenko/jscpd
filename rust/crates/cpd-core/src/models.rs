@@ -374,6 +374,17 @@ impl CpdClone {
         )
     }
 
+    /// The order function pairs are reported in: the most similar first, then
+    /// by language and by [`Self::position_key`].
+    pub fn structure_order(&self, other: &Self) -> std::cmp::Ordering {
+        let score = |c: &Self| c.structure.as_ref().map_or(0.0, StructuralMatch::score);
+        let language = |c: &Self| c.structure.as_ref().map(|s| s.language.clone());
+        score(other)
+            .total_cmp(&score(self))
+            .then_with(|| language(self).cmp(&language(other)))
+            .then_with(|| self.position_key().cmp(&other.position_key()))
+    }
+
     /// `similarity` rounded to three decimals as an f64, the form reporters
     /// print (an f32 widened to JSON would print as `0.8510638475418091`).
     pub fn similarity_rounded(&self) -> Option<f64> {

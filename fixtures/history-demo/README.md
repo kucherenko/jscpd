@@ -131,16 +131,20 @@ jscpd src --health --history HEAD~1..HEAD --no-colors
 # History (HEAD~1..HEAD: 1 commit + working tree)
 #   ...
 jscpd src --dashboard --history-since 2026-01-01 --reporters console,markdown,html --output report
-# the series is the last section of the dashboard, and of report/jscpd-dashboard.md and .html
+# ── History ...
 ```
+
+The series is the last section of the dashboard, and of
+`report/jscpd-dashboard.md` and `.html`.
 
 ## JSON and the ai reporter
 
 ```bash
 jscpd src --history-since 2026-01-01 --reporters json --output report
-# report/jscpd-report.json gains "history": { "range", "threshold", "points": [...] }, with
-# "sampledFrom" when the series samples its range, and every point a
-# "health": { "score", "grade", "codeLines", "dimensions": [{ "id", "value", "score" }] }
+jq -c '.history | [has("range"), has("threshold"), (.points | length)]' report/jscpd-report.json
+# [true,true,5]
+jq -c '.history.points[0].health | {score, grade, codeLines}' report/jscpd-report.json
+# {"score":73.9,"grade":"B","codeLines":11}
 jscpd src --history-since 2026-01-01 --reporters ai
 # history since 2026-01-01 (commit/date/files/clones/dup%, then health): ▁▆█▆▆
 # history health █▅▁▅▅ -2 since <sha> (2026-08-01), 74 B -> 72 B: duplication 75 -> 72, dead code 72 -> 68, complexity 75 -> 75
@@ -148,5 +152,8 @@ jscpd src --history-since 2026-01-01 --reporters ai
 # <sha> 2026-08-08 2/1/47.6 +47.6 health 72 -2
 # ...
 ```
+
+The JSON report has a `sampledFrom` when the series samples its range, and the
+`health` of every point lists its `dimensions` with `id`, `value` and `score`.
 
 Clean up with `cd - && rm -rf "$demo"`.

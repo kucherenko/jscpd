@@ -67,6 +67,10 @@ pub struct TokenizeOptions {
     /// Drop `@Name`, `@a.b.Name` and `@Name(...)` annotation/decorator
     /// sequences before hashing, in formats listed by [`strips_annotations`].
     pub ignore_annotations: bool,
+    /// Leave the prose of a Markdown file out: its front matter and its code
+    /// fences are still tokenized, each in its own language, but for a fence
+    /// of Markdown (issue #1004).
+    pub no_prose: bool,
     /// Pre-compiled code-level regex patterns inherited from v4 `ignorePattern`.
     /// Before tokenization, these are matched against the source text and
     /// overlapping byte ranges are added to `ignore_ranges`.
@@ -86,6 +90,7 @@ impl TokenizeOptions {
             ignore_identifiers: false,
             ignore_literals: false,
             ignore_annotations: false,
+            no_prose: false,
             ignore_ranges: Vec::new(),
             code_ignore_regexes: Vec::new(),
             strip_types_formats: std::collections::HashSet::new(),
@@ -102,13 +107,22 @@ pub fn tokenize_format_to_detection(
     source: &str,
     options: &TokenizeOptions,
 ) -> Vec<DetectionToken> {
-    let raw = match format {
+    let mut raw = match format {
         "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         "vue" | "svelte" | "astro" => crate::sfc::tokenize_sfc(source, format, options.mode),
         "markdown" | "md" => crate::generic::tokenize_generic(source, format),
         _ => crate::generic::tokenize_generic(source, format),
     };
+    unify_strings(&mut raw, format, options);
     tokens_to_detection(raw, options, NameRules::of(format))
+}
+
+/// Strings over several lines match like code does: whatever their line
+/// endings, and in the modes that skip whitespace whatever their indentation.
+fn unify_strings(tokens: &mut [Token], format: &str, options: &TokenizeOptions) {
+    if format == "blood" {
+        crate::blood::unify_lines(tokens, options.mode == Mode::Strict);
+    }
 }
 
 /// [`tokenize_format_to_detection`] for the block of a host file that
@@ -131,6 +145,7 @@ pub fn tokenize_block_to_detection(
         ignore_identifiers: options.ignore_identifiers,
         ignore_literals: options.ignore_literals,
         ignore_annotations: options.ignore_annotations,
+        no_prose: options.no_prose,
         code_ignore_regexes: Vec::new(),
         strip_types_formats: options.strip_types_formats.clone(),
     };
@@ -340,6 +355,7 @@ const DOT_MEMBERS: &[&str] = &[
     "apex",
     "arduino",
     "bison",
+    "blood",
     "c",
     "c-header",
     "cfscript",
@@ -582,11 +598,13 @@ fn literal_placeholder(value: &str) -> Option<&'static str> {
         return Some("$num");
     }
     if first.is_ascii_alphabetic() || first == b'@' {
-        let quote_at = bytes
+        // Raw strings such as Blood's `r###"..."###` take any number of `#`.
+        let hashes = bytes[1..].iter().take_while(|&&b| b == b'#').count();
+        let quoted = bytes
             .iter()
-            .take(4)
-            .position(|b| matches!(b, b'"' | b'\'' | b'`'));
-        if quote_at.is_some() {
+            .take(4.max(hashes + 2))
+            .any(|b| matches!(b, b'"' | b'\'' | b'`'));
+        if quoted {
             return Some("$str");
         }
     }
@@ -731,15 +749,16 @@ pub fn strips_annotations(format: &str) -> bool {
             | "python"
             | "dart"
             | "swift"
+            | "blood"
     )
 }
 
 /// Flag `@Name`, `@a.b.Name` and `@Name(...)` token runs so the detection
 /// path drops them (issue #998). Whitespace tokens inside a run are tolerated
 /// only between the name and its argument list. Returns one flag per token,
-/// or an empty vector when nothing matched. `own_keywords` is that of the
-/// format's [`NameRules`].
-fn mark_annotations(tokens: &[Token], own_keywords: bool) -> Vec<bool> {
+/// or an empty vector when nothing matched. `any_name` is false in formats
+/// where a keyword after `@` is no annotation.
+fn mark_annotations(tokens: &[Token], any_name: bool) -> Vec<bool> {
     let n = tokens.len();
     let mut i = 0;
     let mut flags: Vec<bool> = Vec::new();
@@ -751,7 +770,7 @@ fn mark_annotations(tokens: &[Token], own_keywords: bool) -> Vec<bool> {
         let starts_annotation = tokens[i].value == "@"
             && tokens[i].kind != TokenKind::Ignore
             && tokens.get(i + 1).is_some_and(|t| {
-                t.kind == TokenKind::Identifier && (own_keywords || !is_common_keyword(&t.value))
+                t.kind == TokenKind::Identifier && (any_name || !is_common_keyword(&t.value))
             });
         if !starts_annotation {
             i += 1;
@@ -842,12 +861,15 @@ pub fn tokenize_to_detection(
     // without risk of introducing per-tokenizer bugs. The conversion is O(n)
     // and eliminates the separate filter pass and hash computation that
     // previously happened inside detect.rs.
-    let raw = match format {
+    let mut raw = match format {
         "javascript" | "typescript" | "jsx" | "tsx" => tokenize_js_for(source, format, options),
         _ => dispatch_tokenizer(format, source, options.mode),
     };
+    unify_strings(&mut raw, format, options);
     let annotation = if options.ignore_annotations && strips_annotations(format) {
-        mark_annotations(&raw, NameRules::of(format).own_keywords)
+        // `@inline` and `@export` are attributes of Blood.
+        let any_name = format == "blood" || NameRules::of(format).own_keywords;
+        mark_annotations(&raw, any_name)
     } else {
         Vec::new()
     };
@@ -1436,6 +1458,64 @@ mod tests {
         assert_eq!(hashes(&a), hashes(&b), "colors fold like numbers");
         assert_eq!(literal_placeholder("#t"), None, "only a color is a number");
         assert_eq!(literal_placeholder("#\"re\""), None);
+    }
+
+    #[test]
+    fn the_indentation_of_a_blood_string_counts_in_strict_mode_only() {
+        let hashes = |source: &str, mode: Mode| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &TokenizeOptions::new(mode))
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = "f(\"one\n  two\")";
+        for (mode, same) in [
+            (Mode::Strict, false),
+            (Mode::Mild, true),
+            (Mode::Weak, true),
+        ] {
+            assert_eq!(hashes(plain, mode), hashes("f(\"one\r\n  two\")", mode));
+            let indented = hashes("f(\"one\n    two\")", mode);
+            assert_eq!(hashes(plain, mode) == indented, same);
+        }
+    }
+
+    #[test]
+    fn ignore_literals_folds_every_string_of_blood() {
+        let mut options = TokenizeOptions::new(Mode::Mild);
+        options.ignore_literals = true;
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = hashes("f(\"a\", 1)");
+        for string in [
+            "\"\"\"\n  1 item\n  ${n} more\n  \"\"\"",
+            "\"one\ntwo\"",
+            "r####\"x\"###\"####",
+            "b\"x\"",
+        ] {
+            assert_eq!(hashes(&format!("f({string}, 2)")), plain, "{string}");
+        }
+    }
+
+    #[test]
+    fn ignore_annotations_drops_blood_attributes_named_like_keywords() {
+        let options = TokenizeOptions {
+            ignore_annotations: true,
+            ..TokenizeOptions::new(Mode::Mild)
+        };
+        let plain = "pub fn size(l: Line) -> u64 { l.qty }";
+        let marked = format!("@inline @derive(Copy, Eq) @overflow(wrap)\n{plain}");
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        assert_eq!(hashes(&marked), hashes(plain));
     }
 
     #[test]
