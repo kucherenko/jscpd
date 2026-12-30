@@ -525,8 +525,10 @@ runs:
 
         # Run the detection, capture exit code for threshold/exit-code handling
         # Post-steps use `if: always()` so they execute regardless of exit code
+        EXIT_CODE=0
         jscpd "${ARGS[@]}" || EXIT_CODE=$?
-        echo "exit-code=${EXIT_CODE:-0}" >> "$GITHUB_OUTPUT"
+        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+        exit "$EXIT_CODE"
 
     - name: Parse output
       id: parse-output
