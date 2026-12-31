@@ -356,3 +356,27 @@ describe('line offset correction', () => {
     expect(yamlMap).toBeDefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Regression: unterminated fenced code blocks must not be quadratic
+// ---------------------------------------------------------------------------
+
+describe('unterminated fenced code blocks', () => {
+  it('tokenizes a file of fence openers that never close in linear time', () => {
+    // Each line opens a fence with an info string, which the closing-fence
+    // test (fence chars + optional whitespace only) can never match. Before
+    // the fix, tokenizeMarkdown rescanned the whole remainder on every line,
+    // so 50k such lines took tens of seconds. It should now be near-instant.
+    const source = Array(50000).fill('```a').join('\n');
+    const start = Date.now();
+    const maps = getMapsDirect(source, LOOSE_OPTIONS);
+    const elapsed = Date.now() - start;
+    expect(Array.isArray(maps)).toBe(true);
+    expect(elapsed).toBeLessThan(2000);
+  });
+
+  it('refuses to tokenize a source past the maximum length', () => {
+    const source = 'a'.repeat(5_000_001);
+    expect(() => getMapsDirect(source, LOOSE_OPTIONS)).toThrow(/maximum tokenizable length/);
+  });
+});

@@ -14,6 +14,10 @@ import { Prism, ensureLanguageLoaded } from '../grammar-loader';
 import { createTokensMaps, TokensMap } from '../token-map';
 import { EXT_TO_FORMAT, FORMATS } from '../formats';
 
+// Matches the Astro and Svelte tokenizers: refuse to tokenize an oversized
+// source so no single file can drive the tokenizer past a fixed ceiling.
+const MAX_SOURCE_LENGTH = 5_000_000;
+
 // ---------------------------------------------------------------------------
 // Minimal inline tokenize — mirrors tokenize.ts but without the full
 // ignore-region scan or lazy-loading (grammars are pre-loaded by
@@ -137,6 +141,14 @@ function countNewlines(s: string): number {
 }
 
 export function tokenizeMarkdown(source: string, id: string, options: Partial<IOptions>): TokensMap[] {
+  if (source.length > MAX_SOURCE_LENGTH) {
+    throw new Error(
+      `Markdown source exceeds the maximum tokenizable length of ${MAX_SOURCE_LENGTH.toLocaleString()} characters ` +
+      `(got ${source.length.toLocaleString()}). Refusing to process to prevent potential ` +
+      `performance issues on malformed input.`,
+    );
+  }
+
   const normalized = source.replace(/\r\n/g, '\n');
   const { ignoreCase } = options;
   const allTokens: IToken[] = [];
@@ -187,7 +199,14 @@ export function tokenizeMarkdown(source: string, id: string, options: Partial<IO
     for (let j = i + 1; j < lines.length; j++) {
       if (closingFenceRegex.test(lines[j]!)) { closeLineIndex = j; break; }
     }
-    if (closeLineIndex === -1) { i++; continue; }
+    if (closeLineIndex === -1) {
+      // No closing fence exists in the rest of the file, so no later line can
+      // start a code block either (a fence opener that is itself inside an
+      // unterminated block is not a new block). Stop here instead of advancing
+      // one line and rescanning the whole remainder on every following line,
+      // which is quadratic when many lines open a fence that never closes.
+      break;
+    }
 
     const resolvedFmt = langTag ? resolveFormat(langTag) : null;
     if (resolvedFmt) {
