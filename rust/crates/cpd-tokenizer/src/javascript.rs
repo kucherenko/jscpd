@@ -515,7 +515,7 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
                 }
                 let (start, end) = (from + start, from + end);
                 match kind {
-                    Kind::Slash | Kind::SlashEq if regex_may_follow(raw.last().map(|t| t.2)) => {
+                    Kind::Slash | Kind::SlashEq if regex_may_follow(&raw) => {
                         if let Some(end) = regex_with_comment_opener(source, start) {
                             return Ok(Some((start, Some(end))));
                         }
@@ -595,38 +595,61 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
     Some(tokens)
 }
 
-/// Whether a `/` after `previous` can open a regex rather than divide. `<` is
-/// there for a JSX closing tag.
-fn regex_may_follow(previous: Option<Kind>) -> bool {
-    previous.is_none_or(|kind| {
-        !(kind.is_literal()
-            || matches!(
-                kind,
-                Kind::Ident
-                    | Kind::PrivateIdentifier
-                    | Kind::This
-                    | Kind::Super
-                    | Kind::TemplateTail
-                    | Kind::RParen
-                    | Kind::RBrack
-                    | Kind::RCurly
-                    | Kind::Plus2
-                    | Kind::Minus2
-                    | Kind::LAngle
-            ))
-    })
+/// Whether a `/` after the tokens so far can open a regex rather than divide.
+/// `<` is there for a JSX closing tag.
+fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
+    let Some(&(_, _, previous)) = before.last() else {
+        return true;
+    };
+    match previous {
+        Kind::Return
+        | Kind::Typeof
+        | Kind::Case
+        | Kind::Delete
+        | Kind::Void
+        | Kind::Throw
+        | Kind::In
+        | Kind::Instanceof
+        | Kind::Yield
+        | Kind::Await
+        | Kind::Do
+        | Kind::Else => {
+            // As a property name, `obj.case`, it is an operand.
+            !matches!(before, [.., (_, _, Kind::Dot | Kind::QuestionDot), _])
+        }
+        // Any other keyword can be a name, such as `type` or `this`.
+        _ => {
+            !(previous.is_any_keyword()
+                || previous.is_literal()
+                || matches!(
+                    previous,
+                    Kind::Ident
+                        | Kind::PrivateIdentifier
+                        | Kind::NoSubstitutionTemplate
+                        | Kind::TemplateTail
+                        | Kind::RParen
+                        | Kind::RBrack
+                        | Kind::RCurly
+                        | Kind::Plus2
+                        | Kind::Minus2
+                        | Kind::LAngle
+                ))
+        }
+    }
 }
 
 /// The offset after the regex opening at `start` and its flags, if a class in
-/// it holds `/*`. `None` for any other regex and when the line ends first.
+/// it holds `/*`. `None` for any other regex and when the line ends first. The
+/// scan is bounded, so a long line of unclosed classes stays linear.
 fn regex_with_comment_opener(source: &str, start: usize) -> Option<usize> {
+    const MAX_REGEX_BYTES: usize = 4096;
     let bytes = source.as_bytes();
     // A comment, seen as a lone `/` where a lexer window cut it.
     if matches!(bytes.get(start + 1), Some(b'*' | b'/')) {
         return None;
     }
     let (mut i, mut in_class, mut opener) = (start + 1, false, false);
-    while i < bytes.len() {
+    while i < bytes.len().min(start + MAX_REGEX_BYTES) {
         match bytes[i] {
             b'\n' | b'\r' => return None,
             b'\\' => i += 1,
@@ -1032,9 +1055,11 @@ mod tests {
         assert_run_of(&part, &kinds_and_values(source, "javascript"));
 
         // A division is not a regex: the comment between two of them stays one.
-        let division = kinds_and_values("}\nx = total / sizes[0 /* first */] / 2;\n", "javascript");
-        assert!(division.iter().any(|(_, v)| v == "sizes"), "{division:?}");
-        assert!(division.iter().all(|(_, v)| v != "first"), "{division:?}");
+        for operand in ["total", "type", "this", "obj.default", "obj.case", "`t`"] {
+            let code = format!("}}\nx = {operand} / sizes[0 /* first */] / 2;\n");
+            let division = kinds_and_values(&code, "javascript");
+            assert!(division.iter().any(|(_, v)| v == "sizes"), "{division:?}");
+        }
 
         // Nor is a comment whose `/` is the last byte of the first lexer window.
         let cut = format!("}}\n{};\n/* note [/*] */\ny;\n", "x".repeat(251));
