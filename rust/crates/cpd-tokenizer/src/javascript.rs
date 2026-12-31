@@ -602,6 +602,11 @@ fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
         return true;
     };
     match previous {
+        // The loop keyword follows its binding; a name `of` follows an operator.
+        Kind::Of => matches!(
+            before,
+            [.., (_, _, Kind::Ident | Kind::RBrack | Kind::RCurly), _]
+        ),
         Kind::Return
         | Kind::Typeof
         | Kind::Case
@@ -1055,7 +1060,15 @@ mod tests {
         assert_run_of(&part, &kinds_and_values(source, "javascript"));
 
         // A division is not a regex: the comment between two of them stays one.
-        for operand in ["total", "type", "this", "obj.default", "obj.case", "`t`"] {
+        for operand in [
+            "total",
+            "type",
+            "this",
+            "of",
+            "obj.default",
+            "obj.case",
+            "`t`",
+        ] {
             let code = format!("}}\nx = {operand} / sizes[0 /* first */] / 2;\n");
             let division = kinds_and_values(&code, "javascript");
             assert!(division.iter().any(|(_, v)| v == "sizes"), "{division:?}");
@@ -1066,6 +1079,13 @@ mod tests {
         assert_eq!(cut.find("/*"), Some(255));
         let cut = kinds_and_values(&cut, "javascript");
         assert!(cut.iter().all(|(_, v)| !v.contains("note")), "{cut:?}");
+    }
+
+    #[test]
+    fn a_regex_after_for_of_keeps_the_code_after_it() {
+        let looped = "}\nfor (const c of /[/*]/g.source) use(tail);\n";
+        let tokens = kinds_and_values(looped, "javascript");
+        assert!(tokens.iter().any(|(_, v)| v == "tail"), "{tokens:?}");
     }
 
     #[test]
