@@ -29,6 +29,8 @@ enum Escape {
 enum Expression {
     /// `${`, or more `$` in Kotlin, as many as stand before the string.
     Dollar(usize),
+    /// `${` in Scala, where `$$` is a dollar in the text.
+    OddDollars,
     /// `\(`, in Swift with the `#` of the opening between the two.
     Paren,
     /// A `{` that is not doubled.
@@ -121,6 +123,13 @@ impl Text<'_> {
                 let dollars = run(rest, b'$', usize::MAX);
                 match rest.get(dollars) {
                     Some(b'{') if dollars >= count => Step::Expression(dollars + 1),
+                    _ => Step::Text(dollars),
+                }
+            }
+            (b'$', Some(Expression::OddDollars)) => {
+                let dollars = run(rest, b'$', usize::MAX);
+                match rest.get(dollars) {
+                    Some(b'{') if dollars % 2 == 1 => Step::Expression(dollars + 1),
                     _ => Step::Text(dollars),
                 }
             }
@@ -294,7 +303,7 @@ impl Language {
                 expression: before
                     .last()
                     .is_some_and(|&b| is_word(b))
-                    .then_some(Expression::Dollar(1)),
+                    .then_some(Expression::OddDollars),
                 ..long
             },
             Self::Swift => {
@@ -382,6 +391,7 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
         return found;
     };
     let is_c = language == Language::Cpp;
+    let is_csharp = language == Language::CSharp;
     let (opening_bracket, closing_bracket) = language.brackets();
     let text = source.as_bytes();
     let mut open: Vec<Open> = Vec::new();
@@ -412,8 +422,15 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             continue;
         }
         if let Some(Open::Expression(brackets)) = open.last_mut() {
-            if rest[0] == opening_bracket {
+            if is_csharp && *brackets == 0 && rest[0] == b':' {
+                at += format_len(rest);
+                continue;
+            }
+            // In C#, a `:` between other brackets starts no format.
+            if rest[0] == opening_bracket || is_csharp && matches!(rest[0], b'(' | b'[') {
                 *brackets += 1;
+            } else if is_csharp && matches!(rest[0], b')' | b']') {
+                *brackets = brackets.saturating_sub(1);
             } else if rest[0] == closing_bracket {
                 match brackets.checked_sub(1) {
                     Some(left) => *brackets = left,
@@ -443,6 +460,14 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
         at += len;
     }
     found
+}
+
+/// The length of the format at the start of `text`, as `:yyyy//MM` in
+/// `$"{date:yyyy//MM}"` of C#. No comment starts in it.
+fn format_len(text: &[u8]) -> usize {
+    text.iter()
+        .position(|b| matches!(b, b'}' | b'"' | b'\n'))
+        .unwrap_or(text.len())
 }
 
 /// The length of the name between backticks at the start of `text`, as in
@@ -604,6 +629,8 @@ mod tests {
         ("csharp", r#"$"{f(@"a ""b""")}""#),
         ("csharp", r#"$"{"""a"""}""#),
         ("csharp", r#"$"{f(@"x""")}/*""#),
+        ("csharp", r#"$@"{a:yyyy//MM}/*""#),
+        ("csharp", r#"$"{(a ? b : "}")} {c["}"]:x/*}""#),
         (
             "kotlin",
             "\"\"\"\n${a.map { \"${it[\"b\"]}/*\" }} $c {\n\"\"\"",
@@ -615,6 +642,7 @@ mod tests {
         ("swift", r###"##"\(a "# \##(f("c"))/*"##"###),
         ("scala", "s\"\"\"\n${f(\"\"\"a\"\"\")} $b /*\n\"\"\""),
         ("scala", r#"f"${a("b")}%s/*""#),
+        ("scala", r#"s"$$${a("}")} $${/*""#),
         ("groovy", "\"\"\"\n${a.collect { \"${it}/*\" }}\n\"\"\""),
         ("groovy", r#""${a['b']}/${f("*")}/*""#),
         ("dart", "'''\n${a['b'] ?? '''/*'''} $c {\n'''"),
@@ -697,6 +725,7 @@ mod tests {
             ("kotlin", "fun `it's \"\"\"`() {}\nfun `it's /*`() {}"),
             ("swift", "f(\"a \\\\(b)\", \"\")\nlet `default` = 1"),
             ("scala", r#"f("${", 'a, '"')"#),
+            ("scala", "f(s\"$${\") // a \"}\""),
             ("groovy", r#"f('${', "\${", "it's") =~ /it's/"#),
             ("dart", r#"f('\${', "$b it's", '"')"#),
         ] {
