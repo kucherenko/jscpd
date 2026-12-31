@@ -752,7 +752,7 @@ impl Server {
     fn text_of(&self, path: &Path) -> Option<Rc<Text>> {
         match self.documents.get(path) {
             Some(doc) => Some(doc.text.clone()),
-            None => std::fs::read_to_string(path)
+            None => cpd_finder::source::read(path)
                 .ok()
                 .map(|t| Rc::new(Text::from_disk(t))),
         }

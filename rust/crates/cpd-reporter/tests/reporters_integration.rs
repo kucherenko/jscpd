@@ -308,6 +308,26 @@ fn html_report_shows_the_duplicated_code() {
     assert!(!content.contains("unrelated"), "only the clone's lines");
 }
 
+#[test]
+fn reports_show_the_code_of_a_file_in_an_older_encoding() {
+    let dir = create_test_output_dir("old-encoding");
+    let clone = make_test_clone_with_real_files(&dir);
+    for file in ["a.js", "b.js"] {
+        let text = std::fs::read_to_string(dir.join(file)).unwrap();
+        let (before, after) = text.split_once(SNIPPET_MARKER).unwrap();
+        let bytes = [before.as_bytes(), b"Gr\xF6\xDFe", after.as_bytes()].concat();
+        std::fs::write(dir.join(file), bytes).unwrap();
+    }
+    for (name, filename) in [
+        ("html", "jscpd-report.html"),
+        ("json", "jscpd-report.json"),
+        ("xml", "jscpd-report.xml"),
+    ] {
+        let content = run_in(&dir, name, filename, std::slice::from_ref(&clone), |_| {});
+        assert!(content.contains("Größe"), "{name}: {content}");
+    }
+}
+
 // ============================================================================
 // Markdown
 // ============================================================================

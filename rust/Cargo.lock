@@ -591,6 +591,7 @@ dependencies = [
  "cpd-core",
  "cpd-similarity",
  "cpd-tokenizer",
+ "encoding_rs",
  "globset",
  "ignore",
  "memchr",

@@ -283,7 +283,7 @@ impl ScanIndex {
                     true => id,
                     false => real_path.as_str(),
                 };
-                match std::fs::read_to_string(path) {
+                match cpd_finder::source::read(path) {
                     Ok(content) => {
                         from_disk = content;
                         &from_disk
@@ -496,6 +496,28 @@ mod tests {
             &dir.join("notes.unknownext").to_string_lossy(),
             Some(BODY)
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_in_an_older_encoding_is_read_again_from_the_disk() {
+        let dir = project(&[("a.js", BODY), ("b.js", BODY)]);
+        let a = dir.join("a.js");
+        std::fs::write(&a, [b"// Gr\xF6\xDFe\n", BODY.as_bytes()].concat()).unwrap();
+        let pool = cpd_finder::orchestrate::build_thread_pool(Some(2));
+        let run = RunConfig {
+            paths: vec![dir.clone()],
+            min_tokens: 20,
+            min_lines: 3,
+            ..RunConfig::default()
+        };
+        let mut index = ScanIndex::build(&pool, run, Vec::new());
+        assert_eq!(index.clones().count(), 1);
+        let a = a.to_string_lossy().into_owned();
+        assert!(index.update(&pool, &a, Some("export const x = 1;\n")));
+        assert_eq!(index.clones().count(), 0);
+        assert!(index.update(&pool, &a, None), "back to the disk version");
+        assert_eq!(index.clones().count(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -442,7 +442,7 @@ impl Scan {
             files
                 .par_iter()
                 .filter_map(|file| {
-                    let content = std::fs::read_to_string(&file.real_path).ok()?;
+                    let content = cpd_finder::source::read(&file.real_path).ok()?;
                     let real_path = match file.real_path == file.path {
                         true => String::new(),
                         false => file.real_path.to_string_lossy().into_owned(),
