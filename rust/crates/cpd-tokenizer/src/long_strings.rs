@@ -8,6 +8,7 @@
 //
 // Strings with expressions inside, as `"""${...}"""` of Kotlin or `$@"{...}"`
 // of C#, are not looked for: a quote in an expression opens another string.
+// Those of C# are only skipped, so that their end opens no string.
 
 use std::ops::Range;
 
@@ -68,17 +69,18 @@ fn opens<'a>(source: &'a str, at: usize, format: &str) -> Option<(Close<'a>, usi
             }
         }
         ("java", _) if triple => Some((Close::TextBlock, 3)),
-        ("csharp", _) if before.ends_with(b"@") => {
-            (!before.ends_with(b"$@")).then_some((Close::Verbatim, 1))
+        ("csharp", _) if before.ends_with(b"@") || before.ends_with(b"@$") => {
+            Some((Close::Verbatim, 1))
         }
-        // Behind a `"` stand the last quotes of a longer opening with a `$`.
-        ("csharp", _) if triple && !matches!(before.last(), Some(b'$' | b'"')) => {
+        ("csharp", _) if triple && !before.ends_with(b"\"") => {
             let quotes = run(rest, b'"');
-            // The text starts on the next line. In a string of one line, and
-            // behind the `"""` that ends `$@"say ""hi"""`, more code follows.
-            let mut after = rest[quotes..].iter();
-            let block = after.find(|b| !b" \t\r".contains(b)) == Some(&b'\n');
-            block.then_some((Close::Raw { quotes, hashes: 0 }, quotes))
+            let close = Close::Raw { quotes, hashes: 0 };
+            // The text starts on the next line, or the string ends on this
+            // one. Others are the end of a string, as in `$"{f(@"""")}"`.
+            let text = &source[at + quotes..];
+            let block = text.trim_start_matches([' ', '\t', '\r']).starts_with('\n');
+            let one_line = || text_len(text, close).is_some_and(|len| !text[..len].contains('\n'));
+            (block || one_line()).then_some((close, quotes))
         }
         ("cpp" | "cpp-header" | "c-header", _)
             if has_prefix(before, &["R", "LR", "uR", "UR", "u8R"]) =>
@@ -131,16 +133,39 @@ fn text_len(text: &str, close: Close) -> Option<usize> {
     }
 }
 
+/// Whether the string of C# that opens behind `before` holds expressions, as
+/// `$@"{...}"`.
+fn has_expressions(before: &str, format: &str) -> bool {
+    format == "csharp" && before.trim_end_matches('@').ends_with('$')
+}
+
+/// The length of the string with expressions at the start of `text`, which
+/// seems to be `len` long. The quote there may be in an expression, as the
+/// second one of `$@"{f("a")}"`. Then the string is read up to the end of its
+/// line, and `None` if it goes on, as its end is not known.
+fn expressions_len(text: &str, len: usize, close: Close) -> Option<usize> {
+    let string = text[..len].replace("{{", "").replace("}}", "");
+    if close != Close::Verbatim || string.matches('{').count() == string.matches('}').count() {
+        return Some(len);
+    }
+    let line = text.split('\n').next()?;
+    // The quotes of a line come in pairs if no string is open at its end.
+    let ends = len <= line.len() && line.matches('"').count() % 2 == 0;
+    ends.then(|| line_string_len(line.as_bytes()))
+}
+
 /// The byte ranges of the strings of `source` in which no comment starts, in
 /// order.
 ///
 /// A string that never closes, as in a file being edited, is none, and what
-/// follows it is read one line at a time.
+/// follows it is read one line at a time. The same goes for one with
+/// expressions whose end is not known.
 pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     if !has_long_strings(format) {
         return found;
     }
+    let is_c = matches!(format, "cpp" | "cpp-header" | "c-header");
     let text = source.as_bytes();
     let mut at = 0;
     while at < text.len() {
@@ -148,12 +173,19 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
         let len = match rest[0] {
             b'/' if rest.starts_with(b"//") => source[at..].find('\n'),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, format == "rust"),
+            // A character may hold more than one, as `'R"('`.
+            b'\'' if is_c => Some(line_string_len(rest)),
+            b'0'..=b'9' if is_c && has_prefix(&text[..at], &[""]) => Some(number_len(rest)),
             b'\'' => Some(char_len(&source[at..])),
             b'"' | b'`' => match opens(source, at, format) {
                 Some((close, opening)) => {
                     let len = text_len(&source[at + opening..], close).map(|len| opening + len);
-                    found.extend(len.map(|len| at..at + len));
-                    len
+                    if has_expressions(&source[..at], format) {
+                        len.and_then(|len| expressions_len(&source[at..], len, close))
+                    } else {
+                        found.extend(len.map(|len| at..at + len));
+                        len
+                    }
                 }
                 None => Some(line_string_len(rest)),
             },
@@ -187,14 +219,25 @@ fn comment_len(text: &[u8], nest: bool) -> Option<usize> {
     Some(at)
 }
 
+/// The length of the number of C++ at the start of `text`. The `'` in `1'000`
+/// opens no character.
+fn number_len(text: &[u8]) -> usize {
+    let is_digit = |b: &u8| b.is_ascii_alphanumeric();
+    (1..text.len())
+        .find(|&at| {
+            !is_digit(&text[at]) && !(text[at] == b'\'' && text.get(at + 1).is_some_and(is_digit))
+        })
+        .unwrap_or(text.len())
+}
+
 /// The length of the character `text` starts with, such as `'"'` or `'\''`; 1
 /// for a `'` that starts none, as in the Rust lifetime `'a`.
 fn char_len(text: &str) -> usize {
     let mut chars = text.char_indices().skip(1);
     let closing_within = match chars.next() {
-        // What stands behind a backslash is no closing quote. The longest
-        // escape is `'\u{10ffff}'`.
-        Some((_, '\\')) => chars.next().map_or(0, |_| 9),
+        // What stands behind a backslash is no closing quote. An escape such
+        // as `'\u{1_0_f_f_f_f}'` has no longest form.
+        Some((_, '\\')) => chars.next().map_or(0, |_| usize::MAX),
         Some((_, '\n')) | None => 0,
         Some(_) => 1,
     };
@@ -309,6 +352,19 @@ mod tests {
             assert_eq!(found(source, format), [""; 0], "{format}: {source}");
         }
         assert_eq!(found("/* a /* b */ \" */ c /* \"\n */ d", "rust"), [""; 0]);
+        for (format, source, string) in [
+            // The underscores do not count towards the 6 digits.
+            (
+                "rust",
+                r#"m!('\u{0_0_0_0_4_1}'"'"); g("b")"#,
+                vec![r#""'""#, r#""b""#],
+            ),
+            ("cpp", r#"a = 'R"('; b = L'"'; c = ")";"#, vec![]),
+            ("cpp", r#"a = 0xAB'CD'EF; b = R"(')";"#, vec![r#""(')""#]),
+            ("cpp", r#"case'"': b = R"(")";"#, vec![r#""(")""#]),
+        ] {
+            assert_eq!(found(source, format), string, "{format}: {source}");
+        }
         // The `'` of a lifetime does not take the quote after it along.
         assert_eq!(
             found(r#"f::<'a>("'"); g("b")"#, "rust"),
@@ -322,6 +378,8 @@ mod tests {
         for (format, string) in [
             ("csharp", "$@\"a {f(\"b\")}\n \"\"{c}\"\"\""),
             ("csharp", "@$\"a\n \"\"{c}\"\"\""),
+            ("csharp", "$@\"{f(\"a\")}\n@\""),
+            ("csharp", "$@\"{f(\"a\")}\n \"\"b\"\"\"\n"),
             ("csharp", "$\"\"\"\n{c}\n\"\"\""),
             ("csharp", "$$\"\"\"\"\"\n{{c}}\n\"\"\"\"\""),
             ("kotlin", "\"\"\"\n${f(\"b\")}\n\"\"\""),
@@ -332,6 +390,34 @@ mod tests {
             let expected = ("// c".to_string(), "end".to_string());
             assert_eq!(comments(&source, format), expected, "{format}: {source}");
         }
+    }
+
+    /// Its closing quotes open no string, and the strings below are found.
+    #[test]
+    fn the_end_of_a_string_with_expressions_opens_no_string() {
+        for string in [
+            "$@\"a\n@\"",
+            "@$\"{a} {f(\"\")}\n\"\"@\"",
+            "$@\"say \"\"hi\"\"\"",
+            "$\"\"\"\n{a}\n\"\"\"",
+            "$$\"\"\"\"\n{ {{a}} \"\"\"\n\"\"\"\"",
+            "$@\"if ({a}) {{\n\"",
+            "$@\"{f(\", \", a)}\"",
+            "$@\"{f('{')}\"",
+            "$\"{f(@\"\"\"\", \"b\")}\"",
+            "$\"{f(@\"a \"\"b\"\"\")}\"",
+            "$\"{\"\"\"a\"\"\"}\"",
+        ] {
+            let source = format!("a = {string}\n; b = \"c\"; // d\ne = @\"/*\"; f");
+            assert_eq!(found(&source, "csharp"), ["\"/*\""], "{source}");
+            let expected = ("// d".to_string(), "f".to_string());
+            assert_eq!(comments(&source, "csharp"), expected, "{source}");
+        }
+        // The same for the end of a raw string on one line.
+        assert_eq!(
+            found("a = \"\"\"b\"c\"\"\"\n; // d", "csharp"),
+            ["\"\"\"b\"c\"\"\""]
+        );
     }
 
     #[test]
