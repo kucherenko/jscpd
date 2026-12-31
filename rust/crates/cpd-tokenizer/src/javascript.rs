@@ -606,6 +606,7 @@ fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
         Kind::Of => matches!(
             before,
             [.., (_, _, Kind::Ident | Kind::RBrack | Kind::RCurly), _]
+                | [.., (_, _, Kind::Const | Kind::Let | Kind::Var), _, _]
         ),
         Kind::Return
         | Kind::Typeof
@@ -1083,9 +1084,11 @@ mod tests {
 
     #[test]
     fn a_regex_after_for_of_keeps_the_code_after_it() {
-        let looped = "}\nfor (const c of /[/*]/g.source) use(tail);\n";
-        let tokens = kinds_and_values(looped, "javascript");
-        assert!(tokens.iter().any(|(_, v)| v == "tail"), "{tokens:?}");
+        for binding in ["c", "type"] {
+            let looped = format!("}}\nfor (const {binding} of /[/*]/g.source) use(tail);\n");
+            let tokens = kinds_and_values(&looped, "javascript");
+            assert!(tokens.iter().any(|(_, v)| v == "tail"), "{tokens:?}");
+        }
     }
 
     #[test]
