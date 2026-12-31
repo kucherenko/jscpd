@@ -603,11 +603,17 @@ fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
     };
     match previous {
         // The loop keyword follows its binding; a name `of` follows an operator.
-        Kind::Of => matches!(
-            before,
-            [.., (_, _, Kind::Ident | Kind::RBrack | Kind::RCurly), _]
-                | [.., (_, _, Kind::Const | Kind::Let | Kind::Var), _, _]
-        ),
+        Kind::Of => match before {
+            [.., (_, _, Kind::Ident | Kind::RBrack | Kind::RCurly), _] => true,
+            // A binding named like a keyword, `const type of`.
+            [
+                ..,
+                (_, _, Kind::Const | Kind::Let | Kind::Var),
+                (_, _, name),
+                _,
+            ] => name.is_any_keyword(),
+            _ => false,
+        },
         Kind::Return
         | Kind::Typeof
         | Kind::Case
@@ -1068,6 +1074,7 @@ mod tests {
             "of",
             "obj.default",
             "obj.case",
+            "obj.const.of",
             "`t`",
         ] {
             let code = format!("}}\nx = {operand} / sizes[0 /* first */] / 2;\n");
