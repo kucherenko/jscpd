@@ -469,7 +469,8 @@ fn parse_with_oxc(
 /// that `}` looks like any other. So braces are counted, and at the `}` that
 /// closes a `${` the rest of the template is read here as one token, as the
 /// parser would give it, and the lexer goes on after it. A regex still lexes
-/// as division and identifiers.
+/// as division and identifiers, except one with `/*` in a class: that would
+/// open a comment and take the code after it, so it is read here as one token.
 ///
 /// `None` when an unterminated template swallows the lines after it (a
 /// chunk cut inside a multi-line template, a stray backtick): the
@@ -514,9 +515,14 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
                 }
                 let (start, end) = (from + start, from + end);
                 match kind {
+                    Kind::Slash | Kind::SlashEq if regex_may_follow(raw.last().map(|t| t.2)) => {
+                        if let Some(end) = regex_with_comment_opener(source, start) {
+                            return Ok(Some((start, Some(end))));
+                        }
+                    }
                     Kind::TemplateHead => open.push(depth),
                     Kind::LCurly => depth += 1,
-                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some(start)),
+                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some((start, None))),
                     Kind::RCurly => depth = depth.saturating_sub(1),
                     _ => {}
                 }
@@ -525,7 +531,13 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
             }
         });
         let at = match stop {
-            Ok(Some(at)) => at,
+            Ok(Some((at, Some(end)))) => {
+                raw.push((at, end, Kind::RegExp));
+                window = FIRST_WINDOW;
+                from = end;
+                continue;
+            }
+            Ok(Some((at, None))) => at,
             // The window may have cut a token: lex the same text in a wider one.
             _ if !whole => {
                 raw.truncate(saved.0);
@@ -581,6 +593,57 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
         })
         .collect();
     Some(tokens)
+}
+
+/// Whether a `/` after `previous` can open a regex rather than divide. `<` is
+/// there for a JSX closing tag.
+fn regex_may_follow(previous: Option<Kind>) -> bool {
+    previous.is_none_or(|kind| {
+        !(kind.is_literal()
+            || matches!(
+                kind,
+                Kind::Ident
+                    | Kind::PrivateIdentifier
+                    | Kind::This
+                    | Kind::Super
+                    | Kind::TemplateTail
+                    | Kind::RParen
+                    | Kind::RBrack
+                    | Kind::RCurly
+                    | Kind::Plus2
+                    | Kind::Minus2
+                    | Kind::LAngle
+            ))
+    })
+}
+
+/// The offset after the regex opening at `start` and its flags, if a class in
+/// it holds `/*`. `None` for any other regex and when the line ends first.
+fn regex_with_comment_opener(source: &str, start: usize) -> Option<usize> {
+    let bytes = source.as_bytes();
+    // A comment, seen as a lone `/` where a lexer window cut it.
+    if matches!(bytes.get(start + 1), Some(b'*' | b'/')) {
+        return None;
+    }
+    let (mut i, mut in_class, mut opener) = (start + 1, false, false);
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\n' | b'\r' => return None,
+            b'\\' => i += 1,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if in_class => opener |= bytes.get(i + 1) == Some(&b'*'),
+            b'/' => {
+                let flags = bytes[i + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphabetic());
+                return opener.then(|| i + 1 + flags.count());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Where the template text after a substitution's `}` at `i - 1` ends: the
@@ -958,6 +1021,26 @@ mod tests {
             assert!(part.iter().any(|(_, v)| v == op), "{op} in {part:?}");
         }
         assert_run_of(&part, &kinds_and_values(source, "typescript"));
+    }
+
+    #[test]
+    fn fragment_with_a_comment_opener_in_a_regex_keeps_the_code_after_it() {
+        let source = "function f(s) {\n  const a = s.replace(/[^/*]/g, '');\n  return /[/*]+/g.test(a);\n}\n\nfunction g(tail) {\n  return tail;\n}\n";
+        let fragment = "  const a = s.replace(/[^/*]/g, '');\n  return /[/*]+/g.test(a);\n}\n\nfunction g(tail) {\n";
+        let part = kinds_and_values(fragment, "javascript");
+        assert!(part.iter().any(|(_, v)| v == "tail"), "{part:?}");
+        assert_run_of(&part, &kinds_and_values(source, "javascript"));
+
+        // A division is not a regex: the comment between two of them stays one.
+        let division = kinds_and_values("}\nx = total / sizes[0 /* first */] / 2;\n", "javascript");
+        assert!(division.iter().any(|(_, v)| v == "sizes"), "{division:?}");
+        assert!(division.iter().all(|(_, v)| v != "first"), "{division:?}");
+
+        // Nor is a comment whose `/` is the last byte of the first lexer window.
+        let cut = format!("}}\n{};\n/* note [/*] */\ny;\n", "x".repeat(251));
+        assert_eq!(cut.find("/*"), Some(255));
+        let cut = kinds_and_values(&cut, "javascript");
+        assert!(cut.iter().all(|(_, v)| !v.contains("note")), "{cut:?}");
     }
 
     #[test]
