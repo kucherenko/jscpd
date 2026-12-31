@@ -4,6 +4,7 @@ pub mod formats;
 pub mod generic;
 pub mod javascript;
 pub mod line_index;
+mod long_strings;
 pub mod markdown;
 pub mod razor;
 pub mod sfc;

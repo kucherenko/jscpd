@@ -2,6 +2,7 @@
 // Handles comment styles, ignore regions, and per-line token scanning without regex.
 
 use crate::blood;
+use crate::long_strings::long_strings;
 use cpd_core::models::{Location, Token, TokenKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,22 +233,23 @@ impl<'a> LineCursor<'a> {
     }
 
     /// A quoted string up to and including its closing quote, or to the end
-    /// of the line when it has none. A backslash escapes the character after
-    /// it.
-    fn take_string(&mut self) {
+    /// of the line when it has none, but not past the column `limit`. A
+    /// backslash escapes the character after it.
+    fn take_string(&mut self, limit: usize) {
         let (start, start_col) = (self.at, self.col);
         let quote = self.peek(0);
         self.advance();
-        while let Some(c) = self.peek(0) {
+        while let Some(c) = self.peek(0)
+            && (self.col as usize) < limit
+        {
+            self.advance();
             if Some(c) == quote {
                 break;
             }
-            if c == '\\' && self.peek(1).is_some() {
+            if c == '\\' && (self.col as usize) < limit {
                 self.advance();
             }
-            self.advance();
         }
-        self.advance();
         let kind = self.kind(TokenKind::Literal);
         self.emit_from(kind, start, start_col);
     }
@@ -312,7 +314,17 @@ struct LineState {
     /// In a style sheet, whether the cursor is in the value of a declaration.
     in_value: Option<bool>,
     /// In Blood, the byte ranges of the strings from here on.
-    strings: std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>,
+    strings: Ranges,
+    /// In other formats, those of the strings read as code.
+    long_strings: Ranges,
+}
+
+type Ranges = std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>;
+
+/// The range that holds `offset`. Those that end before it are dropped.
+fn range_at(ranges: &mut Ranges, offset: usize) -> Option<&std::ops::Range<usize>> {
+    while ranges.next_if(|range| range.end <= offset).is_some() {}
+    ranges.peek().filter(|range| range.start <= offset)
 }
 
 /// The token of `text`, a string that starts at the cursor and may go on over
@@ -345,12 +357,9 @@ fn tokenize_line_content(
     let c_style = style == CommentStyle::CStyle;
     while let Some(ch) = cursor.peek(0) {
         let offset = (line_offset + cursor.col) as usize;
-        while state
-            .strings
-            .next_if(|string| string.end <= offset)
-            .is_some()
-        {}
-        if let Some(string) = state.strings.peek().filter(|s| s.start <= offset) {
+        // Where the long string around the cursor ends.
+        let text_end = range_at(&mut state.long_strings, offset).map(|text| text.end);
+        if let Some(string) = range_at(&mut state.strings, offset) {
             if string.start == offset {
                 let kind = cursor.kind(TokenKind::Literal);
                 cursor
@@ -367,14 +376,14 @@ fn tokenize_line_content(
             let closes = c_style && cursor.looking_at("*/");
             cursor.take(cursor.kind(TokenKind::Comment), if closes { 2 } else { 1 });
             state.in_block_comment = !closes;
-        } else if c_style && cursor.looking_at("/*") {
+        } else if text_end.is_none() && c_style && cursor.looking_at("/*") {
             cursor.take(cursor.kind(TokenKind::Comment), 2);
             state.in_block_comment = true;
-        } else if opens_line_comment(style, &cursor) {
+        } else if text_end.is_none() && opens_line_comment(style, &cursor) {
             cursor.take_rest(cursor.kind(TokenKind::Comment));
             break;
         } else if ch == '"' || ch == '\'' {
-            cursor.take_string();
+            cursor.take_string(text_end.map_or(line.len(), |end| end - line_offset as usize));
         } else if ch.is_whitespace() {
             cursor.take_while(cursor.kind(TokenKind::Whitespace), char::is_whitespace);
         } else if ch.is_ascii_digit() {
@@ -448,6 +457,7 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
         }
         .into_iter()
         .peekable(),
+        long_strings: long_strings(source, format).into_iter().peekable(),
     };
     let mut offset = 0u32;
 
