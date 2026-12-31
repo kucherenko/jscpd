@@ -171,7 +171,7 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     while at < text.len() {
         let rest = &text[at..];
         let len = match rest[0] {
-            b'/' if rest.starts_with(b"//") => source[at..].find('\n'),
+            b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, format == "rust"),
             // A character may hold more than one, as `'R"('`.
             b'\'' if is_c => Some(line_string_len(rest)),
@@ -195,6 +195,15 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
         at += len;
     }
     found
+}
+
+/// The length of the line comment at the start of `text`. In C++ it goes on
+/// behind a line that ends with a backslash. `None` when it ends the file.
+fn line_comment_len(text: &[u8], is_c: bool) -> Option<usize> {
+    (2..text.len()).find(|&at| {
+        let line = text[..at].strip_suffix(b"\r").unwrap_or(&text[..at]);
+        text[at] == b'\n' && !(is_c && line.ends_with(b"\\"))
+    })
 }
 
 /// The length of the block comment at the start of `text`. If they nest, a
@@ -349,6 +358,8 @@ mod tests {
             ),
             ("java", r#"a('"', '\u0022', "\"\"\"")"#),
             ("cpp", "FOR\"(x\" 1'000'000"),
+            ("cpp", "// a \\\nR\"(\nint b; // c\nd = \")\";"),
+            ("cpp", "// a \\\r\nR\"(\r\nint b; // c\r\nd = \")\";"),
             ("python", "\"\"\"\na\n\"\"\""),
         ] {
             assert_eq!(found(source, format), [""; 0], "{format}: {source}");
@@ -366,6 +377,9 @@ mod tests {
             ("cpp", r#"a = 0x1.1'Bp0; b = R"(')";"#, vec![r#""(')""#]),
             ("cpp", r#"a = 0x1.A'Bp0; b = R"(')";"#, vec![r#""(')""#]),
             ("cpp", r#"case'"': b = R"(")";"#, vec![r#""(")""#]),
+            ("cpp", "// a\nb = R\"(')\";", vec!["\"(')\""]),
+            // Only C++ joins the lines.
+            ("go", "// a \\\nb = `'`", vec!["`'`"]),
         ] {
             assert_eq!(found(source, format), string, "{format}: {source}");
         }
