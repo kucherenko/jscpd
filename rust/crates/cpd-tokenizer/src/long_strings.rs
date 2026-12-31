@@ -225,7 +225,9 @@ fn number_len(text: &[u8]) -> usize {
     let is_digit = |b: &u8| b.is_ascii_alphanumeric();
     (1..text.len())
         .find(|&at| {
-            !is_digit(&text[at]) && !(text[at] == b'\'' && text.get(at + 1).is_some_and(is_digit))
+            !is_digit(&text[at])
+                && text[at] != b'.'
+                && !(text[at] == b'\'' && text.get(at + 1).is_some_and(is_digit))
         })
         .unwrap_or(text.len())
 }
@@ -361,6 +363,8 @@ mod tests {
             ),
             ("cpp", r#"a = 'R"('; b = L'"'; c = ")";"#, vec![]),
             ("cpp", r#"a = 0xAB'CD'EF; b = R"(')";"#, vec![r#""(')""#]),
+            ("cpp", r#"a = 0x1.1'Bp0; b = R"(')";"#, vec![r#""(')""#]),
+            ("cpp", r#"a = 0x1.A'Bp0; b = R"(')";"#, vec![r#""(')""#]),
             ("cpp", r#"case'"': b = R"(")";"#, vec![r#""(")""#]),
         ] {
             assert_eq!(found(source, format), string, "{format}: {source}");
