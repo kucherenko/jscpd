@@ -1163,6 +1163,7 @@ fn push_clone(
         similarity_method: None,
         structure: None,
         unmatched_lines,
+        held_tokens: [0, 0],
         after_cut,
     });
 }

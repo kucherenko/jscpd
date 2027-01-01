@@ -92,7 +92,7 @@ pub fn boundaries_json(report: &BoundaryReport) -> serde_json::Value {
                 .map(|violation| {
                     let mut value = json!({
                         "kind": violation.kind.as_str(),
-                        "lines": violation.copy_lines(),
+                        "lines": violation.lines,
                         "tokens": violation.tokens,
                         "copy": side_json(&violation.copy),
                         "protected": side_json(&violation.protected),
@@ -162,7 +162,7 @@ fn verb(violation: &Violation) -> &'static str {
 /// How the copy matches, as clone headers say it: `exact, 15 lines`,
 /// `similar (ast) ~0.86`, `semantic ~0.71`.
 fn match_label(violation: &Violation) -> String {
-    let lines = violation.copy_lines();
+    let lines = violation.lines;
     match (violation.kind, violation.similarity, violation.method) {
         (CloneKind::Exact, _, _) => format!("exact, {lines} lines"),
         (CloneKind::Renamed, _, _) => format!("renamed, {lines} lines"),
@@ -227,6 +227,7 @@ mod tests {
                             method: None,
                             similarity: Some(0.7123),
                             tokens: 80,
+                            lines: 29,
                             copy: side("web/total.ts", 12, 40, Some("cartTotal")),
                             protected: side("backend/Fees.kt", 20, 51, Some("calculateFee")),
                         },
@@ -235,6 +236,7 @@ mod tests {
                             method: None,
                             similarity: None,
                             tokens: 60,
+                            lines: 15,
                             copy: side("web/App.vue:typescript", 5, 19, None),
                             protected: side("backend/discount.ts", 30, 44, Some("applyDiscount")),
                         },

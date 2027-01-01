@@ -721,3 +721,26 @@ fn a_rule_that_protects_no_file_says_so() {
         "{stderr}"
     );
 }
+
+#[test]
+fn a_copy_over_two_code_blocks_has_the_lines_of_the_clone_report() {
+    let dir = fresh("blocks");
+    let block = |name: &str| {
+        let body: String = (0..6)
+            .map(|i| format!("  const v{i} = {name}(input[{i}], rate) * {i};\n"))
+            .collect();
+        format!("```js\nfunction {name}(input, rate) {{\n{body}}}\n```\n")
+    };
+    let page = |between: &str| format!("# Page\n\n{}\n{between}\n{}", block("one"), block("two"));
+    write(&dir, "core/a.md", &page("text\n"));
+    write(&dir, "web/b.md", &page("other text\n\nover\n\nfive\n"));
+    config(
+        &dir,
+        json!([{ "name": "r", "code": ["core"], "notIn": ["web/**"], "disable": ["semantic"] }]),
+    );
+    let (report, code, _) = scan(&dir, &[], None);
+    assert_eq!(code, Some(1));
+    let copy = &report["boundaries"][0]["violations"][0];
+    assert_eq!(copy["lines"], report["duplicates"][0]["lines"], "{report}");
+    assert!(copy["lines"].as_u64().unwrap() < 17, "{copy}");
+}

@@ -55,6 +55,10 @@ pub struct Violation {
     /// Detection tokens the copy holds: the matched tokens of a token clone,
     /// the tokens of the smaller function of a function pair.
     pub tokens: u32,
+    /// Lines of the copy that match, or all lines of a function of a pair,
+    /// as the clone list counts them: see
+    /// [`CpdClone::reported_lines`](crate::models::CpdClone::reported_lines).
+    pub lines: u64,
     /// The copy, in a place the rule keeps the code out of.
     pub copy: Place,
     /// The protected code it copies.
@@ -66,12 +70,6 @@ impl Violation {
     pub fn similarity_rounded(&self) -> Option<f64> {
         self.similarity
             .map(|s| (f64::from(s) * 1000.0).round() / 1000.0)
-    }
-
-    /// The lines of the copy, the first and the last included.
-    pub fn copy_lines(&self) -> u32 {
-        let fragment = &self.copy.fragment;
-        fragment.end.line.saturating_sub(fragment.start.line) + 1
     }
 }
 
@@ -108,6 +106,7 @@ mod tests {
             method: None,
             similarity: Some(0.712_345),
             tokens: 40,
+            lines: 29,
             copy: place("web/total.ts", 12, 40),
             protected: place("backend/Fees.kt", 20, 51),
         }
@@ -131,8 +130,7 @@ mod tests {
     }
 
     #[test]
-    fn the_copy_counts_its_first_and_last_line() {
-        assert_eq!(violation().copy_lines(), 29);
+    fn the_similarity_is_rounded_to_three_decimals() {
         assert_eq!(violation().similarity_rounded(), Some(0.712));
     }
 
