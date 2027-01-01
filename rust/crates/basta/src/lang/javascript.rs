@@ -986,41 +986,55 @@ const MAX_EXTENDS: usize = 8;
 /// The aliases a `tsconfig.json` puts in effect for the files beside it.
 ///
 /// `paths` is not merged along an `extends` chain: the nearest config that
-/// declares it wins outright, and its targets resolve against *its own*
-/// directory. That is what TypeScript does, and a monorepo whose packages
-/// extend a shared base depends on it.
+/// declares it wins outright. Its targets resolve against the nearest
+/// `baseUrl` of the whole chain, and against *its own* directory when there is
+/// none. That is what TypeScript does, and a monorepo whose packages extend a
+/// shared base depends on it.
 fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
     let mut config_dir = directory.to_path_buf();
     let mut text = text.to_string();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
+    // `extends` merges option by option, so the two may come from different
+    // configs. The one nearest to the project wins for each.
+    let mut base_url: Option<PathBuf> = None;
+    let mut paths = None;
     for _ in 0..MAX_EXTENDS {
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else {
-            return Vec::new();
+        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else {
+            break;
         };
-        let options = json.get("compilerOptions");
-        if let Some(paths) = options
-            .and_then(|o| o.get("paths"))
-            .and_then(|p| p.as_object())
-        {
-            // Since TypeScript 4.1 `paths` needs no `baseUrl`, and then it is
-            // read relative to the config file itself.
-            let base = options
-                .and_then(|o| o.get("baseUrl"))
-                .and_then(|b| b.as_str())
-                .unwrap_or(".");
-            let base_dir = normalize(&config_dir.join(base));
-            return build_aliases(directory, &base_dir, paths);
+        if let Some(options) = json.get_mut("compilerOptions") {
+            if base_url.is_none() {
+                base_url = options
+                    .get("baseUrl")
+                    .and_then(|b| b.as_str())
+                    .map(|base| normalize(&config_dir.join(base)));
+            }
+            if paths.is_none()
+                && let Some(serde_json::Value::Object(table)) =
+                    options.get_mut("paths").map(serde_json::Value::take)
+            {
+                paths = Some((config_dir.clone(), table));
+            }
+        }
+        if base_url.is_some() && paths.is_some() {
+            break;
         }
         let Some(next) = json.get("extends").and_then(|e| e.as_str()) else {
-            return Vec::new();
+            break;
         };
         let Some((next_dir, next_text)) = read_extends(&config_dir, next, &mut seen) else {
-            return Vec::new();
+            break;
         };
         config_dir = next_dir;
         text = next_text;
     }
-    Vec::new()
+    let Some((paths_dir, paths)) = paths else {
+        return Vec::new();
+    };
+    // Since TypeScript 4.1 `paths` needs no `baseUrl`, and then it is read
+    // relative to the config file that has it.
+    let base_dir = base_url.unwrap_or_else(|| normalize(&paths_dir));
+    build_aliases(directory, &base_dir, &paths)
 }
 
 /// The config an `extends` names, when it is one basta can reach.
@@ -4153,6 +4167,51 @@ mod tests {
         tree.write("a.json", r#"{"extends": "./b.json"}"#)
             .write("b.json", r#"{"extends": "./a.json"}"#);
         assert!(tsconfig_aliases(tree.path(), r#"{"extends": "./a.json"}"#).is_empty());
+    }
+
+    #[test]
+    fn a_base_url_counts_for_the_paths_of_another_config_of_the_chain() {
+        let paths = r#""paths": {"@lib/*": ["./lib/*"]}"#;
+        for (why, base, project, target) in [
+            (
+                "the project sets `baseUrl`, the base has the `paths`",
+                format!(r#"{{"compilerOptions": {{{paths}}}}}"#),
+                r#"{"extends": "./cfg/base.json", "compilerOptions": {"baseUrl": "./src"}}"#
+                    .to_string(),
+                "src/lib",
+            ),
+            (
+                "the base sets `baseUrl`, the project has the `paths`",
+                r#"{"compilerOptions": {"baseUrl": "./src"}}"#.to_string(),
+                format!(r#"{{"extends": "./cfg/base.json", "compilerOptions": {{{paths}}}}}"#),
+                "cfg/src/lib",
+            ),
+            (
+                "both set `baseUrl`, the nearest one wins",
+                format!(r#"{{"compilerOptions": {{"baseUrl": ".", {paths}}}}}"#),
+                r#"{"extends": "./cfg/base.json", "compilerOptions": {"baseUrl": "./src"}}"#
+                    .to_string(),
+                "src/lib",
+            ),
+        ] {
+            let tree = TempTree::new("extends-base-url");
+            tree.write("cfg/base.json", &base);
+            let aliases = tsconfig_aliases(tree.path(), &project);
+            assert_eq!(aliases.len(), 1, "{why}: got {aliases:?}");
+            assert_eq!(aliases[0].targets, vec![tree.path().join(target)], "{why}");
+        }
+    }
+
+    #[test]
+    fn paths_stay_in_effect_when_the_rest_of_the_chain_cannot_be_read() {
+        for extends in ["@tsconfig/node20", "./missing.json"] {
+            let config = format!(
+                r#"{{"extends": "{extends}", "compilerOptions": {{"paths": {{"@/*": ["./src/*"]}}}}}}"#
+            );
+            let aliases = tsconfig_aliases(Path::new("/p"), &config);
+            assert_eq!(aliases.len(), 1, "{extends}: got {aliases:?}");
+            assert_eq!(aliases[0].targets, vec![PathBuf::from("/p/src")]);
+        }
     }
 
     #[test]
