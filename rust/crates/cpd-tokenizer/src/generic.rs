@@ -2,6 +2,7 @@
 // Handles comment styles, ignore regions, and per-line token scanning without regex.
 
 use crate::blood;
+use crate::long_strings::long_strings;
 use cpd_core::models::{Location, Token, TokenKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,22 +237,23 @@ impl<'a> LineCursor<'a> {
     }
 
     /// A quoted string up to and including its closing quote, or to the end
-    /// of the line when it has none. A backslash escapes the character after
-    /// it.
-    fn take_string(&mut self) {
+    /// of the line when it has none, but not past the column `limit`. A
+    /// backslash escapes the character after it.
+    fn take_string(&mut self, limit: usize) {
         let (start, start_col) = (self.at, self.col);
         let quote = self.peek(0);
         self.advance();
-        while let Some(c) = self.peek(0) {
+        while let Some(c) = self.peek(0)
+            && (self.col as usize) < limit
+        {
+            self.advance();
             if Some(c) == quote {
                 break;
             }
-            if c == '\\' && self.peek(1).is_some() {
+            if c == '\\' && (self.col as usize) < limit {
                 self.advance();
             }
-            self.advance();
         }
-        self.advance();
         let kind = self.kind(TokenKind::Literal);
         self.emit_from(kind, start, start_col);
     }
@@ -291,6 +293,15 @@ impl<'a> LineCursor<'a> {
             .is_some_and(|&(_, c)| c == '{');
         (matches!(digits, 3 | 4 | 6 | 8) && !name_goes_on && !opens_block).then_some(1 + digits)
     }
+
+    /// The Rust lifetime or loop label at the cursor, which sits on a `'`:
+    /// `'a` and `'static`, while `'a'` is a character.
+    fn lifetime(&self) -> Option<&'a str> {
+        let rest = self.line[self.byte(self.at)..].strip_prefix('\'')?;
+        let is_name = |c: char| c.is_alphanumeric() || c == '_';
+        let (name, after) = rest.split_at(rest.find(|c| !is_name(c)).unwrap_or(rest.len()));
+        (!name.is_empty() && !after.starts_with('\'')).then_some(name)
+    }
 }
 
 /// Whether a line comment in this style starts at the cursor.
@@ -315,8 +326,20 @@ struct LineState {
     in_block_comment: bool,
     /// In a style sheet, whether the cursor is in the value of a declaration.
     in_value: Option<bool>,
+    /// Whether a `'` can start a lifetime.
+    has_lifetimes: bool,
     /// In Blood, the byte ranges of the strings from here on.
-    strings: std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>,
+    strings: Ranges,
+    /// In other formats, those of the strings read as code.
+    long_strings: Ranges,
+}
+
+type Ranges = std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>;
+
+/// The range that holds `offset`. Those that end before it are dropped.
+fn range_at(ranges: &mut Ranges, offset: usize) -> Option<&std::ops::Range<usize>> {
+    while ranges.next_if(|range| range.end <= offset).is_some() {}
+    ranges.peek().filter(|range| range.start <= offset)
 }
 
 /// The token of `text`, a string that starts at the cursor and may go on over
@@ -349,12 +372,9 @@ fn tokenize_line_content(
     let c_style = matches!(style, CommentStyle::CStyle | CommentStyle::Block);
     while let Some(ch) = cursor.peek(0) {
         let offset = (line_offset + cursor.col) as usize;
-        while state
-            .strings
-            .next_if(|string| string.end <= offset)
-            .is_some()
-        {}
-        if let Some(string) = state.strings.peek().filter(|s| s.start <= offset) {
+        // Where the long string around the cursor ends.
+        let text_end = range_at(&mut state.long_strings, offset).map(|text| text.end);
+        if let Some(string) = range_at(&mut state.strings, offset) {
             if string.start == offset {
                 let kind = cursor.kind(TokenKind::Literal);
                 cursor
@@ -371,14 +391,20 @@ fn tokenize_line_content(
             let closes = c_style && cursor.looking_at("*/");
             cursor.take(cursor.kind(TokenKind::Comment), if closes { 2 } else { 1 });
             state.in_block_comment = !closes;
-        } else if c_style && cursor.looking_at("/*") {
+        } else if text_end.is_none() && c_style && cursor.looking_at("/*") {
             cursor.take(cursor.kind(TokenKind::Comment), 2);
             state.in_block_comment = true;
-        } else if opens_line_comment(style, &cursor) {
+        } else if text_end.is_none() && opens_line_comment(style, &cursor) {
             cursor.take_rest(cursor.kind(TokenKind::Comment));
             break;
+        } else if ch == '\''
+            && state.has_lifetimes
+            && text_end.is_none()
+            && let Some(name) = cursor.lifetime()
+        {
+            cursor.take(cursor.kind(TokenKind::Identifier), 1 + name.chars().count());
         } else if ch == '"' || ch == '\'' {
-            cursor.take_string();
+            cursor.take_string(text_end.map_or(line.len(), |end| end - line_offset as usize));
         } else if ch.is_whitespace() {
             cursor.take_while(cursor.kind(TokenKind::Whitespace), char::is_whitespace);
         } else if ch.is_ascii_digit() {
@@ -446,12 +472,14 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
         style: comment_style(format),
         in_block_comment: false,
         in_value: has_hex_colors(format).then_some(false),
+        has_lifetimes: format == "rust",
         strings: match format {
             "blood" => blood::strings(source),
             _ => Vec::new(),
         }
         .into_iter()
         .peekable(),
+        long_strings: long_strings(source, format).into_iter().peekable(),
     };
     let mut offset = 0u32;
 
@@ -755,5 +783,73 @@ The next line.
         let tokens = tokenize_generic("x = 1\ny = 2\n", "python");
         let first = tokens.first().expect("at least one token");
         assert_eq!(first.start.line, 1);
+    }
+
+    #[test]
+    fn rust_lifetimes_and_labels_are_names() {
+        let source =
+            "fn f<'a>(x: &'a str) -> &'static str { // note\n'outer: loop { break 'outer }\n";
+        let tokens = tokenize_generic(source, "rust");
+        let names: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Identifier && t.value.starts_with('\''))
+            .map(|t| t.value.as_str())
+            .collect();
+        assert_eq!(names, ["'a", "'a", "'static", "'outer", "'outer"]);
+        assert!(tokens.iter().all(|t| t.kind != TokenKind::Literal));
+        assert_eq!(comment_lines(source, "rust"), [1]);
+    }
+
+    #[test]
+    fn a_glob_in_a_rust_string_opens_no_comment() {
+        for text in [
+            "'src/**' or 'https://a.b/*'",
+            "'some path/**'",
+            "it's docs/* pattern",
+        ] {
+            let source = format!("let help = \"\n  {text}\n\";\nrun();\n");
+            assert_eq!(comment_lines(&source, "rust"), [], "{text}");
+        }
+    }
+
+    #[test]
+    fn a_comment_can_follow_a_rust_lifetime() {
+        for (source, lines) in [
+            ("x: &'a/*c*/ str", vec![1]),
+            ("x: &'a // c\n str", vec![1]),
+            ("x: &'a str /* c\n c */", vec![1, 2]),
+            ("x: &'a/* c\n c */ str", vec![1, 2]),
+        ] {
+            assert_eq!(comment_lines(source, "rust"), lines, "{source}");
+            let tokens = tokenize_generic(source, "rust");
+            let names = tokens.iter().filter(|t| t.kind == TokenKind::Identifier);
+            assert!(
+                names.map(|t| t.value.as_str()).eq(["x", "'a", "str"]),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn rust_characters_stay_literals() {
+        let source = r"['x', '_', '\n', '\'', '\\', '\x7f', '\u{1F600}', '🦀', b'q']";
+        let tokens = tokenize_generic(source, "rust");
+        let literals: Vec<&str> = tokens
+            .iter()
+            .filter(|t| t.kind == TokenKind::Literal)
+            .map(|t| t.value.as_str())
+            .collect();
+        let expected = [
+            "'x'",
+            "'_'",
+            r"'\n'",
+            r"'\''",
+            r"'\\'",
+            r"'\x7f'",
+            r"'\u{1F600}'",
+            "'🦀'",
+            "'q'",
+        ];
+        assert_eq!(literals, expected);
     }
 }
