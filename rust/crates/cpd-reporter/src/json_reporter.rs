@@ -46,13 +46,6 @@ pub fn clone_to_dup(
     include_blame: bool,
     file_cache: &mut HashMap<String, SourceText>,
 ) -> serde_json::Value {
-    let lines = clone
-        .fragment_a
-        .end
-        .line
-        .saturating_sub(clone.fragment_a.start.line)
-        + 1;
-
     let fragment = fragment_text(file_cache, &clone.fragment_a);
 
     let mut first_file = json!({
@@ -93,7 +86,7 @@ pub fn clone_to_dup(
 
     let mut duplicate = json!({
         "format": clone.format,
-        "lines": lines,
+        "lines": clone.reported_lines(),
         "fragment": fragment,
         "tokens": clone.token_count,
         "firstFile": first_file,
@@ -456,6 +449,21 @@ mod tests {
         let parsed = parse_json_report(&content);
         assert_eq!(parsed["duplicates"][0]["kind"], "renamed");
         assert_eq!(parsed["duplicates"][1]["kind"], "exact");
+    }
+
+    #[test]
+    fn json_duplicate_lines_leaves_out_unmatched_lines() {
+        let exact = make_clone("nonexistent.js", "also_nonexistent.js", 50);
+        let span = exact.reported_lines();
+        let mut gapped = exact.clone();
+        gapped.unmatched_lines = [1, 0];
+        let mut pair = exact.clone();
+        pair.similarity_method = Some(cpd_core::models::SimilarityMethod::Ast);
+        // Other clones hold every line of it, it shows them all the same.
+        pair.unmatched_lines = [span as u32; 2];
+        let parsed = parse_json_report(&run_json_report(&[exact, gapped, pair], false));
+        let lines = |i: usize| parsed["duplicates"][i]["lines"].as_u64().unwrap();
+        assert_eq!([lines(0), lines(1), lines(2)], [span, span - 1, span]);
     }
 
     #[test]

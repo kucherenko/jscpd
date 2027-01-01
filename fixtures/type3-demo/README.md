@@ -73,6 +73,15 @@ merged clone spans 15 lines of `place-order-guarded.js`, but its three gap
 lines are not duplicated code, so `Duplicated lines` reads `12`, not `15`,
 and `--threshold` does not get stricter because merging is on.
 
+The JSON report gives the same count in `lines`, while `start` and `end` are
+the first and the last line of the whole span:
+
+```bash
+jscpd fixtures/type3-demo/wide-gap --max-gap-lines 3 --reporters json,silent --output report
+jq -c '.duplicates[] | [.lines, .firstFile.start, .firstFile.end]' report/jscpd-report.json
+# [12,1,15]
+```
+
 ## `long-line/` — a gap wider than the match is not a near-miss
 
 `theme-branded.js` is `theme-default.js` with one line inserted: a 150-entry

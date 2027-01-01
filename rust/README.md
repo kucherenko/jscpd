@@ -133,7 +133,7 @@ cargo fmt --all --check
 ./target/release/jscpd ../fixtures --reporters console,json --output ../smoke-report --min-tokens 50
 ```
 
-After changing the format table in `crates/cpd-tokenizer/src/formats.rs`, regenerate the root [FORMATS.md](../FORMATS.md) with `node scripts/gen-formats-md.mjs`.
+After changing the format table in `crates/cpd-tokenizer/src/formats/table.rs`, regenerate the root [FORMATS.md](../FORMATS.md) with `node scripts/gen-formats-md.mjs`.
 
 ## Benchmarks
 
