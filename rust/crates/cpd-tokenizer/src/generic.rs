@@ -11,6 +11,8 @@ enum CommentStyle {
     CStyle,
     /// Single-line `//`
     DoubleSlash,
+    /// Block `/* */` only
+    Block,
     /// Single-line `#`
     Hash,
     /// Single-line `--`
@@ -32,8 +34,8 @@ fn comment_style(format: &str) -> CommentStyle {
         "c" | "c-header" | "cpp" | "cpp-header" | "csharp" | "java" | "go" | "rust" | "swift"
         | "kotlin" | "scala" | "dart" | "php" | "typescript" | "jsx" | "tsx" | "javascript"
         | "groovy" | "d" | "glsl" | "hlsl" | "wgsl" | "openqasm" | "solidity" | "bicep" | "hcl"
-        | "json5" | "less" | "scss" | "css" | "objectivec" | "protobuf" | "apex" | "verilog"
-        | "zig" | "odin" | "fsharp" | "actionscript" | "cfscript" => CommentStyle::CStyle,
+        | "json5" | "less" | "scss" | "objectivec" | "protobuf" | "apex" | "verilog" | "zig"
+        | "odin" | "fsharp" | "actionscript" | "cfscript" => CommentStyle::CStyle,
 
         // Blood refuses `/*`.
         "blood" => CommentStyle::DoubleSlash,
@@ -52,6 +54,8 @@ fn comment_style(format: &str) -> CommentStyle {
         }
 
         "lua" => CommentStyle::Lua,
+
+        "css" => CommentStyle::Block,
 
         "ini" | "properties" | "asm6502" | "nasm" | "lisp" | "clojure" | "scheme" | "racket"
         | "autohotkey" | "autoit" | "wasm" | "abnf" | "dns-zone-file" | "gcode" => {
@@ -312,7 +316,7 @@ fn opens_line_comment(style: CommentStyle, cursor: &LineCursor) -> bool {
         CommentStyle::Semicolon => cursor.looking_at(";"),
         CommentStyle::VisualBasic => cursor.looking_at("'"),
         CommentStyle::Percent => cursor.looking_at("%"),
-        CommentStyle::None => false,
+        CommentStyle::None | CommentStyle::Block => false,
     }
 }
 
@@ -365,7 +369,7 @@ fn tokenize_line_content(
 ) -> Vec<Token> {
     let mut cursor = LineCursor::new(line, line_num, line_offset, in_ignore);
     let style = state.style;
-    let c_style = style == CommentStyle::CStyle;
+    let c_style = matches!(style, CommentStyle::CStyle | CommentStyle::Block);
     while let Some(ch) = cursor.peek(0) {
         let offset = (line_offset + cursor.col) as usize;
         // Where the long string around the cursor ends.

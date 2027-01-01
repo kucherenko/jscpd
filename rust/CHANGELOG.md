@@ -38,6 +38,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A Rust lifetime was read as the start of a string.** In `fn name<'a>(input: &'a str) -> &'a str { // note` both `'a>(input: &'` and `'a str { // note` were string literals. `--ignore-identifiers` missed renamed copies of such code, `--mode weak` compared the comments on such lines, and `--ignore-literals` treated all `&'static` fields as equal, whatever their type. Lifetimes and loop labels are names now, and `'static` is kept like a keyword. Rust files that use them have more tokens. ([#1448](https://github.com/kucherenko/jscpd/pull/1448), thanks [@Galaxy-ghost](https://github.com/Galaxy-ghost))
 
+- **An address in a style sheet hid the rest of its line.** In `url(https://example.com/a.png)` without quotes the `//` opened a line comment that took the rest of the line, in a minified file nearly all of it. `--mode weak` dropped that code, the other modes compared it as one token. No comment starts in such an address now, in CSS, SCSS and Less. CSS has no line comments at all, so `//` is code there. ([#1452](https://github.com/kucherenko/jscpd/pull/1452), thanks [@karthikodes](https://github.com/karthikodes))
+
 - **A regex could hide the rest of a JavaScript or TypeScript file that does not parse.** Such a file is read by the lexer alone, which takes a regex for a division. In `/[/*]+/g` the `/*` opened a comment, and in `/[0-9a-f]+/` the `9a` was a broken number, so the code after it was not compared. A regex is one token there now, as in a file that parses. ([#1453](https://github.com/kucherenko/jscpd/pull/1453), thanks [@kamalbuilds](https://github.com/kamalbuilds))
 
 ### Performance
