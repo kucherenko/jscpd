@@ -468,8 +468,9 @@ fn parse_with_oxc(
 /// The lexer alone cannot tell where a template substitution ends, because
 /// that `}` looks like any other. So braces are counted, and at the `}` that
 /// closes a `${` the rest of the template is read here as one token, as the
-/// parser would give it, and the lexer goes on after it. A regex still lexes
-/// as division and identifiers.
+/// parser would give it, and the lexer goes on after it. So is a regex, which
+/// the lexer takes for a division: the `/*` of `/[/*]/` would open a comment
+/// and the `9a` of `/[0-9a-f]/` is no number, either one ends the tokens.
 ///
 /// `None` when an unterminated template swallows the lines after it (a
 /// chunk cut inside a multi-line template, a stray backtick): the
@@ -514,9 +515,14 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
                 }
                 let (start, end) = (from + start, from + end);
                 match kind {
+                    Kind::Slash | Kind::SlashEq if regex_may_follow(&raw) => {
+                        if let Some(end) = regex_end(source, start) {
+                            return Ok(Some((start, Some(end))));
+                        }
+                    }
                     Kind::TemplateHead => open.push(depth),
                     Kind::LCurly => depth += 1,
-                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some(start)),
+                    Kind::RCurly if open.last() == Some(&depth) => return Ok(Some((start, None))),
                     Kind::RCurly => depth = depth.saturating_sub(1),
                     _ => {}
                 }
@@ -525,7 +531,13 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
             }
         });
         let at = match stop {
-            Ok(Some(at)) => at,
+            Ok(Some((at, Some(end)))) => {
+                raw.push((at, end, Kind::RegExp));
+                window = FIRST_WINDOW;
+                from = end;
+                continue;
+            }
+            Ok(Some((at, None))) => at,
             // The window may have cut a token: lex the same text in a wider one.
             _ if !whole => {
                 raw.truncate(saved.0);
@@ -581,6 +593,91 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
         })
         .collect();
     Some(tokens)
+}
+
+/// Whether a `/` after the tokens so far can open a regex rather than divide.
+/// `<` is there for a JSX closing tag.
+fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
+    let Some(&(_, _, previous)) = before.last() else {
+        return true;
+    };
+    match previous {
+        // The loop keyword follows its binding; a name `of` follows an operator.
+        Kind::Of => match before {
+            [.., (_, _, Kind::Ident | Kind::RBrack | Kind::RCurly), _] => true,
+            // A binding named like a keyword, `const type of`.
+            [
+                ..,
+                (_, _, Kind::Const | Kind::Let | Kind::Var),
+                (_, _, name),
+                _,
+            ] => name.is_any_keyword(),
+            _ => false,
+        },
+        Kind::Return
+        | Kind::Typeof
+        | Kind::Case
+        | Kind::Delete
+        | Kind::Void
+        | Kind::Throw
+        | Kind::In
+        | Kind::Instanceof
+        | Kind::Yield
+        | Kind::Await
+        | Kind::Do
+        | Kind::Else => {
+            // As a property name, `obj.case`, it is an operand.
+            !matches!(before, [.., (_, _, Kind::Dot | Kind::QuestionDot), _])
+        }
+        // Any other keyword can be a name, such as `type` or `this`.
+        _ => {
+            !(previous.is_any_keyword()
+                || previous.is_literal()
+                || matches!(
+                    previous,
+                    Kind::Ident
+                        | Kind::PrivateIdentifier
+                        | Kind::NoSubstitutionTemplate
+                        | Kind::TemplateTail
+                        | Kind::RParen
+                        | Kind::RBrack
+                        | Kind::RCurly
+                        | Kind::Plus2
+                        | Kind::Minus2
+                        | Kind::LAngle
+                ))
+        }
+    }
+}
+
+/// The offset after the regex opening at `start` and its flags. `None` when
+/// the line ends first. The scan is bounded, so a long line of unclosed
+/// classes stays linear.
+fn regex_end(source: &str, start: usize) -> Option<usize> {
+    const MAX_REGEX_BYTES: usize = 4096;
+    let bytes = source.as_bytes();
+    // A comment, seen as a lone `/` where a lexer window cut it.
+    if matches!(bytes.get(start + 1), Some(b'*' | b'/')) {
+        return None;
+    }
+    let (mut i, mut in_class) = (start + 1, false);
+    while i < bytes.len().min(start + MAX_REGEX_BYTES) {
+        match bytes[i] {
+            b'\n' | b'\r' => return None,
+            b'\\' => i += 1,
+            b'[' => in_class = true,
+            b']' => in_class = false,
+            b'/' if !in_class => {
+                let flags = bytes[i + 1..]
+                    .iter()
+                    .take_while(|b| b.is_ascii_alphabetic());
+                return Some(i + 1 + flags.count());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
 }
 
 /// Where the template text after a substitution's `}` at `i - 1` ends: the
@@ -958,6 +1055,63 @@ mod tests {
             assert!(part.iter().any(|(_, v)| v == op), "{op} in {part:?}");
         }
         assert_run_of(&part, &kinds_and_values(source, "typescript"));
+    }
+
+    #[test]
+    fn fragment_with_a_comment_opener_in_a_regex_keeps_the_code_after_it() {
+        let source = "function f(s) {\n  const a = s.replace(/[^/*]/g, '');\n  return /[/*]+/g.test(a);\n}\n\nfunction g(tail) {\n  return tail;\n}\n";
+        let fragment = "  const a = s.replace(/[^/*]/g, '');\n  return /[/*]+/g.test(a);\n}\n\nfunction g(tail) {\n";
+        let part = kinds_and_values(fragment, "javascript");
+        assert!(part.iter().any(|(_, v)| v == "tail"), "{part:?}");
+        assert_run_of(&part, &kinds_and_values(source, "javascript"));
+
+        // A division is not a regex: the comment between two of them stays one.
+        for operand in [
+            "total",
+            "type",
+            "this",
+            "of",
+            "obj.default",
+            "obj.case",
+            "obj.const.of",
+            "`t`",
+        ] {
+            let code = format!("}}\nx = {operand} / sizes[0 /* first */] / 2;\n");
+            let division = kinds_and_values(&code, "javascript");
+            assert!(division.iter().any(|(_, v)| v == "sizes"), "{division:?}");
+        }
+
+        // Nor is a comment whose `/` is the last byte of the first lexer window.
+        let cut = format!("}}\n{};\n/* note [/*] */\ny;\n", "x".repeat(251));
+        assert_eq!(cut.find("/*"), Some(255));
+        let cut = kinds_and_values(&cut, "javascript");
+        assert!(cut.iter().all(|(_, v)| !v.contains("note")), "{cut:?}");
+    }
+
+    #[test]
+    fn a_regex_in_a_fragment_is_one_token() {
+        for regex in [
+            "/[0-9a-f]{40}/",
+            r"/^\/*|\/*$/g",
+            r#"/["'`]/"#,
+            r"/https?:\/\//i",
+            r"/\$\{/",
+        ] {
+            let source = format!("const a = b.replace({regex}, '') / 2;\nuse(tail);\n");
+            let whole = kinds_and_values(&source, "javascript");
+            let part = kinds_and_values(&format!("}}\n{source}"), "javascript");
+            assert!(whole.iter().any(|(_, v)| v == regex), "{whole:?}");
+            assert_eq!(part[1..], whole, "{regex}");
+        }
+    }
+
+    #[test]
+    fn a_regex_after_for_of_keeps_the_code_after_it() {
+        for binding in ["c", "type"] {
+            let looped = format!("}}\nfor (const {binding} of /[/*]/g.source) use(tail);\n");
+            let tokens = kinds_and_values(&looped, "javascript");
+            assert!(tokens.iter().any(|(_, v)| v == "tail"), "{tokens:?}");
+        }
     }
 
     #[test]
