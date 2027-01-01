@@ -6,195 +6,479 @@
 // is still read as code, only no comment starts in it: a glob such as
 // `src/*.go` would open a block comment that hides the rest of the file.
 //
-// Strings with expressions inside, as `"""${...}"""` of Kotlin or `$@"{...}"`
-// of C#, are not looked for: a quote in an expression opens another string.
-// Those of C# are only skipped, so that their end opens no string.
+// A string may hold expressions, as `"""${...}"""` of Kotlin or `$@"{...}"` of
+// C#, and an expression may hold strings again. These count as a part of the
+// string around them, so a comment in an expression is read as code.
 
 use std::ops::Range;
 
-/// What ends a string.
+/// What a backslash or a doubled quote means in a string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Close<'a> {
-    /// The next backtick.
-    Backtick,
-    /// A `"` that no backslash escapes.
-    Quote,
-    /// `"""` that no backslash escapes.
-    TextBlock,
-    /// This many `"` in a row, then this many `#`.
-    Raw { quotes: usize, hashes: usize },
-    /// A `"` that is not doubled, as in `@"C:\dir"` of C#.
-    Verbatim,
-    /// `)`, this delimiter and `"`, as in `R"x(...)x"` of C++.
-    Delimiter(&'a str),
+enum Escape {
+    /// Nothing: the first closing ends the string.
+    None,
+    /// A backslash escapes the character after it. In Swift, the `#` of the
+    /// opening stand between the two.
+    Backslash,
+    /// `""` is a quote in the text, as in `@"C:\dir"` of C#.
+    Doubled,
 }
 
-/// Whether `format` has strings to look for.
-fn has_long_strings(format: &str) -> bool {
-    matches!(
-        format,
-        "go" | "rust" | "java" | "csharp" | "cpp" | "cpp-header" | "c-header"
-    )
+/// What opens an expression in a string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Expression {
+    /// `${`, or more `$` in Kotlin, as many as stand before the string.
+    Dollar(usize),
+    /// `${` in Scala, where `$$` is a dollar in the text.
+    OddDollars,
+    /// `\(`, in Swift with the `#` of the opening between the two.
+    Paren,
+    /// A `{` that is not doubled.
+    Brace,
+    /// At least this many `{` in a row, as in `$$"""{{a}}"""` of C#.
+    Braces(usize),
 }
 
-/// How many of `byte` stand in a row from the start of `text`.
-fn run(text: &[u8], byte: u8) -> usize {
-    text.iter().take_while(|&&b| b == byte).count()
+/// How a string goes on behind its opening.
+#[derive(Debug, Clone, Copy)]
+struct Text<'a> {
+    quote: u8,
+    /// How many quotes in a row close it, and how many `#` stand behind them.
+    quotes: usize,
+    hashes: usize,
+    /// Whether further quotes behind the closing ones belong to the string.
+    takes_all_quotes: bool,
+    escape: Escape,
+    expression: Option<Expression>,
+    /// Whether it ends with its line at the latest.
+    one_line: bool,
+    /// In `R"x(...)x"` of C++, the `x`.
+    delimiter: Option<&'a str>,
+}
+
+/// A string on one line in which a backslash escapes.
+const fn plain(quote: u8) -> Text<'static> {
+    Text {
+        quote,
+        quotes: 1,
+        hashes: 0,
+        takes_all_quotes: false,
+        escape: Escape::Backslash,
+        expression: None,
+        one_line: true,
+        delimiter: None,
+    }
+}
+
+/// What the text of a string goes on with.
+enum Step {
+    /// This many bytes of text.
+    Text(usize),
+    /// An opening of an expression, this long.
+    Expression(usize),
+    /// The closing of the string, this long.
+    Close(usize),
+    /// The end of the line, in a string that cannot go on behind it.
+    Cut,
+}
+
+impl Text<'_> {
+    /// Whether the generic tokenizer needs to know the string even if it holds
+    /// no expression. It reads a string of one line correctly by itself, if a
+    /// backslash escapes the quote in it.
+    fn is_long(&self) -> bool {
+        !self.one_line || self.hashes > 0 || self.escape != Escape::Backslash
+    }
+
+    /// The step at the start of `rest`, which is not empty.
+    fn step(&self, rest: &[u8]) -> Step {
+        let byte = rest[0];
+        if let Some(delimiter) = self.delimiter {
+            let closes = byte == b')'
+                && rest[1..]
+                    .strip_prefix(delimiter.as_bytes())
+                    .is_some_and(|rest| rest.starts_with(b"\""));
+            return match closes {
+                true => Step::Close(delimiter.len() + 2),
+                false => Step::Text(1),
+            };
+        }
+        if byte == self.quote {
+            return self.quote_step(rest);
+        }
+        match (byte, self.expression) {
+            (b'\n', _) if self.one_line => Step::Cut,
+            (b'\\', expression) if self.escape == Escape::Backslash => {
+                let hashes = run(&rest[1..], b'#', self.hashes);
+                match rest.get(1 + hashes) {
+                    _ if hashes < self.hashes => Step::Text(1),
+                    Some(b'(') if expression == Some(Expression::Paren) => {
+                        Step::Expression(hashes + 2)
+                    }
+                    Some(b'\n') | None => Step::Text(1),
+                    Some(_) => Step::Text(hashes + 2),
+                }
+            }
+            (b'$', Some(Expression::Dollar(count))) => {
+                let dollars = run(rest, b'$', usize::MAX);
+                match rest.get(dollars) {
+                    Some(b'{') if dollars >= count => Step::Expression(dollars + 1),
+                    _ => Step::Text(dollars),
+                }
+            }
+            (b'$', Some(Expression::OddDollars)) => {
+                let dollars = run(rest, b'$', usize::MAX);
+                match rest.get(dollars) {
+                    Some(b'{') if dollars % 2 == 1 => Step::Expression(dollars + 1),
+                    _ => Step::Text(dollars),
+                }
+            }
+            (b'{', Some(Expression::Brace)) => match rest.get(1) {
+                Some(b'{') => Step::Text(2),
+                _ => Step::Expression(1),
+            },
+            (b'{', Some(Expression::Braces(count))) => {
+                let braces = run(rest, b'{', usize::MAX);
+                match braces >= count {
+                    true => Step::Expression(braces),
+                    false => Step::Text(braces),
+                }
+            }
+            _ => Step::Text(1),
+        }
+    }
+
+    /// The step at a quote of the kind that closes the string.
+    fn quote_step(&self, rest: &[u8]) -> Step {
+        if self.escape == Escape::Doubled && rest.get(1) == Some(&self.quote) {
+            return Step::Text(2);
+        }
+        let found = run(rest, self.quote, self.quotes);
+        if found < self.quotes {
+            Step::Text(found)
+        } else if self.takes_all_quotes {
+            Step::Close(run(rest, self.quote, usize::MAX))
+        } else if run(&rest[found..], b'#', self.hashes) == self.hashes {
+            Step::Close(found + self.hashes)
+        } else {
+            Step::Text(1)
+        }
+    }
+}
+
+/// How many of `byte` stand in a row from the start of `text`, `most` at most.
+fn run(text: &[u8], byte: u8, most: usize) -> usize {
+    text.iter().take(most).take_while(|&&b| b == byte).count()
+}
+
+/// How many of `byte` stand in a row at the end of `text`.
+fn run_back(text: &[u8], byte: u8) -> usize {
+    text.iter().rev().take_while(|&&b| b == byte).count()
+}
+
+fn is_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
 }
 
 /// Whether `before` ends with one of the string prefixes, and not with a
 /// longer word.
 fn has_prefix(before: &[u8], prefixes: &[&str]) -> bool {
-    let is_word = |b: &u8| b.is_ascii_alphanumeric() || *b == b'_' || !b.is_ascii();
     prefixes.iter().any(|prefix| {
         before
             .strip_suffix(prefix.as_bytes())
-            .is_some_and(|rest| !rest.last().is_some_and(is_word))
+            .is_some_and(|rest| !rest.last().is_some_and(|&b| is_word(b)))
     })
 }
 
-/// The string that the `"` or backtick at `at` opens and the length of its
-/// opening from there on. `None` for one that ends with its line.
-fn opens<'a>(source: &'a str, at: usize, format: &str) -> Option<(Close<'a>, usize)> {
-    let (before, rest) = source.as_bytes().split_at(at);
-    let triple = rest.starts_with(b"\"\"\"");
-    match (format, rest[0]) {
-        ("go", b'`') => Some((Close::Backtick, 1)),
-        (_, b'`') => None,
-        ("rust", _) => {
-            let hashes = before.iter().rev().take_while(|&&b| b == b'#').count();
-            match has_prefix(&before[..at - hashes], &["r", "br", "cr"]) {
-                true => Some((Close::Raw { quotes: 1, hashes }, 1)),
-                false => Some((Close::Quote, 1)),
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Language {
+    Go,
+    Rust,
+    Java,
+    CSharp,
+    Cpp,
+    Kotlin,
+    Swift,
+    Scala,
+    Groovy,
+    Dart,
+}
+
+impl Language {
+    /// `None` for a format without strings to look for.
+    fn of(format: &str) -> Option<Self> {
+        Some(match format {
+            "go" => Self::Go,
+            "rust" => Self::Rust,
+            "java" => Self::Java,
+            "csharp" => Self::CSharp,
+            "cpp" | "cpp-header" | "c-header" => Self::Cpp,
+            "kotlin" => Self::Kotlin,
+            "swift" => Self::Swift,
+            "scala" => Self::Scala,
+            "groovy" => Self::Groovy,
+            "dart" => Self::Dart,
+            _ => return None,
+        })
+    }
+
+    /// Whether a `/*` in a block comment needs a `*/` of its own.
+    fn nests_comments(self) -> bool {
+        matches!(
+            self,
+            Self::Rust | Self::Kotlin | Self::Swift | Self::Scala | Self::Dart
+        )
+    }
+
+    /// Whether `'` opens a string and not a character.
+    fn has_single_quoted_strings(self) -> bool {
+        matches!(self, Self::Groovy | Self::Dart)
+    }
+
+    /// The brackets around an expression in a string.
+    fn brackets(self) -> (u8, u8) {
+        match self {
+            Self::Swift => (b'(', b')'),
+            _ => (b'{', b'}'),
+        }
+    }
+
+    /// The string that the quote at the start of `rest` opens behind `before`,
+    /// and the length of its opening from there on.
+    fn opens<'a>(self, before: &[u8], rest: &'a str) -> (Text<'a>, usize) {
+        let bytes = rest.as_bytes();
+        let quote = bytes[0];
+        let plain = plain(quote);
+        let triple = run(bytes, quote, 3) == 3;
+        // A string over several lines, between three quotes if it has them.
+        let quotes = if triple { 3 } else { 1 };
+        let long = Text {
+            quotes,
+            one_line: !triple,
+            ..plain
+        };
+        let raw = Text {
+            escape: Escape::None,
+            one_line: false,
+            ..plain
+        };
+        let text = match self {
+            Self::Go if quote == b'`' => raw,
+            Self::Go => plain,
+            Self::Java => long,
+            Self::Rust => {
+                let hashes = run_back(before, b'#');
+                match has_prefix(&before[..before.len() - hashes], &["r", "br", "cr"]) {
+                    true => Text { hashes, ..raw },
+                    false => Text {
+                        one_line: false,
+                        ..plain
+                    },
+                }
             }
-        }
-        ("java", _) if triple => Some((Close::TextBlock, 3)),
-        ("csharp", _) if before.ends_with(b"@") || before.ends_with(b"@$") => {
-            Some((Close::Verbatim, 1))
-        }
-        ("csharp", _) if triple && !before.ends_with(b"\"") => {
-            let quotes = run(rest, b'"');
-            let close = Close::Raw { quotes, hashes: 0 };
-            // The text starts on the next line, or the string ends on this
-            // one. Others are the end of a string, as in `$"{f(@"""")}"`.
-            let text = &source[at + quotes..];
-            let block = text.trim_start_matches([' ', '\t', '\r']).starts_with('\n');
-            let one_line = || text_len(text, close).is_some_and(|len| !text[..len].contains('\n'));
-            (block || one_line()).then_some((close, quotes))
-        }
-        ("cpp" | "cpp-header" | "c-header", _)
-            if has_prefix(before, &["R", "LR", "uR", "UR", "u8R"]) =>
-        {
-            // The standard allows 16 characters.
-            let len = rest[1..].iter().take(17).position(|&b| b == b'(')?;
-            let delimiter = source.get(at + 1..at + 1 + len)?;
-            Some((Close::Delimiter(delimiter), len + 2))
-        }
-        _ => None,
+            Self::Cpp if has_prefix(before, &["R", "LR", "uR", "UR", "u8R"]) => {
+                // The standard allows 16 characters.
+                let len = bytes[1..].iter().take(17).position(|&b| b == b'(');
+                let Some(delimiter) = len.and_then(|len| rest.get(1..1 + len)) else {
+                    return (plain, 1);
+                };
+                let text = Text {
+                    delimiter: Some(delimiter),
+                    ..raw
+                };
+                return (text, delimiter.len() + 2);
+            }
+            Self::Cpp => plain,
+            Self::CSharp => return csharp_string(before, bytes),
+            Self::Kotlin => Text {
+                takes_all_quotes: triple,
+                escape: if triple { Escape::None } else { plain.escape },
+                expression: Some(Expression::Dollar(run_back(before, b'$').max(1))),
+                ..long
+            },
+            Self::Scala => Text {
+                takes_all_quotes: triple,
+                escape: if triple { Escape::None } else { plain.escape },
+                // Only `s"..."` and the like hold expressions.
+                expression: before
+                    .last()
+                    .is_some_and(|&b| is_word(b))
+                    .then_some(Expression::OddDollars),
+                ..long
+            },
+            Self::Swift => {
+                let hashes = run_back(before, b'#');
+                // The text starts on the next line. `#"""#` is a quote.
+                let block = triple
+                    && rest[3..]
+                        .trim_start_matches([' ', '\t', '\r'])
+                        .starts_with('\n');
+                Text {
+                    quotes: if block { 3 } else { 1 },
+                    one_line: !block,
+                    hashes,
+                    expression: Some(Expression::Paren),
+                    ..plain
+                }
+            }
+            Self::Groovy => Text {
+                expression: (quote == b'"').then_some(Expression::Dollar(1)),
+                ..long
+            },
+            Self::Dart => match has_prefix(before, &["r"]) {
+                true => Text {
+                    escape: Escape::None,
+                    ..long
+                },
+                false => Text {
+                    expression: Some(Expression::Dollar(1)),
+                    ..long
+                },
+            },
+        };
+        (text, text.quotes)
     }
 }
 
-/// How far the string goes on into `text`, which starts behind its opening,
-/// with its closing. `None` when it never ends.
-fn text_len(text: &str, close: Close) -> Option<usize> {
-    let bytes = text.as_bytes();
-    let mut at = 0;
-    match close {
-        Close::Backtick => text.find('`').map(|at| at + 1),
-        Close::Delimiter(delimiter) => {
-            let closing = format!("){delimiter}\"");
-            text.find(&closing).map(|at| at + closing.len())
+/// [`Language::opens`] for a `"` of C#: `"..."`, `@"..."` or `"""..."""`, each
+/// with expressions behind a `$`.
+fn csharp_string(before: &[u8], rest: &[u8]) -> (Text<'static>, usize) {
+    let dollars = run_back(before.strip_suffix(b"@").unwrap_or(before), b'$');
+    let verbatim = before.ends_with(b"@") || before[..before.len() - dollars].ends_with(b"@");
+    let expression = (dollars > 0).then_some(Expression::Brace);
+    let quotes = run(rest, b'"', usize::MAX);
+    let text = if verbatim {
+        Text {
+            escape: Escape::Doubled,
+            expression,
+            one_line: false,
+            ..plain(b'"')
         }
-        Close::Quote | Close::TextBlock => loop {
-            let rest = bytes.get(at..)?;
-            at += match rest.first()? {
-                b'\\' => 2,
-                b'"' if close == Close::Quote => return Some(at + 1),
-                b'"' if rest.starts_with(b"\"\"\"") => return Some(at + 3),
-                _ => 1,
-            };
-        },
-        Close::Raw { quotes, hashes } => loop {
-            at += text[at..].find('"')?;
-            let end = bytes.len().min(at + quotes);
-            let found = run(&bytes[at..end], b'"');
-            at += found;
-            if found == quotes && run(&bytes[at..], b'#') >= hashes {
-                return Some(at + hashes);
-            }
-        },
-        Close::Verbatim => loop {
-            at += text[at..].find('"')?;
-            match bytes.get(at + 1) {
-                Some(b'"') => at += 2,
-                _ => return Some(at + 1),
-            }
-        },
-    }
+    } else if quotes >= 3 {
+        Text {
+            quotes,
+            escape: Escape::None,
+            expression: expression.map(|_| Expression::Braces(dollars)),
+            one_line: false,
+            ..plain(b'"')
+        }
+    } else {
+        Text {
+            expression,
+            ..plain(b'"')
+        }
+    };
+    (text, text.quotes)
 }
 
-/// Whether the string of C# that opens behind `before` holds expressions, as
-/// `$@"{...}"`.
-fn has_expressions(before: &str, format: &str) -> bool {
-    format == "csharp" && before.trim_end_matches('@').ends_with('$')
-}
-
-/// The length of the string with expressions at the start of `text`, which
-/// seems to be `len` long. The quote there may be in an expression, as the
-/// second one of `$@"{f("a")}"`. Then the string is read up to the end of its
-/// line, and `None` if it goes on, as its end is not known.
-fn expressions_len(text: &str, len: usize, close: Close) -> Option<usize> {
-    let string = text[..len].replace("{{", "").replace("}}", "");
-    if close != Close::Verbatim || string.matches('{').count() == string.matches('}').count() {
-        return Some(len);
-    }
-    let line = text.split('\n').next()?;
-    // The quotes of a line come in pairs if no string is open at its end.
-    let ends = len <= line.len() && line.matches('"').count() % 2 == 0;
-    ends.then(|| line_string_len(line.as_bytes()))
+/// What the scan is in, from the outside in.
+enum Open<'a> {
+    /// A string, with where its quote stands and whether it is one to report.
+    String(Text<'a>, usize, bool),
+    /// An expression in the string before it, with the number of brackets
+    /// open in it.
+    Expression(usize),
 }
 
 /// The byte ranges of the strings of `source` in which no comment starts, in
 /// order.
 ///
 /// A string that never closes, as in a file being edited, is none, and what
-/// follows it is read one line at a time. The same goes for one with
-/// expressions whose end is not known.
+/// follows it is read one line at a time.
 pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
-    if !has_long_strings(format) {
+    let Some(language) = Language::of(format) else {
         return found;
-    }
-    let is_c = matches!(format, "cpp" | "cpp-header" | "c-header");
+    };
+    let is_c = language == Language::Cpp;
+    let is_csharp = language == Language::CSharp;
+    let (opening_bracket, closing_bracket) = language.brackets();
     let text = source.as_bytes();
+    let mut open: Vec<Open> = Vec::new();
     let mut at = 0;
     while at < text.len() {
         let rest = &text[at..];
+        if let Some(Open::String(string, start, is_long)) = open.last_mut() {
+            match string.step(rest) {
+                Step::Text(len) => at += len,
+                Step::Expression(len) => {
+                    at += len;
+                    *is_long = true;
+                    open.push(Open::Expression(0));
+                }
+                Step::Close(len) => {
+                    at += len;
+                    let string = *start..at;
+                    let is_long = *is_long;
+                    open.pop();
+                    if is_long && open.is_empty() {
+                        found.push(string);
+                    }
+                }
+                Step::Cut => {
+                    open.pop();
+                }
+            }
+            continue;
+        }
+        if let Some(Open::Expression(brackets)) = open.last_mut() {
+            if is_csharp && *brackets == 0 && rest[0] == b':' {
+                at += format_len(rest);
+                continue;
+            }
+            // In C#, a `:` between other brackets starts no format.
+            if rest[0] == opening_bracket || is_csharp && matches!(rest[0], b'(' | b'[') {
+                *brackets += 1;
+            } else if is_csharp && matches!(rest[0], b')' | b']') {
+                *brackets = brackets.saturating_sub(1);
+            } else if rest[0] == closing_bracket {
+                match brackets.checked_sub(1) {
+                    Some(left) => *brackets = left,
+                    None => {
+                        open.pop();
+                    }
+                }
+            }
+        }
         let len = match rest[0] {
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
-            b'/' if rest.starts_with(b"/*") => comment_len(rest, format == "rust"),
+            b'/' if rest.starts_with(b"/*") => comment_len(rest, language.nests_comments()),
             // A character may hold more than one, as `'R"('`.
             b'\'' if is_c => Some(line_string_len(rest)),
             b'0'..=b'9' if is_c && has_prefix(&text[..at], &[""]) => Some(number_len(rest)),
-            b'\'' => Some(char_len(&source[at..])),
-            b'"' | b'`' => match opens(source, at, format) {
-                Some((close, opening)) => {
-                    let len = text_len(&source[at + opening..], close).map(|len| opening + len);
-                    if has_expressions(&source[..at], format) {
-                        len.and_then(|len| expressions_len(&source[at..], len, close))
-                    } else {
-                        found.extend(len.map(|len| at..at + len));
-                        len
-                    }
-                }
-                None => Some(line_string_len(rest)),
-            },
+            b'\'' if language == Language::Swift => Some(1),
+            b'\'' if !language.has_single_quoted_strings() => Some(char_len(&source[at..])),
+            b'`' if language != Language::Go => Some(quoted_name_len(rest)),
+            b'"' | b'\'' | b'`' => {
+                let (string, len) = language.opens(&text[..at], &source[at..]);
+                open.push(Open::String(string, at, string.is_long()));
+                Some(len)
+            }
             _ => Some(1),
         };
         let Some(len) = len else { break };
         at += len;
     }
     found
+}
+
+/// The length of the format at the start of `text`, as `:yyyy//MM` in
+/// `$"{date:yyyy//MM}"` of C#. No comment starts in it, and a quote behind a
+/// backslash belongs to it, as in `$"{time:hh\"h\"}"`.
+fn format_len(text: &[u8]) -> usize {
+    (1..text.len())
+        .find(|&at| match text[at] {
+            b'"' => text[at - 1] != b'\\',
+            byte => matches!(byte, b'}' | b'\n'),
+        })
+        .unwrap_or(text.len())
+}
+
+/// The length of the name between backticks at the start of `text`, as in
+/// ``fun `it's a "test"`()`` of Kotlin; 1 if the line has no second backtick.
+fn quoted_name_len(text: &[u8]) -> usize {
+    let mut line = text[1..].iter().take_while(|&&b| b != b'\n');
+    line.position(|&b| b == b'`').map_or(1, |at| at + 2)
 }
 
 /// The length of the line comment at the start of `text`. In C++ it goes on
@@ -321,11 +605,58 @@ mod tests {
         ("cpp", "u8R\"x(\nsrc/* )\" \n)x\""),
         ("cpp-header", "R\"(\nsrc/*.h\n)\""),
         ("c-header", "R\"(\nsrc/*.h\n)\""),
+        ("kotlin", "\"\"\"\nsrc/*.kt \\ \"\" https://a.b\n\"\"\""),
+        ("kotlin", r#""""say "src/*"""""#),
+        ("kotlin", r#"$$"""{"id": "$${f("/*")}", "a": "${"}""""#),
+        ("swift", "\"\"\"\n src/*.swift \\\"\"\" \"a\"\n \"\"\""),
+        ("swift", r##"#"C:\"#"##),
+        ("scala", "\"\"\"\nsrc/*.scala ${ \\ https://a.b\n\"\"\""),
+        ("groovy", "\"\"\"\n**/*.xml \\\"\"\" https://a.b\n\"\"\""),
+        ("groovy", "'''\n**/*.xml ${ it's \\''' \n'''"),
+        ("dart", "\"\"\"\nlib/*.dart \\\"\"\"\n\"\"\""),
+        ("dart", "'''\nlib/*.dart it's \\${\n'''"),
+        ("dart", r"r'C:\'"),
+        ("dart", "r\"\"\"\nlib/* ${ \\\"\"\""),
+    ];
+
+    /// The same with an expression in it, which may hold strings again.
+    const WITH_EXPRESSIONS: &[(&str, &str)] = &[
+        ("csharp", "$@\"a\n{b}@\""),
+        ("csharp", "@$\"{a} {f(\"\")}\n\"\"@\""),
+        ("csharp", "$@\"a {f(\"/*\")}\n \"\"{c}\"\"\""),
+        ("csharp", "$\"\"\"\n{a} src/*\n\"\"\""),
+        ("csharp", "$$\"\"\"\"\n{ {{a}} \"\"\" /*\n\"\"\"\""),
+        ("csharp", "$@\"if ({a}) {{\n\""),
+        ("csharp", r#"$@"{f(", ", a)}""#),
+        ("csharp", r#"$@"{f('{')}""#),
+        ("csharp", r#"$"{f(@"""", "b")}""#),
+        ("csharp", r#"$"{f(@"a ""b""")}""#),
+        ("csharp", r#"$"{"""a"""}""#),
+        ("csharp", r#"$"{f(@"x""")}/*""#),
+        ("csharp", r#"$@"{a:yyyy//MM}/*""#),
+        ("csharp", r#"$"{a:hh\"h\"}/*""#),
+        ("csharp", r#"$"{(a ? b : "}")} {c["}"]:x/*}""#),
+        (
+            "kotlin",
+            "\"\"\"\n${a.map { \"${it[\"b\"]}/*\" }} $c {\n\"\"\"",
+        ),
+        ("kotlin", r#""${f("a", '"', '}')}/*""#),
+        ("kotlin", r#""${f(/* } */ 1)}""#),
+        ("swift", r#""\(f("a", (1)))/*""#),
+        ("swift", "\"\"\"\n\\(a.map { \"\\($0)/*\" }) (\n\"\"\""),
+        ("swift", r###"##"\(a "# \##(f("c"))/*"##"###),
+        ("scala", "s\"\"\"\n${f(\"\"\"a\"\"\")} $b /*\n\"\"\""),
+        ("scala", r#"f"${a("b")}%s/*""#),
+        ("scala", r#"s"$$${a("}")} $${/*""#),
+        ("groovy", "\"\"\"\n${a.collect { \"${it}/*\" }}\n\"\"\""),
+        ("groovy", r#""${a['b']}/${f("*")}/*""#),
+        ("dart", "'''\n${a['b'] ?? '''/*'''} $c {\n'''"),
+        ("dart", "'${a['b']}/*'"),
     ];
 
     #[test]
     fn no_comment_starts_in_a_long_string() {
-        for &(format, string) in STRINGS {
+        for &(format, string) in STRINGS.iter().chain(WITH_EXPRESSIONS) {
             for string in [string.to_string(), string.replace('\n', "\r\n")] {
                 let source = format!("f({string}); /* one */ g('\"'); // two\nend");
                 let expected = ("/* one */// two".to_string(), "end".to_string());
@@ -336,8 +667,8 @@ mod tests {
 
     #[test]
     fn a_long_string_after_another_is_found() {
-        for &(format, string) in STRINGS {
-            let quote = string.find(['"', '`']).unwrap();
+        for &(format, string) in STRINGS.iter().chain(WITH_EXPRESSIONS) {
+            let quote = string.find(['"', '\'', '`']).unwrap();
             // The prefix and the `#` before the quote are no part of it.
             let source = format!("{string} + {string}");
             assert_eq!(
@@ -390,51 +721,25 @@ mod tests {
         );
     }
 
-    /// They are read one line at a time, and leave the code below them alone.
     #[test]
-    fn a_string_with_expressions_is_not_looked_for() {
-        for (format, string) in [
-            ("csharp", "$@\"a {f(\"b\")}\n \"\"{c}\"\"\""),
-            ("csharp", "@$\"a\n \"\"{c}\"\"\""),
-            ("csharp", "$@\"{f(\"a\")}\n@\""),
-            ("csharp", "$@\"{f(\"a\")}\n \"\"b\"\"\"\n"),
-            ("csharp", "$\"\"\"\n{c}\n\"\"\""),
-            ("csharp", "$$\"\"\"\"\"\n{{c}}\n\"\"\"\"\""),
-            ("kotlin", "\"\"\"\n${f(\"b\")}\n\"\"\""),
-            ("swift", "\"\"\"\n\\(f(\"b\"))\n\"\"\""),
+    fn a_string_on_one_line_is_left_to_the_tokenizer() {
+        for (format, source) in [
+            ("csharp", r#"f("a \" {", "", '"')"#),
+            ("kotlin", r#"f("a $b \${", "", '"')"#),
+            // A name between backticks holds no string, as in tests.
+            ("kotlin", "fun `it's \"\"\"`() {}\nfun `it's /*`() {}"),
+            ("swift", "f(\"a \\\\(b)\", \"\")\nlet `default` = 1"),
+            ("scala", r#"f("${", 'a, '"')"#),
+            ("scala", "f(s\"$${\") // a \"}\""),
+            ("groovy", r#"f('${', "\${", "it's") =~ /it's/"#),
+            ("dart", r#"f('\${', "$b it's", '"')"#),
         ] {
-            let source = format!("f({string});\ng(); // c\nend");
-            assert_eq!(found(&source, format), [""; 0], "{format}: {source}");
-            let expected = ("// c".to_string(), "end".to_string());
-            assert_eq!(comments(&source, format), expected, "{format}: {source}");
+            assert_eq!(found(source, format), [""; 0], "{format}: {source}");
         }
-    }
-
-    /// Its closing quotes open no string, and the strings below are found.
-    #[test]
-    fn the_end_of_a_string_with_expressions_opens_no_string() {
-        for string in [
-            "$@\"a\n@\"",
-            "@$\"{a} {f(\"\")}\n\"\"@\"",
-            "$@\"say \"\"hi\"\"\"",
-            "$\"\"\"\n{a}\n\"\"\"",
-            "$$\"\"\"\"\n{ {{a}} \"\"\"\n\"\"\"\"",
-            "$@\"if ({a}) {{\n\"",
-            "$@\"{f(\", \", a)}\"",
-            "$@\"{f('{')}\"",
-            "$\"{f(@\"\"\"\", \"b\")}\"",
-            "$\"{f(@\"a \"\"b\"\"\")}\"",
-            "$\"{\"\"\"a\"\"\"}\"",
-        ] {
-            let source = format!("a = {string}\n; b = \"c\"; // d\ne = @\"/*\"; f");
-            assert_eq!(found(&source, "csharp"), ["\"/*\""], "{source}");
-            let expected = ("// d".to_string(), "f".to_string());
-            assert_eq!(comments(&source, "csharp"), expected, "{source}");
-        }
-        // The same for the end of a raw string on one line.
+        // One that is still being typed does not reach the next line.
         assert_eq!(
-            found("a = \"\"\"b\"c\"\"\"\n; // d", "csharp"),
-            ["\"\"\"b\"c\"\"\""]
+            found("val a = \"b\nval c = \"\"\"d\"\"\"", "kotlin"),
+            ["\"\"\"d\"\"\""]
         );
     }
 
@@ -446,13 +751,20 @@ mod tests {
             ("rust", "f(r#\"a\"); // c\nd"),
             ("csharp", "a = @\"b\"\" // c\n e; // c\nd"),
             ("cpp", "a = R\"x(b)\"; // c\nd"),
+            ("csharp", "a = $@\"{b\" // c\n; // c\nd"),
+            ("kotlin", "a = \"\"\"${b\"\"\"\n c // c\nd"),
+            ("swift", "a = \"\\(b\"; // c\nd"),
+            ("scala", "a = s\"${b\"; // c\nd"),
+            ("groovy", "a = '''b\" // c\nd"),
+            ("dart", "a = '${b'; // c\nd"),
         ] {
             assert_eq!(found(source, format), [""; 0], "{format}: {source}");
             let last = comments(source, format).1;
             assert_eq!(last, "d", "{format}: {source}");
         }
         for text in [
-            "\"", "\"\\", "\"\"\"", "r#\"", "@\"", "R\"", "R\"(", "'", "'\\", "`", "#\"é",
+            "\"", "\"\\", "\"\"\"", "r#\"", "@\"", "R\"", "R\"(", "'", "'\\", "`", "#\"é", "\"${",
+            "$\"{", "\"\\(", "\"$",
         ] {
             for &(format, _) in STRINGS {
                 comments(text, format);
@@ -476,6 +788,10 @@ mod tests {
                 "/*".repeat(25_000),
                 "'''\n".repeat(25_001),
                 "@\"".repeat(25_001),
+                "\"${".repeat(25_000),
+                "$\"{".repeat(25_000),
+                "\"\\(".repeat(25_000),
+                format!("s\"{}", "$".repeat(50_000)),
             ] {
                 long_strings(&source, format);
             }
