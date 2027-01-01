@@ -20,8 +20,6 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
-- **A regex could hide the rest of a JavaScript or TypeScript file.** When the parser gave up on a file, a regex with `/*` in a character class, such as `/[/*]+/g`, opened a block comment in the lexer that reads the file instead, and the code after it was not compared. ([#1453](https://github.com/kucherenko/jscpd/pull/1453))
-
 - **The GitHub Action passed when a gate failed.** The step wrote jscpd's exit code to the `exit-code` output and then exited with 0, so `threshold`, `fail-on-new-clones`, `fail-on-empty` and `exit-code` never failed a job, though the docs say they do. The step now exits with the code of jscpd. **A workflow on `kucherenko/jscpd@v5` that is over its own limit turns red with this release**, a workflow without a gate stays green whatever clones it has. The reports are uploaded and the outputs are set as before. To only look at the numbers, add `continue-on-error: true` to the step. ([#1158](https://github.com/kucherenko/jscpd/pull/1158), thanks [@capt1nedev](https://github.com/capt1nedev))
 
 - **On Windows a report replaced in 5.5.0 lost its access rules.** The new file took those of the folder, so a report kept private became readable for everyone who can read the folder. A replaced report, badge or baseline keeps the rules of the old file now. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
@@ -39,6 +37,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 - **A colon in the name of a folder or a file cut its path in reports.** `src:gen/a.js` became `src` in the SARIF, CodeClimate and HTML reports, and `a:b.js` became `a`, so code scanning could not find the file and `--blame` had nothing to show. Only the format of a code block, as in `README.md:javascript`, is taken off the path now. ([#1431](https://github.com/kucherenko/jscpd/pull/1431), thanks [@metraflaxtech-png](https://github.com/metraflaxtech-png))
 
 - **A Rust lifetime was read as the start of a string.** In `fn name<'a>(input: &'a str) -> &'a str { // note` both `'a>(input: &'` and `'a str { // note` were string literals. `--ignore-identifiers` missed renamed copies of such code, `--mode weak` compared the comments on such lines, and `--ignore-literals` treated all `&'static` fields as equal, whatever their type. Lifetimes and loop labels are names now, and `'static` is kept like a keyword. Rust files that use them have more tokens. ([#1448](https://github.com/kucherenko/jscpd/pull/1448), thanks [@Galaxy-ghost](https://github.com/Galaxy-ghost))
+
+- **A regex could hide the rest of a JavaScript or TypeScript file that does not parse.** Such a file is read by the lexer alone, which takes a regex for a division. In `/[/*]+/g` the `/*` opened a comment, and in `/[0-9a-f]+/` the `9a` was a broken number, so the code after it was not compared. A regex is one token there now, as in a file that parses. ([#1453](https://github.com/kucherenko/jscpd/pull/1453), thanks [@kamalbuilds](https://github.com/kamalbuilds))
 
 ### Performance
 

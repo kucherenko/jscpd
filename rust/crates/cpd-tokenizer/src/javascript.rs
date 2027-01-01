@@ -468,9 +468,9 @@ fn parse_with_oxc(
 /// The lexer alone cannot tell where a template substitution ends, because
 /// that `}` looks like any other. So braces are counted, and at the `}` that
 /// closes a `${` the rest of the template is read here as one token, as the
-/// parser would give it, and the lexer goes on after it. A regex still lexes
-/// as division and identifiers, except one with `/*` in a class: that would
-/// open a comment and take the code after it, so it is read here as one token.
+/// parser would give it, and the lexer goes on after it. So is a regex, which
+/// the lexer takes for a division: the `/*` of `/[/*]/` would open a comment
+/// and the `9a` of `/[0-9a-f]/` is no number, either one ends the tokens.
 ///
 /// `None` when an unterminated template swallows the lines after it (a
 /// chunk cut inside a multi-line template, a stray backtick): the
@@ -516,7 +516,7 @@ fn lex_with_oxc(source: &str, format: &str, keyword_names: bool) -> Option<Vec<T
                 let (start, end) = (from + start, from + end);
                 match kind {
                     Kind::Slash | Kind::SlashEq if regex_may_follow(&raw) => {
-                        if let Some(end) = regex_with_comment_opener(source, start) {
+                        if let Some(end) = regex_end(source, start) {
                             return Ok(Some((start, Some(end))));
                         }
                     }
@@ -650,29 +650,28 @@ fn regex_may_follow(before: &[(usize, usize, Kind)]) -> bool {
     }
 }
 
-/// The offset after the regex opening at `start` and its flags, if a class in
-/// it holds `/*`. `None` for any other regex and when the line ends first. The
-/// scan is bounded, so a long line of unclosed classes stays linear.
-fn regex_with_comment_opener(source: &str, start: usize) -> Option<usize> {
+/// The offset after the regex opening at `start` and its flags. `None` when
+/// the line ends first. The scan is bounded, so a long line of unclosed
+/// classes stays linear.
+fn regex_end(source: &str, start: usize) -> Option<usize> {
     const MAX_REGEX_BYTES: usize = 4096;
     let bytes = source.as_bytes();
     // A comment, seen as a lone `/` where a lexer window cut it.
     if matches!(bytes.get(start + 1), Some(b'*' | b'/')) {
         return None;
     }
-    let (mut i, mut in_class, mut opener) = (start + 1, false, false);
+    let (mut i, mut in_class) = (start + 1, false);
     while i < bytes.len().min(start + MAX_REGEX_BYTES) {
         match bytes[i] {
             b'\n' | b'\r' => return None,
             b'\\' => i += 1,
             b'[' => in_class = true,
             b']' => in_class = false,
-            b'/' if in_class => opener |= bytes.get(i + 1) == Some(&b'*'),
-            b'/' => {
+            b'/' if !in_class => {
                 let flags = bytes[i + 1..]
                     .iter()
                     .take_while(|b| b.is_ascii_alphabetic());
-                return opener.then(|| i + 1 + flags.count());
+                return Some(i + 1 + flags.count());
             }
             _ => {}
         }
@@ -1087,6 +1086,23 @@ mod tests {
         assert_eq!(cut.find("/*"), Some(255));
         let cut = kinds_and_values(&cut, "javascript");
         assert!(cut.iter().all(|(_, v)| !v.contains("note")), "{cut:?}");
+    }
+
+    #[test]
+    fn a_regex_in_a_fragment_is_one_token() {
+        for regex in [
+            "/[0-9a-f]{40}/",
+            r"/^\/*|\/*$/g",
+            r#"/["'`]/"#,
+            r"/https?:\/\//i",
+            r"/\$\{/",
+        ] {
+            let source = format!("const a = b.replace({regex}, '') / 2;\nuse(tail);\n");
+            let whole = kinds_and_values(&source, "javascript");
+            let part = kinds_and_values(&format!("}}\n{source}"), "javascript");
+            assert!(whole.iter().any(|(_, v)| v == regex), "{whole:?}");
+            assert_eq!(part[1..], whole, "{regex}");
+        }
     }
 
     #[test]
