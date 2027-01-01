@@ -616,6 +616,8 @@ fn literal_placeholder(value: &str) -> Option<&'static str> {
 /// union of common keywords across C-like, Python-like and ML-like languages.
 /// Must stay sorted: looked up by binary search.
 static COMMON_KEYWORDS: &[&str] = &[
+    "'_",
+    "'static",
     "abstract",
     "and",
     "as",
@@ -1174,6 +1176,15 @@ mod tests {
         // keywords are not folded: `return` vs `throw` must stay distinct
         let c = det("function a(x) { throw x + 1; }", "javascript", &opts);
         assert_ne!(hashes(&a), hashes(&c));
+    }
+
+    #[test]
+    fn ignore_identifiers_renames_rust_lifetimes_but_keeps_static() {
+        let mut opts = TokenizeOptions::new(Mode::Mild);
+        opts.ignore_identifiers = true;
+        let hashes_of = |code| hashes(&det(code, "rust", &opts));
+        assert_eq!(hashes_of("x: &'a str"), hashes_of("y: &'b str"));
+        assert_ne!(hashes_of("x: &'a str"), hashes_of("x: &'static str"));
     }
 
     /// The text and the name of every token of `code` that has a name.
