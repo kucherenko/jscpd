@@ -34,7 +34,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: nextest
 
@@ -57,7 +57,7 @@ jobs:
       - name: Test Report
         if: always()
         continue-on-error: true
-        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         with:
           name: Rust Tests (${{ matrix.os }})
           path: rust/target/nextest/ci/nextest.xml
@@ -187,7 +187,7 @@ jobs:
           cache-on-failure: true
 
       - name: Install cargo-llvm-cov and cargo-nextest
-        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        uses: taiki-e/install-action@72c3ce8c13229c05980c8b8d810f42bc12148908 # v2.91.12
         with:
           tool: cargo-llvm-cov,nextest
 

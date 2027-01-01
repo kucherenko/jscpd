@@ -1,13 +1,16 @@
-// cpd-tokenizer: the strings of Blood (https://blood-lang.org), which the
-// generic tokenizer cannot read one line at a time.
-//
-// `"..."`, `"""` blocks and raw `r#"..."#` may go on over several lines, and
-// `"${name("a // b")}"` holds an expression with strings of its own. They are
-// found in the whole source first. A string is one token however many lines
-// it takes, like a template literal of JavaScript.
+//! The strings of Blood (https://blood-lang.org), which the generic tokenizer
+//! cannot read one line at a time.
+//!
+//! `"..."`, `"""` blocks and raw `r#"..."#` may go on over several lines, and
+//! `"${name("a // b")}"` holds an expression with strings of its own. They are
+//! found in the whole source first. A string is one token however many lines
+//! it takes, like a template literal of JavaScript.
+
+use std::ops::Range;
 
 use cpd_core::models::Token;
-use std::ops::Range;
+
+use super::strings::is_word;
 
 /// A string, or an expression inside one, that is still open.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,10 +24,6 @@ enum Open {
     Raw(usize),
     /// `${...}`, inside this many braces of its own.
     Hole(usize),
-}
-
-fn is_word(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || byte == b'_' || !byte.is_ascii()
 }
 
 /// The string that starts at the start of `rest`, and the length of its
@@ -133,7 +132,7 @@ fn string_end(text: &[u8], at: usize, opening: (Open, usize)) -> Option<usize> {
 /// A quote without its closing one, as in a file being edited or a piece cut
 /// out of a string, would turn all the code after it into text. Every `"..."`
 /// then ends with its line; blocks and raw strings that close stay whole.
-pub(crate) fn strings(source: &str) -> Vec<Range<usize>> {
+pub(super) fn strings(source: &str) -> Vec<Range<usize>> {
     find_strings(source, false)
         .or_else(|| find_strings(source, true))
         .unwrap_or_default()
@@ -205,6 +204,7 @@ pub(crate) fn unify_lines(tokens: &mut [Token], keep_indent: bool) {
 mod tests {
     use super::{strings, unify_lines};
     use crate::generic::tokenize_generic;
+    use crate::tokenizer::{Mode, TokenizeOptions, tokenize_to_detection};
     use cpd_core::models::TokenKind;
 
     /// The tokens of `source` without whitespace; a literal in `<>`, a
@@ -333,5 +333,63 @@ mod tests {
             read(source);
             read(&format!("{source}\nй x"));
         }
+    }
+
+    #[test]
+    fn the_indentation_of_a_blood_string_counts_in_strict_mode_only() {
+        let hashes = |source: &str, mode: Mode| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &TokenizeOptions::new(mode))
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = "f(\"one\n  two\")";
+        for (mode, same) in [
+            (Mode::Strict, false),
+            (Mode::Mild, true),
+            (Mode::Weak, true),
+        ] {
+            assert_eq!(hashes(plain, mode), hashes("f(\"one\r\n  two\")", mode));
+            let indented = hashes("f(\"one\n    two\")", mode);
+            assert_eq!(hashes(plain, mode) == indented, same);
+        }
+    }
+
+    #[test]
+    fn ignore_literals_folds_every_string_of_blood() {
+        let mut options = TokenizeOptions::new(Mode::Mild);
+        options.ignore_literals = true;
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        let plain = hashes("f(\"a\", 1)");
+        for string in [
+            "\"\"\"\n  1 item\n  ${n} more\n  \"\"\"",
+            "\"one\ntwo\"",
+            "r####\"x\"###\"####",
+            "b\"x\"",
+        ] {
+            assert_eq!(hashes(&format!("f({string}, 2)")), plain, "{string}");
+        }
+    }
+
+    #[test]
+    fn ignore_annotations_drops_blood_attributes_named_like_keywords() {
+        let options = TokenizeOptions {
+            ignore_annotations: true,
+            ..TokenizeOptions::new(Mode::Mild)
+        };
+        let plain = "pub fn size(l: Line) -> u64 { l.qty }";
+        let marked = format!("@inline @derive(Copy, Eq) @overflow(wrap)\n{plain}");
+        let hashes = |source: &str| -> Vec<u64> {
+            tokenize_to_detection("blood", source, &options)
+                .iter()
+                .map(|t| t.hash)
+                .collect()
+        };
+        assert_eq!(hashes(&marked), hashes(plain));
     }
 }

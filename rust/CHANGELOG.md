@@ -20,6 +20,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
+- **The GitHub Action passed when a gate failed.** The step wrote jscpd's exit code to the `exit-code` output and then exited with 0, so `threshold`, `fail-on-new-clones`, `fail-on-empty` and `exit-code` never failed a job, though the docs say they do. The step now exits with the code of jscpd. **A workflow on `kucherenko/jscpd@v5` that is over its own limit turns red with this release**, a workflow without a gate stays green whatever clones it has. The reports are uploaded and the outputs are set as before. To only look at the numbers, add `continue-on-error: true` to the step. ([#1158](https://github.com/kucherenko/jscpd/pull/1158), thanks [@capt1nedev](https://github.com/capt1nedev))
+
 - **On Windows a report replaced in 5.5.0 lost its access rules.** The new file took those of the folder, so a report kept private became readable for everyone who can read the folder. A replaced report, badge or baseline keeps the rules of the old file now. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
 
 - **The GitHub Action could show the numbers of an earlier run.** When jscpd could not write its report and the output folder still had an old one, the outputs came from the old file, and an old SARIF file was uploaded to code scanning. The Action now reads only the files this run wrote. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
@@ -30,13 +32,24 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A `>` in an attribute ended the opening tag of a Vue or Svelte block.** In `<script setup generic="T extends Item<string>" lang="ts">` the tag ended inside `generic`, so the script was read as JavaScript and began with the rest of the tag. The tag now ends at the first `>` outside a quoted value. ([#1440](https://github.com/kucherenko/jscpd/pull/1440), thanks [@ardazeybek-dev](https://github.com/ardazeybek-dev))
 
+- **A glob in a raw or multi-line string hid the rest of the file.** In a Go string over several lines the `/*` of `src/*.go` opened a block comment that no `*/` closed. `--mode weak` dropped the code below it, the other modes compared that code character by character, so a few short lines passed `--min-tokens`. No comment starts in such a string now, and the string ends where the language ends it, also after a backslash as in `@"C:\dir\"`. A string with expressions, such as `"""${f("a")}/*"""` in Kotlin, is read up to its own end. This covers Go, Rust, Java, C++, C#, Kotlin, Swift, Scala, Groovy (with `Jenkinsfile`, but not its `/.../` and `$/.../$` strings) and Dart. Projects with such strings can report fewer clones, and more with `--mode weak`. ([#1450](https://github.com/kucherenko/jscpd/issues/1450), [#1451](https://github.com/kucherenko/jscpd/pull/1451), [#1454](https://github.com/kucherenko/jscpd/pull/1454), thanks [@mansur-akhmadi](https://github.com/mansur-akhmadi))
+
+- **A colon in the name of a folder or a file cut its path in reports.** `src:gen/a.js` became `src` in the SARIF, CodeClimate and HTML reports, and `a:b.js` became `a`, so code scanning could not find the file and `--blame` had nothing to show. Only the format of a code block, as in `README.md:javascript`, is taken off the path now. ([#1431](https://github.com/kucherenko/jscpd/pull/1431), thanks [@metraflaxtech-png](https://github.com/metraflaxtech-png))
+
+- **A Rust lifetime was read as the start of a string.** In `fn name<'a>(input: &'a str) -> &'a str { // note` both `'a>(input: &'` and `'a str { // note` were string literals. `--ignore-identifiers` missed renamed copies of such code, `--mode weak` compared the comments on such lines, and `--ignore-literals` treated all `&'static` fields as equal, whatever their type. Lifetimes and loop labels are names now, and `'static` is kept like a keyword. Rust files that use them have more tokens. ([#1448](https://github.com/kucherenko/jscpd/pull/1448), thanks [@Galaxy-ghost](https://github.com/Galaxy-ghost))
+
+- **An address in a style sheet hid the rest of its line.** In `url(https://example.com/a.png)` without quotes the `//` opened a line comment that took the rest of the line, in a minified file nearly all of it. `--mode weak` dropped that code, the other modes compared it as one token. No comment starts in such an address now, in CSS, SCSS and Less. CSS has no line comments at all, so `//` is code there. ([#1452](https://github.com/kucherenko/jscpd/pull/1452), thanks [@karthikodes](https://github.com/karthikodes))
+
+- **A regex could hide the rest of a JavaScript or TypeScript file that does not parse.** Such a file is read by the lexer alone, which takes a regex for a division. In `/[/*]+/g` the `/*` opened a comment, and in `/[0-9a-f]+/` the `9a` was a broken number, so the code after it was not compared. A regex is one token there now, as in a file that parses. ([#1453](https://github.com/kucherenko/jscpd/pull/1453), thanks [@kamalbuilds](https://github.com/kamalbuilds))
+
 ### Performance
 
 - **The SARIF report takes almost no time or memory of its own.** For both sides of every clone the reporter went through the list of all files named so far, so the time grew with the clones times the files, and it held several copies of all results until the file was written. It now looks the files up in a hash map and writes the results one at a time. On the PostHog tree (80,026 clones, a 141 MB report) a run with `--reporters sarif` went from 31.5 s to 20.9 s, where a run without a report takes 19.1 s, and the peak from 6.3 GB to 3.6 GB, the same as without a report. The report is the same. ([#1391](https://github.com/kucherenko/jscpd/issues/1391), [#1414](https://github.com/kucherenko/jscpd/pull/1414), thanks [@lkjsxc](https://github.com/lkjsxc))
 
 ### Other
 
-- The [moon recipe](../docs/monorepos.md#moon) shows how to scan all packages or one at a time, restore JSON reports from the cache and check new clones against a Git ref. ([#1014](https://github.com/kucherenko/jscpd/issues/1014))
+- The `cpd-tokenizer` crate is split into smaller modules: `tokenizer`, `javascript`, `generic`, `embedded` and `formats` are folders now, each file with its own tests. jscpd finds the same clones as before. `push_token`, `markdown::{line_spans, LineSpan, tokens_to_detection, offset_detection_tokens}` and `embedded::blank_ranges_preserve_newlines` are no longer public. `fixtures/tokenizer-demo` shows comment markers in strings, Rust lifetimes and C# in Razor views. ([#1465](https://github.com/kucherenko/jscpd/pull/1465))
+- The [moon recipe](../docs/monorepos.md#moon) shows how to scan all packages or one at a time, restore JSON reports from the cache and check new clones against a Git ref. ([#1014](https://github.com/kucherenko/jscpd/issues/1014), [#1449](https://github.com/kucherenko/jscpd/pull/1449), thanks [@zzylos](https://github.com/zzylos))
 
 ---
 

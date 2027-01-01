@@ -1,219 +1,96 @@
-use std::collections::BTreeMap;
+//! Razor views: HTML around C#.
 
-use cpd_core::models::{DetectionToken, Token};
+use cpd_core::models::Token;
 
-use crate::embedded::{blank_ranges_preserve_newlines, html_only_maps, tokenize_blocks_shifted};
-use crate::line_index::LineIndex;
-use crate::markdown::{offset_detection_tokens, tokens_to_detection};
-use crate::tokenizer::{Mode, NameRules, TokenMap, TokenizeOptions, tokenize_block_to_detection};
+use super::{blank_ranges_preserve_newlines, markup_maps, tokenize_blocks_shifted};
+use crate::generic::tokenize_generic;
+use crate::tokenizer::{Mode, TokenMap, TokenizeOptions};
 
+/// The detection tokens of a view: its HTML and its C#.
+pub fn tokenize_razor_maps(source: &str, options: &TokenizeOptions) -> Vec<TokenMap> {
+    let blocks: Vec<_> = extract_razor_blocks(source)
+        .iter()
+        .map(|b| ("csharp", b.start_offset..b.start_offset + b.content.len()))
+        .collect();
+    markup_maps(source, &blocks, true, options)
+}
+
+/// The tokens of a view for display, in the order of its text.
+pub fn tokenize_razor(source: &str, mode: Mode) -> Vec<Token> {
+    let blocks = extract_razor_blocks(source);
+    let ranges: Vec<[usize; 2]> = blocks
+        .iter()
+        .map(|b| [b.start_offset, b.start_offset + b.content.len()])
+        .collect();
+    let markup = blank_ranges_preserve_newlines(source, &ranges);
+    let mut tokens = tokenize_generic(&markup, "html");
+    tokens.extend(tokenize_blocks_shifted(
+        source,
+        blocks.iter().map(|b| ("csharp", b.content, b.start_offset)),
+        mode,
+    ));
+    // The HTML and then the C# went back to line 1 where the C# began, and a
+    // clone across that seam ended before it started (issue #1221).
+    tokens.sort_by_key(|token| token.start.offset);
+    tokens
+}
+
+/// A piece of C# in a view, from its `@` on.
 #[derive(Debug, Clone)]
-struct RazorBlock {
-    content: String,
+struct RazorBlock<'s> {
+    content: &'s str,
     start_offset: usize,
 }
 
-/// Extract Razor code blocks (@-expressions and C# code).
-/// Strategy: Mark regions as HTML or code based on @ prefixes and braces.
-fn extract_razor_blocks(source: &str) -> Vec<RazorBlock> {
+/// The C# of a view: `@name`, `@(...)`, `@{...}` and control structures such
+/// as `@if (a) {...}` with their body. `@@` is an `@` in the text.
+fn extract_razor_blocks(source: &str) -> Vec<RazorBlock<'_>> {
     let mut blocks = Vec::new();
-    let mut current_block: Option<RazorBlock> = None;
-    let mut in_code = false;
-    let mut brace_depth = 0;
-    let mut waiting_for_block_brace = false;
-    let mut offset = 0usize;
-
-    while offset < source.len() {
-        let ch = source[offset..]
-            .chars()
-            .next()
-            .expect("offset must point to a valid UTF-8 boundary");
-        let ch_len = ch.len_utf8();
-
-        // Detect @ entry into code
-        if !in_code && ch == '@' && offset + ch_len < source.len() {
-            let next_offset = offset + ch_len;
-            let next_ch = source[next_offset..]
-                .chars()
-                .next()
-                .expect("next offset must point to a valid UTF-8 boundary");
-            let mut lookahead_offset = next_offset;
-            let mut keyword = String::new();
-
-            while lookahead_offset < source.len() {
-                let lookahead_ch = source[lookahead_offset..]
-                    .chars()
-                    .next()
-                    .expect("lookahead offset must point to a valid UTF-8 boundary");
-
-                if lookahead_ch.is_alphanumeric() || lookahead_ch == '_' {
-                    keyword.push(lookahead_ch);
-                    lookahead_offset += lookahead_ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-
-            let starts_block_body = matches!(
-                keyword.as_str(),
-                "if" | "foreach" | "for" | "while" | "switch"
-            );
-
-            // Skip escaped @@
-            if next_ch == '@' {
-                offset += ch_len + next_ch.len_utf8();
-                continue;
-            }
-
-            // Start block if @ is followed by identifier char, { or (
-            if next_ch.is_alphabetic() || next_ch == '_' || next_ch == '{' || next_ch == '(' {
-                current_block = Some(RazorBlock {
-                    content: String::new(),
-                    start_offset: offset,
+    let mut at = 0;
+    while let Some(found) = source[at..].find('@') {
+        let start = at + found;
+        match source[start + 1..].chars().next() {
+            Some('@') => at = start + 2,
+            Some(c) if c.is_alphabetic() || matches!(c, '_' | '{' | '(') => {
+                at = start + code_len(&source[start..]);
+                blocks.push(RazorBlock {
+                    content: &source[start..at],
+                    start_offset: start,
                 });
-                in_code = true;
-                brace_depth = 0;
-                waiting_for_block_brace = starts_block_body;
             }
+            _ => at = start + 1,
         }
-
-        // Collect code content
-        if in_code {
-            let is_boundary = brace_depth == 0
-                && !waiting_for_block_brace
-                && (ch.is_whitespace() || matches!(ch, '[' | ']' | '<' | '>' | '&' | ';' | ','));
-            if is_boundary {
-                if let Some(block) = current_block.take()
-                    && !block.content.is_empty()
-                {
-                    blocks.push(block);
-                }
-                in_code = false;
-                offset += ch_len;
-                continue;
-            }
-
-            if let Some(ref mut block) = current_block {
-                block.content.push(ch);
-            }
-
-            match ch {
-                // Track braces for block boundaries
-                '{' => {
-                    brace_depth += 1;
-                    waiting_for_block_brace = false;
-                }
-                '}' if brace_depth > 0 => {
-                    brace_depth -= 1;
-                    // Block ended, flush it
-                    if brace_depth == 0 {
-                        if let Some(block) = current_block.take() {
-                            blocks.push(block);
-                        }
-                        in_code = false;
-                    }
-                }
-                _ => {}
-            }
-        }
-
-        offset += ch_len;
     }
-
-    // Flush any remaining open block
-    if let Some(block) = current_block.take() {
-        blocks.push(block);
-    }
-
     blocks
 }
 
-/// Tokenize Razor for the detection path (returns TokenMap per format).
-/// This is the hot path used by clone detection.
-pub fn tokenize_razor_maps(source: &str, options: &TokenizeOptions) -> Vec<TokenMap> {
-    if source.is_empty() {
-        return Vec::new();
-    }
-
-    let blocks = extract_razor_blocks(source);
-
-    if blocks.is_empty() {
-        // Pure HTML, no code blocks or @ directives
-        return html_only_maps(source, options);
-    }
-
-    let blank_ranges: Vec<[usize; 2]> = blocks
-        .iter()
-        .map(|b| [b.start_offset, b.start_offset + b.content.len()])
-        .collect();
-
-    // Sanitize code regions while preserving line structure
-    let sanitized = blank_ranges_preserve_newlines(source, &blank_ranges);
-    let line_index = LineIndex::new(source.as_bytes());
-
-    let mut grouped: BTreeMap<String, Vec<DetectionToken>> = BTreeMap::new();
-
-    // Tokenize HTML skeleton (with code blanked)
-    let html_tokens = crate::generic::tokenize_generic(&sanitized, "html");
-    let mut html_detection = tokens_to_detection(html_tokens, options, NameRules::default());
-    html_detection.retain(|t| t.range[0] < t.range[1]);
-    if !html_detection.is_empty() {
-        grouped
-            .entry("html".to_string())
-            .or_default()
-            .extend(html_detection);
-    }
-
-    // Tokenize code blocks
-    for block in &blocks {
-        let inner_tokens =
-            tokenize_block_to_detection("csharp", &block.content, block.start_offset, options);
-
-        if !inner_tokens.is_empty() {
-            let inner_start_loc = line_index.location(block.start_offset);
-            let mut offset_tokens = inner_tokens;
-            offset_detection_tokens(&mut offset_tokens, block.start_offset, &inner_start_loc);
-
-            grouped
-                .entry("csharp".to_string())
-                .or_default()
-                .extend(offset_tokens);
+/// The length of the C# that starts with the `@` of `text`: up to the `}` of
+/// its first `{`, or without one to the character that ends an expression.
+fn code_len(text: &str) -> usize {
+    let word = text[1..]
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .next();
+    // `@if (a) {`: the blanks before the `{` do not end it.
+    let mut waits_for_brace = matches!(word, Some("if" | "foreach" | "for" | "while" | "switch"));
+    let mut depth = 0;
+    for (at, c) in text.char_indices() {
+        match c {
+            '{' => {
+                depth += 1;
+                waits_for_brace = false;
+            }
+            '}' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    return at + 1;
+                }
+            }
+            '[' | ']' | '<' | '>' | '&' | ';' | ',' if depth == 0 && !waits_for_brace => return at,
+            c if c.is_whitespace() && depth == 0 && !waits_for_brace => return at,
+            _ => {}
         }
     }
-
-    grouped
-        .into_iter()
-        .filter(|(_, tokens)| !tokens.is_empty())
-        .map(|(format, tokens)| TokenMap { format, tokens })
-        .collect()
-}
-
-pub fn tokenize_razor(source: &str, mode: Mode) -> Vec<Token> {
-    let blocks = extract_razor_blocks(source);
-    let mut all_tokens = Vec::new();
-
-    let blank_ranges: Vec<[usize; 2]> = blocks
-        .iter()
-        .map(|b| [b.start_offset, b.start_offset + b.content.len()])
-        .collect();
-    let sanitized = blank_ranges_preserve_newlines(source, &blank_ranges);
-
-    // Tokenize HTML skeleton with Razor code blanked out to avoid duplicate code tokens.
-    all_tokens.extend(crate::generic::tokenize_generic(&sanitized, "html"));
-
-    all_tokens.extend(tokenize_blocks_shifted(
-        source,
-        blocks
-            .iter()
-            .map(|b| ("csharp", b.content.as_str(), b.start_offset)),
-        mode,
-    ));
-
-    // In the order of the text. The HTML and then the C# went back to line 1
-    // where the C# began, and a clone across that seam ended before it
-    // started (issue #1221).
-    all_tokens.sort_by_key(|token| token.start.offset);
-    all_tokens
+    text.len()
 }
 
 #[cfg(test)]
@@ -391,7 +268,7 @@ mod tests {
 
     #[test]
     fn razor_maps_produces_html_and_csharp() {
-        let options = TokenizeOptions::new(crate::tokenizer::Mode::Mild);
+        let options = TokenizeOptions::new(Mode::Mild);
         let maps = tokenize_razor_maps(RAZOR_CSHARP, &options);
         let formats: Vec<&str> = maps.iter().map(|m| m.format.as_str()).collect();
         assert!(formats.contains(&"html"), "must have html map");
@@ -400,7 +277,7 @@ mod tests {
 
     #[test]
     fn razor_maps_pure_html_returns_html_only() {
-        let options = TokenizeOptions::new(crate::tokenizer::Mode::Mild);
+        let options = TokenizeOptions::new(Mode::Mild);
         let maps = tokenize_razor_maps(PURE_HTML, &options);
         let formats: Vec<&str> = maps.iter().map(|m| m.format.as_str()).collect();
         assert!(

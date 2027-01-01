@@ -314,6 +314,8 @@ In CI, fetch the base ref first (`fetch-depth: 0` on `actions/checkout`, or `git
 
 These examples use moon 2.6.10 and jscpd 5.5.0 on `PATH` in a Git repository with two packages. Put `.jscpd.json` at the root (`{}` uses the defaults) and add `.moon/cache/`, `report/` and `jscpd-report/` to `.gitignore`.
 
+The recipe was not tested with moon 3. The moon docs are at [titon.dev/moon](https://titon.dev/moon).
+
 Register the root and both packages in `.moon/workspace.yml`. Replace `main` with your default branch.
 
 ```yaml

@@ -76,6 +76,7 @@ const ALL_FORMATS: &[&str] = &[
     "tsx",
     "python",
     "java",
+    "rust",
     "css",
     "html",
     "markdown",

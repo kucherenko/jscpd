@@ -39,6 +39,17 @@ Set `threshold` to fail the build when duplication exceeds a percentage:
 
 The workflow fails if more than 5% of the code is duplicated.
 
+Up to 5.5.0 the step passed whatever jscpd found, also with `threshold`, `fail-on-new-clones`, `fail-on-empty` or `exit-code` set. Since 5.5.1 it fails when jscpd exits with an error. A gate can also come from the config file, such as `threshold` in `.jscpd.json`. The reports are still uploaded and the outputs are still set, but your own steps after it need `if: always()` to run.
+
+To see the numbers without failing the job, add `continue-on-error`:
+
+```yaml
+- uses: kucherenko/jscpd@v5
+  continue-on-error: true
+  with:
+    threshold: 5
+```
+
 ### Action Inputs
 
 | Input | Description | Default |
