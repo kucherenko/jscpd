@@ -4,7 +4,7 @@
 use super::language::Language;
 
 /// How the names of a format compare when `--ignore-identifiers` matches
-/// them consistently (see [`DetectionToken::name`]).
+/// them consistently (see [`DetectionToken::name`](cpd_core::models::DetectionToken::name)).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct NameRules {
     /// `Customer` and `customer` are one name ([`names_ignore_case`]).
