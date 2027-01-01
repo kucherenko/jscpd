@@ -9,12 +9,15 @@ fn words<'a>(format: &str, source: &'a str) -> Vec<&'a str> {
 
 #[test]
 fn an_unquoted_css_url_keeps_its_address_and_following_declarations() {
-    let source = "a { background: url(https://example.com/logo.png); color: red; }";
-    let tokens = words("css", source);
-    println!("visible CSS: {}", tokens.join(" "));
-    assert!(tokens.contains(&"example"), "{tokens:?}");
-    assert!(tokens.contains(&"red"), "{tokens:?}");
-    assert_eq!(tokens.last(), Some(&"}"));
+    for format in ["css", "scss", "less"] {
+        for address in ["https://example.com/logo.png", "https://example.com/*.png"] {
+            let source = format!("a {{ background: url({address}); color: red; }}");
+            let tokens = words(format, &source);
+            assert!(tokens.contains(&"example"), "{format}: {tokens:?}");
+            assert!(tokens.contains(&"red"), "{format}: {tokens:?}");
+            assert_eq!(tokens.last(), Some(&"}"), "{format}");
+        }
+    }
 }
 
 #[test]
