@@ -46,7 +46,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The JSON report counted lines of a clone that do not match.** For a clone over two code blocks of a Markdown file, or one found with `--max-gap-lines`, `lines` was the whole span, while the console, the XML report and `duplicatedLines` in the same JSON file left out the lines in between. It is the same count now, also in the answers of `jscpd --lsp`. ([#1466](https://github.com/kucherenko/jscpd/pull/1466), thanks [@HaseebUllahButt](https://github.com/HaseebUllahButt))
 
-- **`skipIsolated` in a config file did nothing when jscpd ran from another folder.** The folders were looked up in the working directory, so `jscpd --config ../.jscpd.json` reported the clones they leave out. They are resolved against the folder of the config file now, like `path` and `baseline`, and as `jscpd --lsp` already does. **A config kept in a subfolder, such as `.github/linters/.jscpd.json`, has to name the folders from there**: `../../packages/a`. (thanks [@HaseebUllahButt](https://github.com/HaseebUllahButt))
+- **`skipIsolated` in a config file did nothing when jscpd ran from another folder.** The folders were looked up in the working directory, so `jscpd --config ../.jscpd.json` reported the clones they leave out. They are resolved against the folder of the config file now, like `path` and `baseline`, and as `jscpd --lsp` already does. **A config kept in a subfolder, such as `.github/linters/.jscpd.json`, has to name the folders from there**: `../../packages/a`. ([#1469](https://github.com/kucherenko/jscpd/pull/1469), thanks [@HaseebUllahButt](https://github.com/HaseebUllahButt))
 
 ### Performance
 
