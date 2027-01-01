@@ -463,10 +463,14 @@ pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
 }
 
 /// The length of the format at the start of `text`, as `:yyyy//MM` in
-/// `$"{date:yyyy//MM}"` of C#. No comment starts in it.
+/// `$"{date:yyyy//MM}"` of C#. No comment starts in it, and a quote behind a
+/// backslash belongs to it, as in `$"{time:hh\"h\"}"`.
 fn format_len(text: &[u8]) -> usize {
-    text.iter()
-        .position(|b| matches!(b, b'}' | b'"' | b'\n'))
+    (1..text.len())
+        .find(|&at| match text[at] {
+            b'"' => text[at - 1] != b'\\',
+            byte => matches!(byte, b'}' | b'\n'),
+        })
         .unwrap_or(text.len())
 }
 
@@ -630,6 +634,7 @@ mod tests {
         ("csharp", r#"$"{"""a"""}""#),
         ("csharp", r#"$"{f(@"x""")}/*""#),
         ("csharp", r#"$@"{a:yyyy//MM}/*""#),
+        ("csharp", r#"$"{a:hh\"h\"}/*""#),
         ("csharp", r#"$"{(a ? b : "}")} {c["}"]:x/*}""#),
         (
             "kotlin",
