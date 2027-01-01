@@ -1,6 +1,6 @@
 # Monorepos
 
-jscpd can run once at the repository root or once per package. The two answer different questions, and task runners like Turborepo and Nx each need their own cache settings.
+jscpd can run once at the repository root or once per package. The two answer different questions, and task runners like Turborepo, Nx and moon each need their own cache settings.
 
 ## Root run or per-package run
 
@@ -309,3 +309,69 @@ Root `project.json`:
 | file `inputs` + `{ "runtime": "git rev-parse origin/main" }` | cache miss, re-runs |
 
 In CI, fetch the base ref first (`fetch-depth: 0` on `actions/checkout`, or `git fetch origin main:refs/remotes/origin/main`), because both `nx affected` and `--baseline-from-ref` need it locally.
+
+## moon
+
+These examples use moon 2.6.10 and jscpd 5.5.0 on `PATH` in a Git repository with two packages. Put `.jscpd.json` at the root (`{}` uses the defaults) and add `.moon/cache/`, `report/` and `jscpd-report/` to `.gitignore`.
+
+The recipe was not tested with moon 3. The moon docs are at [titon.dev/moon](https://titon.dev/moon).
+
+Register the root and both packages in `.moon/workspace.yml`. Replace `main` with your default branch.
+
+```yaml
+projects:
+  root: '.'
+  a: 'packages/a'
+  b: 'packages/b'
+vcs:
+  defaultBranch: main
+```
+
+### Root and per-project tasks
+
+To find clones between packages, add `dupAll` to the root `moon.yml`. Its inputs cover everything it scans under `packages`. Without explicit inputs, adding a copy of a file in `packages/a/src` left the root task with a cached report that missed the new clone.
+
+```yaml
+tasks:
+  dupAll:
+    command: 'jscpd packages --reporters console,json --output jscpd-report'
+    inputs: ['packages/**/*', '.jscpd.json', '.gitignore']
+    outputs: ['jscpd-report/jscpd-report.json']
+```
+
+For separate reports, put this task in both `packages/a/moon.yml` and `packages/b/moon.yml`. Each command runs inside its package, so `--config` reaches the shared config with `../../.jscpd.json`. In a moon input, the leading `/` means the workspace root.
+
+```yaml
+tasks:
+  dup:
+    command: 'jscpd src --config ../../.jscpd.json --reporters console,json --output report'
+    inputs: ['src/**/*', '/.jscpd.json', '/.gitignore']
+    outputs: ['report/jscpd-report.json']
+```
+
+Here the two `src` directories contain the same function, long enough to pass the detection thresholds.
+
+```bash
+moon run root:dupAll  # 1 clone
+moon run :dup         # 0 clones in each package
+```
+
+| Change after the first run | `root:dupAll` | `a:dup` | `b:dup` |
+|---|---|---|---|
+| Edit a tracked file under `packages/a/src/` | re-runs | re-runs | cache hit |
+| Edit the root `.jscpd.json` or `.gitignore` | re-runs | re-runs | re-runs |
+| Delete the JSON reports, keep the folders | restored | restored | restored |
+
+List the JSON file itself in `outputs`. With only the folder listed, moon restored a deleted folder but skipped the restore when the folder still existed. If `.jscpd.json` sets `"reportName": "custom"`, use `jscpd-report/custom.json` for `dupAll` and `report/custom.json` for `dup`.
+
+Include other ignore files or shared settings that affect the scan in `inputs` too. With `--no-gitignore` or `"noGitignore": true`, jscpd can scan files that moon skips when hashing globs. For an ignored `packages/a/src/generated.ts`, add that exact path to the root task's inputs and `src/generated.ts` to the inputs in `packages/a/moon.yml`, or run with `--force`. Include `**/report/**` in the config's `ignore` list so the root task skips the package reports.
+
+### Affected projects and new clones
+
+Fetch the base branch first (here `origin/main`). When a commit copied a function from `b` into `a`, `moon run :dup --affected --base origin/main --head HEAD` ran only `a:dup`. It missed the copy because it never scanned `b`.
+
+To catch new cross-package clones, pass the baseline flags to the root task after `--`. Use `--force` to bypass the cache. If `origin/main` moves while the input files stay the same, moon can replay a passing result from the old base.
+
+```bash
+moon run root:dupAll --force -- --baseline-from-ref origin/main --fail-on-new-clones
+```
