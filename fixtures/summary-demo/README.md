@@ -23,7 +23,7 @@ jscpd fixtures/summary-demo --summary --summary-by complexity --no-colors --no-t
 # Top files:
 #   TOKENS  LINES  SIZE  CX  DUP%  PATH
 #      176     32   710  13   0.0  c/checkout.c
-#      112     24   481   9   0.0  rust/status.rs
+#      114     24   481   9   0.0  rust/status.rs
 #       88     21   446   8   0.0  swift/Profile.swift
 #      103     19   584   5   0.0  python/report.py
 #       96     19   441   4   0.0  typescript/form.ts
@@ -48,7 +48,7 @@ jscpd fixtures/summary-demo --complexity --summary-top 3 --no-colors --no-tips
 # Top files:
 #   TOKENS  LINES  SIZE  CX  PATH
 #      176     32   710  13  c/checkout.c
-#      112     24   481   9  rust/status.rs
+#      114     24   481   9  rust/status.rs
 #       88     21   446   8  swift/Profile.swift
 ```
 
