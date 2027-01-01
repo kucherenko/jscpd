@@ -109,7 +109,7 @@ jobs:
 
       - name: Test Report
         if: always()
-        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525 # v3.3.1
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         with:
           name: Rust Tests (crates-publish)
           path: rust/target/nextest/ci/nextest.xml
