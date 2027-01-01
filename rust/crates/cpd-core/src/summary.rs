@@ -263,7 +263,7 @@ pub fn has_control_flow(format: &str) -> bool {
 /// branches.
 ///
 /// These are the tokenizer's own format *names*
-/// (`cpd-tokenizer/src/formats.rs`), not file extensions: html/htm/xml/svg
+/// (`cpd-tokenizer/src/formats/table.rs`), not file extensions: html/htm/xml/svg
 /// all tokenize as `markup` (`html` is the name a component file's markup
 /// block and a Markdown html snippet carry), `.puml`/`.plantuml` as
 /// `plant-uml`, `.tpl` as `smarty`, `.jade` as `pug`, and `.vtl` as
