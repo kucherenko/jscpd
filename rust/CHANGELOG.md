@@ -46,9 +46,9 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The JSON report counted lines of a clone that do not match.** For a clone over two code blocks of a Markdown file, or one found with `--max-gap-lines`, `lines` was the whole span, while the console, the XML report and `duplicatedLines` in the same JSON file left out the lines in between. It is the same count now, also in the answers of `jscpd --lsp`. ([#1466](https://github.com/kucherenko/jscpd/pull/1466), thanks [@HaseebUllahButt](https://github.com/HaseebUllahButt))
 
-- **With `--similarity` duplicated tokens were counted twice.** A pair of similar functions often holds exact clones, and the totals added the tokens of both, so `percentageTokens` could pass 100%. Lines were counted once already. Tokens are too now, in the totals of every report, in `--summary` and in the MCP server. `tokens` of a pair itself is the same as before. ([#NNNN](https://github.com/kucherenko/jscpd/pull/NNNN))
+- **With `--similarity` duplicated tokens were counted twice.** A pair of similar functions often holds exact clones, and the totals added the tokens of both, so `percentageTokens` could pass 100%. Lines were counted once already. Tokens are too now, in the totals of every report, in `--summary` and in the MCP server. `tokens` of a pair itself is the same as before. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
 
-- **A boundary counted lines of a copy that do not match.** For a copy over two code blocks of a Markdown file the `Boundaries` list and `boundaries` in the JSON report gave the whole span, text between the blocks included, while the clone list gave the lines that match. Both give the same number now. ([#NNNN](https://github.com/kucherenko/jscpd/pull/NNNN))
+- **A boundary counted lines of a copy that do not match.** For a copy over two code blocks of a Markdown file the `Boundaries` list and `boundaries` in the JSON report gave the whole span, text between the blocks included, while the clone list gave the lines that match. Both give the same number now. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
 
 ### Performance
 
