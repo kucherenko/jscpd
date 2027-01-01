@@ -42,7 +42,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A regex could hide the rest of a JavaScript or TypeScript file that does not parse.** Such a file is read by the lexer alone, which takes a regex for a division. In `/[/*]+/g` the `/*` opened a comment, and in `/[0-9a-f]+/` the `9a` was a broken number, so the code after it was not compared. A regex is one token there now, as in a file that parses. ([#1453](https://github.com/kucherenko/jscpd/pull/1453), thanks [@kamalbuilds](https://github.com/kamalbuilds))
 
-- **The JSON report counted lines of a clone that do not match.** For a clone over two code blocks of a Markdown file, or one found with `--max-gap-lines`, `lines` was the whole span, while the console, the XML report and `duplicatedLines` in the same JSON file left out the lines in between. It is the same count now, also in the answers of `jscpd --lsp`.
+- **The JSON report counted lines of a clone that do not match.** For a clone over two code blocks of a Markdown file, or one found with `--max-gap-lines`, `lines` was the whole span, while the console, the XML report and `duplicatedLines` in the same JSON file left out the lines in between. It is the same count now, also in the answers of `jscpd --lsp`. ([#1466](https://github.com/kucherenko/jscpd/pull/1466))
 
 ### Performance
 
