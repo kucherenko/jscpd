@@ -276,6 +276,7 @@ impl ScanIndex {
             None => (self.walk_format(Path::new(id))?, String::new()),
         };
         let from_disk;
+        let mut size = None;
         let text = match text {
             Some(text) => text,
             None => {
@@ -285,6 +286,7 @@ impl ScanIndex {
                 };
                 match cpd_finder::source::read(path) {
                     Ok(content) => {
+                        size = std::fs::metadata(path).ok().map(|file| file.len());
                         from_disk = content;
                         &from_disk
                     }
@@ -296,7 +298,7 @@ impl ScanIndex {
                 }
             }
         };
-        let Some(text) =
+        let Some(mut text) =
             FilePreparer::new(&self.run).prepare(id.to_string(), real_path.clone(), &format, text)
         else {
             // Too short or too long for the run, as a scan would find it:
@@ -304,6 +306,10 @@ impl ScanIndex {
             let keys = self.pool_keys_of(id);
             return self.files.remove(id).map(|_| keys);
         };
+        if let Some(size) = size {
+            // The size on disk, as in a scan, not that of the decoded text.
+            text.sources[0].bytes = size;
+        }
         // The same tokens at the same places, as when an editor opens a file
         // with the text the index has: the pools would find what they found.
         let unchanged = self.files.get(id).is_some_and(|old| {
@@ -513,11 +519,14 @@ mod tests {
         };
         let mut index = ScanIndex::build(&pool, run, Vec::new());
         assert_eq!(index.clones().count(), 1);
+        let size = std::fs::metadata(&a).unwrap().len();
         let a = a.to_string_lossy().into_owned();
+        assert_eq!(index.files[&a].sources[0].bytes, size);
         assert!(index.update(&pool, &a, Some("export const x = 1;\n")));
         assert_eq!(index.clones().count(), 0);
         assert!(index.update(&pool, &a, None), "back to the disk version");
         assert_eq!(index.clones().count(), 1);
+        assert_eq!(index.files[&a].sources[0].bytes, size);
         let _ = std::fs::remove_dir_all(dir);
     }
 

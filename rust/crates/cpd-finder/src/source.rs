@@ -9,10 +9,11 @@ use std::path::Path;
 ///
 /// UTF-8 is taken as it is, and UTF-16 is known by its byte-order mark, which
 /// stays in the text as that of UTF-8 does. Nothing in a file names an older
-/// encoding, so there each byte that is not UTF-8 is read as Windows-1252. In
-/// a Cyrillic or Japanese file these are the wrong letters, but the lines and
-/// the ASCII code stay, and strings that differ stay different, which they
-/// would not with U+FFFD for every such byte.
+/// encoding, so any other file is read as Windows-1252. In a Cyrillic or
+/// Japanese file these are the wrong letters, but the lines and the ASCII code
+/// stay, and strings that differ stay different, which they would not with
+/// U+FFFD for every such byte. In a file that is UTF-8 except for a few bytes,
+/// only those are read as Windows-1252.
 pub fn decode(bytes: &[u8]) -> Option<Cow<'_, str>> {
     if let Ok(text) = str::from_utf8(bytes) {
         return Some(Cow::Borrowed(text));
@@ -27,6 +28,16 @@ pub fn decode(bytes: &[u8]) -> Option<Cow<'_, str>> {
     }
     if memchr::memchr(0, bytes).is_some() {
         return None;
+    }
+    let (mut letters, mut stray) = (0, 0);
+    for chunk in bytes.utf8_chunks() {
+        letters += chunk.valid().chars().filter(|c| !c.is_ascii()).count();
+        stray += chunk.invalid().len();
+    }
+    // In an older encoding two letters can look like one of UTF-8 by chance:
+    // "В»" in Windows-1251 would be read as "»".
+    if stray >= letters && !bytes.starts_with(b"\xEF\xBB\xBF") {
+        return Some(WINDOWS_1252.decode_without_bom_handling(bytes).0);
     }
     let mut text = String::with_capacity(bytes.len() + bytes.len() / 8);
     for chunk in bytes.utf8_chunks() {
@@ -72,6 +83,15 @@ mod tests {
         assert_eq!(decode(b"gr\xF6\xDFe \x85 \x80\n").unwrap(), "größe … €\n");
         // One old byte does not change the UTF-8 around it.
         assert_eq!(decode(b"\xC3\xA9 \xE9 \xC3\xA9").unwrap(), "é é é");
+        assert_eq!(decode(b"\xEF\xBB\xBFgr\xF6\xDFe").unwrap(), "\u{feff}größe");
+    }
+
+    #[test]
+    fn old_bytes_that_look_like_utf8_are_windows_1252_too() {
+        // «АВ» and «А» in Windows-1251: В» is also one letter of UTF-8, »
+        assert_eq!(decode(b"'\xAB\xC0\xC2\xBB'").unwrap(), "'«ÀÂ»'");
+        assert_eq!(decode(b"'\xAB\xC0\xBB'").unwrap(), "'«À»'");
+        assert_ne!(decode(b"'\xC3\xA9\xE9'"), decode(b"'\xE9\xE9'"));
     }
 
     #[test]
