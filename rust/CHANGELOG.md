@@ -48,7 +48,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **With `--similarity` duplicated tokens were counted twice.** A pair of similar functions often holds exact clones, and the totals added the tokens of both, so `percentageTokens` could pass 100%. Lines were counted once already. Tokens are too now, in the totals of every report, in `--summary` and in the MCP server. `tokens` of a pair itself is the same as before. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
 
-- **A boundary counted lines of a copy that do not match.** For a copy over two code blocks of a Markdown file the `Boundaries` list and `boundaries` in the JSON report gave the whole span, text between the blocks included, while the clone list gave the lines that match. Both give the same number now. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
+- **A boundary counted lines of a copy that do not match.** For a copy over two code blocks of a Markdown file the `Boundaries` list and `boundaries` in the JSON report gave the whole span, text between the blocks included, while the clone list gave the lines that match. A boundary counts only the matching lines of the copy now. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
 
 ### Performance
 
