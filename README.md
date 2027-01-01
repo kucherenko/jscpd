@@ -158,7 +158,6 @@ The `jscpd` npm package is downloaded **10M+ times per month**, and [6,000+ repo
 
 | Project | How it runs jscpd |
 | --- | --- |
-| [JetBrains IntelliJ IDEA](https://github.com/JetBrains/intellij-community/blob/master/tools/jscpd.MODULE.bazel) | Bazel pins jscpd 5.4.2 and runs it as the copy-paste test of several areas |
 | [Microsoft MSTest](https://github.com/microsoft/testfx/blob/main/.github/workflows/dedup-analysis.yml) | A workflow scans the C# sources and has a model review the top findings |
 | [AWS Toolkit for VS Code](https://github.com/aws/aws-toolkit-vscode/blob/master/.github/workflows/node.js.yml) | Every pull request runs jscpd and keeps the clones that touch the diff |
 | [Google Cloud Document AI samples](https://github.com/GoogleCloudPlatform/document-ai-samples/blob/main/.github/linters/.jscpd.json) | Super Linter with a jscpd config of its own |
