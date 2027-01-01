@@ -2,6 +2,7 @@
 // Handles comment styles, ignore regions, and per-line token scanning without regex.
 
 use crate::blood;
+use crate::long_strings::long_strings;
 use cpd_core::models::{Location, Token, TokenKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -232,22 +233,23 @@ impl<'a> LineCursor<'a> {
     }
 
     /// A quoted string up to and including its closing quote, or to the end
-    /// of the line when it has none. A backslash escapes the character after
-    /// it.
-    fn take_string(&mut self) {
+    /// of the line when it has none, but not past the column `limit`. A
+    /// backslash escapes the character after it.
+    fn take_string(&mut self, limit: usize) {
         let (start, start_col) = (self.at, self.col);
         let quote = self.peek(0);
         self.advance();
-        while let Some(c) = self.peek(0) {
+        while let Some(c) = self.peek(0)
+            && (self.col as usize) < limit
+        {
+            self.advance();
             if Some(c) == quote {
                 break;
             }
-            if c == '\\' && self.peek(1).is_some() {
+            if c == '\\' && (self.col as usize) < limit {
                 self.advance();
             }
-            self.advance();
         }
-        self.advance();
         let kind = self.kind(TokenKind::Literal);
         self.emit_from(kind, start, start_col);
     }
@@ -289,27 +291,13 @@ impl<'a> LineCursor<'a> {
     }
 
     /// The Rust lifetime or loop label at the cursor, which sits on a `'`:
-    /// `'a` and `'static`, while `'a'` is a character. A string over several
-    /// lines is read as code, so a `'` in front of a glob such as `src/**` is
-    /// quoted text. Read as a lifetime, it would let the `/*` open a comment.
-    fn lifetime(&self, glob: Option<usize>) -> Option<&'a str> {
-        let start = self.byte(self.at);
-        if glob.is_some_and(|glob| start < glob) {
-            return None;
-        }
-        let rest = self.line[start..].strip_prefix('\'')?;
+    /// `'a` and `'static`, while `'a'` is a character.
+    fn lifetime(&self) -> Option<&'a str> {
+        let rest = self.line[self.byte(self.at)..].strip_prefix('\'')?;
         let is_name = |c: char| c.is_alphanumeric() || c == '_';
         let (name, after) = rest.split_at(rest.find(|c| !is_name(c)).unwrap_or(rest.len()));
         (!name.is_empty() && !after.starts_with('\'')).then_some(name)
     }
-}
-
-/// Where the last `/*` of the line starts, if it follows a word directly and
-/// is not closed on the line, as in `src/**`.
-fn open_glob(line: &str) -> Option<usize> {
-    let (before, inside) = line.rsplit_once("/*")?;
-    let is_glob = !before.ends_with(char::is_whitespace) && !inside.contains("*/");
-    is_glob.then_some(before.len())
 }
 
 /// Whether a line comment in this style starts at the cursor.
@@ -337,7 +325,17 @@ struct LineState {
     /// Whether a `'` can start a lifetime.
     has_lifetimes: bool,
     /// In Blood, the byte ranges of the strings from here on.
-    strings: std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>,
+    strings: Ranges,
+    /// In other formats, those of the strings read as code.
+    long_strings: Ranges,
+}
+
+type Ranges = std::iter::Peekable<std::vec::IntoIter<std::ops::Range<usize>>>;
+
+/// The range that holds `offset`. Those that end before it are dropped.
+fn range_at(ranges: &mut Ranges, offset: usize) -> Option<&std::ops::Range<usize>> {
+    while ranges.next_if(|range| range.end <= offset).is_some() {}
+    ranges.peek().filter(|range| range.start <= offset)
 }
 
 /// The token of `text`, a string that starts at the cursor and may go on over
@@ -368,15 +366,11 @@ fn tokenize_line_content(
     let mut cursor = LineCursor::new(line, line_num, line_offset, in_ignore);
     let style = state.style;
     let c_style = style == CommentStyle::CStyle;
-    let glob = state.has_lifetimes.then(|| open_glob(line)).flatten();
     while let Some(ch) = cursor.peek(0) {
         let offset = (line_offset + cursor.col) as usize;
-        while state
-            .strings
-            .next_if(|string| string.end <= offset)
-            .is_some()
-        {}
-        if let Some(string) = state.strings.peek().filter(|s| s.start <= offset) {
+        // Where the long string around the cursor ends.
+        let text_end = range_at(&mut state.long_strings, offset).map(|text| text.end);
+        if let Some(string) = range_at(&mut state.strings, offset) {
             if string.start == offset {
                 let kind = cursor.kind(TokenKind::Literal);
                 cursor
@@ -393,19 +387,20 @@ fn tokenize_line_content(
             let closes = c_style && cursor.looking_at("*/");
             cursor.take(cursor.kind(TokenKind::Comment), if closes { 2 } else { 1 });
             state.in_block_comment = !closes;
-        } else if c_style && cursor.looking_at("/*") {
+        } else if text_end.is_none() && c_style && cursor.looking_at("/*") {
             cursor.take(cursor.kind(TokenKind::Comment), 2);
             state.in_block_comment = true;
-        } else if opens_line_comment(style, &cursor) {
+        } else if text_end.is_none() && opens_line_comment(style, &cursor) {
             cursor.take_rest(cursor.kind(TokenKind::Comment));
             break;
         } else if ch == '\''
             && state.has_lifetimes
-            && let Some(name) = cursor.lifetime(glob)
+            && text_end.is_none()
+            && let Some(name) = cursor.lifetime()
         {
             cursor.take(cursor.kind(TokenKind::Identifier), 1 + name.chars().count());
         } else if ch == '"' || ch == '\'' {
-            cursor.take_string();
+            cursor.take_string(text_end.map_or(line.len(), |end| end - line_offset as usize));
         } else if ch.is_whitespace() {
             cursor.take_while(cursor.kind(TokenKind::Whitespace), char::is_whitespace);
         } else if ch.is_ascii_digit() {
@@ -480,6 +475,7 @@ pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {
         }
         .into_iter()
         .peekable(),
+        long_strings: long_strings(source, format).into_iter().peekable(),
     };
     let mut offset = 0u32;
 
@@ -800,7 +796,6 @@ The next line.
         assert_eq!(comment_lines(source, "rust"), [1]);
     }
 
-    /// Strings over several lines are read as code.
     #[test]
     fn a_glob_in_a_rust_string_opens_no_comment() {
         for text in [
@@ -819,6 +814,7 @@ The next line.
             ("x: &'a/*c*/ str", vec![1]),
             ("x: &'a // c\n str", vec![1]),
             ("x: &'a str /* c\n c */", vec![1, 2]),
+            ("x: &'a/* c\n c */ str", vec![1, 2]),
         ] {
             assert_eq!(comment_lines(source, "rust"), lines, "{source}");
             let tokens = tokenize_generic(source, "rust");
@@ -828,17 +824,6 @@ The next line.
                 "{source}"
             );
         }
-    }
-
-    #[test]
-    fn rust_characters_on_a_long_line_are_read_in_one_pass() {
-        // A search for the glob at every `'` would read the rest of the line
-        // each time.
-        let source = "'a',".repeat(200_000);
-        let started = std::time::Instant::now();
-        assert_eq!(tokenize_generic(&source, "rust").len(), 400_000);
-        let elapsed = started.elapsed();
-        assert!(elapsed < std::time::Duration::from_secs(10), "{elapsed:?}");
     }
 
     #[test]
