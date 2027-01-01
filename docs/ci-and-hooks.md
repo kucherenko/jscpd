@@ -2,7 +2,7 @@
 
 jscpd can enforce duplication thresholds in CI pipelines and as a local pre-commit hook — catching copy/pasted code before it reaches the main branch.
 
-In a monorepo, see [Monorepos](monorepos.md) for root and per-package runs and the Turborepo and Nx task settings.
+In a monorepo, see [Monorepos](monorepos.md) for root and per-package runs and the Turborepo, Nx and moon task settings.
 
 ## GitHub Action
 

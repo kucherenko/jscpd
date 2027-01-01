@@ -48,7 +48,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Other
 
-- The `cpd-tokenizer` crate is split into smaller modules: `tokenizer`, `javascript`, `generic`, `embedded` and `formats` are folders now, each file with its own tests. jscpd finds the same clones as before. `push_token`, `markdown::{line_spans, LineSpan, tokens_to_detection, offset_detection_tokens}` and `embedded::blank_ranges_preserve_newlines` are no longer public. `fixtures/tokenizer-demo` shows comment markers in strings, Rust lifetimes and C# in Razor views.
+- The `cpd-tokenizer` crate is split into smaller modules: `tokenizer`, `javascript`, `generic`, `embedded` and `formats` are folders now, each file with its own tests. jscpd finds the same clones as before. `push_token`, `markdown::{line_spans, LineSpan, tokens_to_detection, offset_detection_tokens}` and `embedded::blank_ranges_preserve_newlines` are no longer public. `fixtures/tokenizer-demo` shows comment markers in strings, Rust lifetimes and C# in Razor views. ([#1465](https://github.com/kucherenko/jscpd/pull/1465))
+- The [moon recipe](../docs/monorepos.md#moon) shows how to scan all packages or one at a time, restore JSON reports from the cache and check new clones against a Git ref. ([#1014](https://github.com/kucherenko/jscpd/issues/1014), [#1449](https://github.com/kucherenko/jscpd/pull/1449), thanks [@zzylos](https://github.com/zzylos))
 
 ---
 
