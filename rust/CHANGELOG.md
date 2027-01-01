@@ -38,7 +38,7 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **A Rust lifetime was read as the start of a string.** In `fn name<'a>(input: &'a str) -> &'a str { // note` both `'a>(input: &'` and `'a str { // note` were string literals. `--ignore-identifiers` missed renamed copies of such code, `--mode weak` compared the comments on such lines, and `--ignore-literals` treated all `&'static` fields as equal, whatever their type. Lifetimes and loop labels are names now, and `'static` is kept like a keyword. Rust files that use them have more tokens. ([#1448](https://github.com/kucherenko/jscpd/pull/1448), thanks [@Galaxy-ghost](https://github.com/Galaxy-ghost))
 
-- **An address in a style sheet hid the rest of its line.** In `url(https://example.com/a.png)` without quotes the `//` opened a line comment, so `--mode weak` dropped what follows on the line, in a minified file all of it. No comment starts in such an address now, in CSS, SCSS and Less. CSS has no line comments at all, so `//` is code there. ([#1452](https://github.com/kucherenko/jscpd/pull/1452), thanks [@karthikodes](https://github.com/karthikodes))
+- **An address in a style sheet hid the rest of its line.** In `url(https://example.com/a.png)` without quotes the `//` opened a line comment, and what follows on the line was not compared, in a minified file nearly all of it. No comment starts in such an address now, in CSS, SCSS and Less. CSS has no line comments at all, so `//` is code there. ([#1452](https://github.com/kucherenko/jscpd/pull/1452), thanks [@karthikodes](https://github.com/karthikodes))
 
 ### Performance
 
