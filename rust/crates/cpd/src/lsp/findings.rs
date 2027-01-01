@@ -129,7 +129,7 @@ impl Snapshot {
         if modified > started {
             return None;
         }
-        let text = Text::from_disk(std::fs::read_to_string(path).ok()?);
+        let text = Text::from_disk(cpd_finder::source::read(path).ok()?);
         Some(Self {
             hash: text.hash(),
             bom: text.bom,

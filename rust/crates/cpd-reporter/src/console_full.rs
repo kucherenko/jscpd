@@ -30,11 +30,11 @@ impl ConsoleFullReporter {
         let resolved_a = resolve_fragment_path(fa);
         let resolved_b = resolve_fragment_path(fb);
 
-        let content_a = match std::fs::read_to_string(&resolved_a) {
+        let content_a = match cpd_finder::source::read(&resolved_a) {
             Ok(c) => c,
             Err(_) => return,
         };
-        let content_b = match std::fs::read_to_string(&resolved_b) {
+        let content_b = match cpd_finder::source::read(&resolved_b) {
             Ok(c) => c,
             Err(_) => return,
         };
