@@ -995,8 +995,9 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
     let mut text = text.to_string();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
     // `extends` merges option by option, so the two may come from different
-    // configs. The one nearest to the project wins for each.
-    let mut base_url: Option<PathBuf> = None;
+    // configs. The one nearest to the project wins for each, and a `null`
+    // there takes the inherited value away.
+    let mut base_url: Option<Option<PathBuf>> = None;
     let mut paths = None;
     for _ in 0..MAX_EXTENDS {
         let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else {
@@ -1006,14 +1007,12 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
             if base_url.is_none() {
                 base_url = options
                     .get("baseUrl")
-                    .and_then(|b| b.as_str())
-                    .map(|base| normalize(&config_dir.join(base)));
+                    .map(|base| base.as_str().map(|base| normalize(&config_dir.join(base))));
             }
-            if paths.is_none()
-                && let Some(serde_json::Value::Object(table)) =
-                    options.get_mut("paths").map(serde_json::Value::take)
-            {
-                paths = Some((config_dir.clone(), table));
+            if paths.is_none() {
+                paths = options
+                    .get_mut("paths")
+                    .map(|table| (config_dir.clone(), table.take()));
             }
         }
         if base_url.is_some() && paths.is_some() {
@@ -1028,12 +1027,12 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
         config_dir = next_dir;
         text = next_text;
     }
-    let Some((paths_dir, paths)) = paths else {
+    let Some((paths_dir, serde_json::Value::Object(paths))) = paths else {
         return Vec::new();
     };
     // Since TypeScript 4.1 `paths` needs no `baseUrl`, and then it is read
     // relative to the config file that has it.
-    let base_dir = base_url.unwrap_or_else(|| normalize(&paths_dir));
+    let base_dir = base_url.flatten().unwrap_or_else(|| normalize(&paths_dir));
     build_aliases(directory, &base_dir, &paths)
 }
 
@@ -4200,6 +4199,28 @@ mod tests {
             assert_eq!(aliases.len(), 1, "{why}: got {aliases:?}");
             assert_eq!(aliases[0].targets, vec![tree.path().join(target)], "{why}");
         }
+    }
+
+    #[test]
+    fn a_null_takes_an_inherited_option_away() {
+        let tree = TempTree::new("extends-null");
+        tree.write(
+            "cfg/base.json",
+            r#"{"compilerOptions": {"baseUrl": "./src", "paths": {"@/*": ["./*"]}}}"#,
+        );
+        let aliases = tsconfig_aliases(
+            tree.path(),
+            r#"{"extends": "./cfg/base.json", "compilerOptions": {"baseUrl": null, "paths": {"@lib/*": ["./lib/*"]}}}"#,
+        );
+        assert_eq!(aliases.len(), 1, "got {aliases:?}");
+        assert_eq!(aliases[0].targets, vec![tree.path().join("lib")]);
+        assert!(
+            tsconfig_aliases(
+                tree.path(),
+                r#"{"extends": "./cfg/base.json", "compilerOptions": {"paths": null}}"#,
+            )
+            .is_empty()
+        );
     }
 
     #[test]
