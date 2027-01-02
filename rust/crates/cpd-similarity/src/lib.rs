@@ -734,6 +734,7 @@ fn make_clone(
             total,
         }),
         unmatched_lines: [0, 0],
+        held_tokens: [0, 0],
         after_cut: false,
     }
 }
@@ -803,53 +804,81 @@ impl<'a> Coverage<'a> {
     }
 }
 
-/// Leave out of the lines of each `--similarity` pair in `clones` the lines
-/// that the clones of the token passes there already hold in its files, so
-/// a line counts once. Statistics read what remains (see
-/// [`CpdClone::matched_lines`]), a report of one pair all its lines (see
-/// [`CpdClone::reported_lines`]). Run it on the clones a report shows, after
-/// `--kind` drops any.
-pub fn discount_token_lines(clones: &mut [CpdClone]) {
+/// Leave out of the lines and tokens of each `--similarity` pair in `clones`
+/// those that the clones of the token passes there already hold in its files,
+/// so each counts once. Statistics read what remains (see
+/// [`CpdClone::matched_lines`] and [`CpdClone::matched_tokens`]), a report of
+/// one pair all of it (see [`CpdClone::reported_lines`]). Run it on the clones
+/// a report shows, after `--kind` drops any.
+pub fn discount_token_clones(clones: &mut [CpdClone]) {
     let token_clone =
         |c: &CpdClone| c.similarity_method != Some(SimilarityMethod::Ast) && !c.kind.is_semantic();
-    // The lines of each file that token clones hold, merged. A file is its
-    // path on disk: two scan roots can each hold an `index.js`.
+    // A file is its path on disk: two scan roots can each hold an `index.js`.
+    // Token positions are those of one block of it, which the id names.
     let file = cpd_core::paths::resolve_fragment_path;
-    let mut held: FxHashMap<String, Vec<(u32, u32)>> = FxHashMap::default();
+    let block = |f: &Fragment| (file(f), f.source_id.clone());
+    let mut lines = Held::default();
+    let mut tokens = Held::default();
     for clone in clones.iter().filter(|c| token_clone(c)) {
         for f in [&clone.fragment_a, &clone.fragment_b] {
-            held.entry(file(f))
-                .or_default()
-                .push((f.start.line, f.end.line));
+            lines.add(file(f), (f.start.line, f.end.line));
+            tokens.add(block(f), (f.range[0], f.range[1]));
         }
     }
-    for ranges in held.values_mut() {
-        ranges.sort_unstable();
-        let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
-        for &(start, end) in ranges.iter() {
-            match merged.last_mut() {
-                Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
-                _ => merged.push((start, end)),
-            }
-        }
-        *ranges = merged;
-    }
-    let shared = |f: &Fragment| -> u32 {
-        held.get(&file(f)).map_or(0, |ranges| {
-            ranges
-                .iter()
-                .map(|&(start, end)| {
-                    let (lo, hi) = (start.max(f.start.line), end.min(f.end.line));
-                    if lo <= hi { hi - lo + 1 } else { 0 }
-                })
-                .sum()
-        })
-    };
+    lines.merge();
+    tokens.merge();
     for clone in clones
         .iter_mut()
         .filter(|c| c.similarity_method == Some(SimilarityMethod::Ast))
     {
-        clone.unmatched_lines = [shared(&clone.fragment_a), shared(&clone.fragment_b)];
+        let sides = [&clone.fragment_a, &clone.fragment_b];
+        let held_lines = sides.map(|f| lines.within(&file(f), (f.start.line, f.end.line)));
+        let held_tokens = sides.map(|f| tokens.within(&block(f), (f.range[0], f.range[1])));
+        clone.unmatched_lines = held_lines;
+        clone.held_tokens = held_tokens;
+    }
+}
+
+/// The inclusive ranges of lines or tokens that clones hold, by file.
+struct Held<K>(FxHashMap<K, Vec<(u32, u32)>>);
+
+impl<K> Default for Held<K> {
+    fn default() -> Self {
+        Self(FxHashMap::default())
+    }
+}
+
+impl<K: Eq + std::hash::Hash> Held<K> {
+    fn add(&mut self, key: K, range: (u32, u32)) {
+        self.0.entry(key).or_default().push(range);
+    }
+
+    /// Join the ranges that overlap or touch, so nothing counts twice.
+    fn merge(&mut self) {
+        for ranges in self.0.values_mut() {
+            ranges.sort_unstable();
+            let mut merged: Vec<(u32, u32)> = Vec::with_capacity(ranges.len());
+            for &(start, end) in ranges.iter() {
+                match merged.last_mut() {
+                    Some(last) if start <= last.1.saturating_add(1) => last.1 = last.1.max(end),
+                    _ => merged.push((start, end)),
+                }
+            }
+            *ranges = merged;
+        }
+    }
+
+    /// How much of `from..=to` the merged ranges of `key` hold.
+    fn within(&self, key: &K, (from, to): (u32, u32)) -> u32 {
+        self.0.get(key).map_or(0, |ranges| {
+            ranges
+                .iter()
+                .map(|&(start, end)| {
+                    let (lo, hi) = (start.max(from), end.min(to));
+                    if lo <= hi { hi - lo + 1 } else { 0 }
+                })
+                .sum()
+        })
     }
 }
 
@@ -1004,6 +1033,7 @@ mod tests {
             similarity_method: None,
             structure: None,
             unmatched_lines: [0, 0],
+            held_tokens: [0, 0],
             after_cut: false,
         };
         let found = find_similar(
@@ -1214,6 +1244,7 @@ mod tests {
                 similarity_method: None,
                 structure: None,
                 unmatched_lines: [0, 0],
+                held_tokens: [0, 0],
                 after_cut: false,
             }
         };

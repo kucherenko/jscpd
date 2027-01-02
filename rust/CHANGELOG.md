@@ -20,6 +20,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 ### Bug Fixes
 
+- **The config keys of `--summary` were reported as unknown.** `summary`, `summaryTop` and `summaryBy` in `.jscpd.json` were applied, with the warning `unknown field 'summary'` on every run. The kebab-case spellings and `fail-on-empty` had the same warning. All of them are now known. ([#1455](https://github.com/kucherenko/jscpd/pull/1455), thanks [@arturict](https://github.com/arturict))
+
 - **The GitHub Action passed when a gate failed.** The step wrote jscpd's exit code to the `exit-code` output and then exited with 0, so `threshold`, `fail-on-new-clones`, `fail-on-empty` and `exit-code` never failed a job, though the docs say they do. The step now exits with the code of jscpd. **A workflow on `kucherenko/jscpd@v5` that is over its own limit turns red with this release**, a workflow without a gate stays green whatever clones it has. The reports are uploaded and the outputs are set as before. To only look at the numbers, add `continue-on-error: true` to the step. ([#1158](https://github.com/kucherenko/jscpd/pull/1158), thanks [@capt1nedev](https://github.com/capt1nedev))
 
 - **On Windows a report replaced in 5.5.0 lost its access rules.** The new file took those of the folder, so a report kept private became readable for everyone who can read the folder. A replaced report, badge or baseline keeps the rules of the old file now. ([#1437](https://github.com/kucherenko/jscpd/pull/1437))
@@ -46,7 +48,11 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **The JSON report counted lines of a clone that do not match.** For a clone over two code blocks of a Markdown file, or one found with `--max-gap-lines`, `lines` was the whole span, while the console, the XML report and `duplicatedLines` in the same JSON file left out the lines in between. It is the same count now, also in the answers of `jscpd --lsp`. ([#1466](https://github.com/kucherenko/jscpd/pull/1466), thanks [@HaseebUllahButt](https://github.com/HaseebUllahButt))
 
-- **`jscpd --dead-code` did not follow `"extends": "./tsconfig.base"`.** TypeScript adds `.json` to a name that has no file of its own, jscpd did so only when the name had no dot in it. The `paths` of `tsconfig.base.json` were not read then, and files imported through them were listed as unused. A name that ends in `.json`, as in `./tsconfig.base.json`, worked before.
+- **`jscpd --dead-code` did not follow `"extends": "./tsconfig.base"`.** TypeScript adds `.json` to a name that has no file of its own, jscpd did so only when the name had no dot in it. The `paths` of `tsconfig.base.json` were not read then, and files imported through them were listed as unused. A name that ends in `.json`, as in `./tsconfig.base.json`, worked before. ([#1456](https://github.com/kucherenko/jscpd/pull/1456), thanks [@arturict](https://github.com/arturict))
+
+- **With `--similarity` duplicated tokens were counted twice.** A pair of similar functions often holds exact clones, and the totals added the tokens of both, so `percentageTokens` could pass 100%. Lines were counted once already. Tokens are too now, in the totals of every report, in `--summary` and in the MCP server. `tokens` of a pair itself is the same as before. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
+
+- **A boundary counted lines of a copy that do not match.** For a copy over two code blocks of a Markdown file the `Boundaries` list and `boundaries` in the JSON report gave the whole span, text between the blocks included, while the clone list gave the lines that match. A boundary counts only the matching lines of the copy now. ([#1470](https://github.com/kucherenko/jscpd/pull/1470))
 
 ### Performance
 

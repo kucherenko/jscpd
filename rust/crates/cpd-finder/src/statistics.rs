@@ -28,7 +28,7 @@ pub fn compute<'a>(
     // Matched lines of the primary fragment; whatever its span covers without
     // duplicating stays out of the percentage.
     let duplicated_lines: u64 = clones.iter().map(CpdClone::matched_lines).sum();
-    let duplicated_tokens: u64 = clones.iter().map(|c| c.token_count as u64).sum();
+    let duplicated_tokens: u64 = clones.iter().map(CpdClone::matched_tokens).sum();
 
     let percentage = if total_lines > 0 {
         (duplicated_lines as f64 / total_lines as f64) * 100.0
@@ -45,7 +45,7 @@ pub fn compute<'a>(
         if let Some(entry) = formats.get_mut(&clone.format) {
             entry.clones += 1;
             entry.duplicated_lines += clone.matched_lines();
-            entry.duplicated_tokens += clone.token_count as u64;
+            entry.duplicated_tokens += clone.matched_tokens();
         }
     }
     for row in formats.values_mut() {
@@ -173,6 +173,17 @@ mod tests {
             "15-line span minus 2 gap lines"
         );
         assert_eq!(stats.formats["javascript"].duplicated_lines, 13);
+    }
+
+    #[test]
+    fn tokens_other_clones_hold_count_once() {
+        let sources = vec![make_source("a.js", "javascript", 200)];
+        let mut pair = make_clone("javascript", 1, 15, 120);
+        pair.held_tokens = [100, 0];
+        let stats = compute(&sources, &[make_clone("javascript", 1, 12, 100), pair]);
+        assert_eq!(stats.total.duplicated_tokens, 120, "100 and the 20 left");
+        assert_eq!(stats.total.percentage_tokens, 60.0);
+        assert_eq!(stats.formats["javascript"].duplicated_tokens, 120);
     }
 
     #[test]

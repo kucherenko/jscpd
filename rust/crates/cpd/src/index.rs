@@ -11,7 +11,7 @@ use cpd_finder::orchestrate::{
 };
 use cpd_finder::statistics;
 use cpd_finder::walker::{WalkConfig, ignored_by_files, walk_excluding};
-use cpd_similarity::{FormSource, discount_token_lines, find_similar};
+use cpd_similarity::{FormSource, discount_token_clones, find_similar};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -166,7 +166,7 @@ impl ScanIndex {
     pub fn statistics(&self) -> Statistics {
         let mut clones: Vec<CpdClone> = self.clones().cloned().collect();
         // A line that a token clone reports counts once, as in a report.
-        discount_token_lines(&mut clones);
+        discount_token_clones(&mut clones);
         self.statistics_of(&clones)
     }
 

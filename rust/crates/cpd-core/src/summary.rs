@@ -753,7 +753,7 @@ pub fn compute_summary(
             let path = crate::paths::clean_source_id(&fragment.source_id);
             let entry = dup.entry(path.to_string()).or_default();
             entry.0 += clone.fragment_lines(index);
-            entry.1 += clone.token_count as u64;
+            entry.1 += clone.fragment_tokens(index);
         }
     }
 
