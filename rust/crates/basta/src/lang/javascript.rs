@@ -1005,9 +1005,10 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
         };
         if let Some(options) = json.get_mut("compilerOptions") {
             if base_url.is_none() {
-                base_url = options
-                    .get("baseUrl")
-                    .map(|base| base.as_str().map(|base| normalize(&config_dir.join(base))));
+                base_url = options.get("baseUrl").map(|base| {
+                    base.as_str()
+                        .map(|base| config_path(directory, &config_dir, base))
+                });
             }
             if paths.is_none() {
                 paths = options
@@ -1034,6 +1035,16 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
     // relative to the config file that has it.
     let base_dir = base_url.flatten().unwrap_or_else(|| normalize(&paths_dir));
     build_aliases(directory, &base_dir, &paths)
+}
+
+/// A path of a `tsconfig.json`, which starts at `base`. With `${configDir}` in
+/// front it starts at the folder of the project instead, also when a shared
+/// config has it (TypeScript 5.5).
+fn config_path(project: &Path, base: &Path, path: &str) -> PathBuf {
+    match path.strip_prefix("${configDir}") {
+        Some(rest) => normalize(&project.join(rest.trim_start_matches('/'))),
+        None => normalize(&base.join(path)),
+    }
 }
 
 /// The config an `extends` names, when it is one basta can reach.
@@ -1085,7 +1096,7 @@ fn build_aliases(
                         true => target.split('*').next().unwrap_or(target),
                         false => target,
                     };
-                    normalize(&base_dir.join(head.trim_end_matches('/')))
+                    config_path(scope, base_dir, head.trim_end_matches('/'))
                 })
                 .collect();
             (!targets.is_empty()).then(|| PathAlias {
@@ -4239,6 +4250,32 @@ mod tests {
             let aliases = tsconfig_aliases(tree.path(), &project);
             assert_eq!(aliases.len(), 1, "{why}: got {aliases:?}");
             assert_eq!(aliases[0].targets, vec![tree.path().join(target)], "{why}");
+        }
+    }
+
+    #[test]
+    fn a_config_dir_of_a_shared_config_is_the_folder_of_the_project() {
+        for (base, target) in [
+            (r#"{"baseUrl": "${configDir}"}"#, "lib"),
+            (r#"{"baseUrl": "${configDir}/src"}"#, "src/lib"),
+            (
+                r#"{"paths": {"@lib/*": ["${configDir}/src/lib/*"]}}"#,
+                "src/lib",
+            ),
+        ] {
+            let tree = TempTree::new("extends-config-dir");
+            tree.write(
+                "cfg/base.json",
+                &format!(r#"{{"compilerOptions": {base}}}"#),
+            );
+            let own = match base.contains("paths") {
+                true => "",
+                false => r#", "compilerOptions": {"paths": {"@lib/*": ["./lib/*"]}}"#,
+            };
+            let project = format!(r#"{{"extends": "./cfg/base.json"{own}}}"#);
+            let aliases = tsconfig_aliases(tree.path(), &project);
+            assert_eq!(aliases.len(), 1, "{base}: got {aliases:?}");
+            assert_eq!(aliases[0].targets, vec![tree.path().join(target)], "{base}");
         }
     }
 
