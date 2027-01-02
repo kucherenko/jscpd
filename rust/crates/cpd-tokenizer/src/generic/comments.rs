@@ -16,8 +16,12 @@ pub(super) enum CommentStyle {
     DoubleDash,
     /// Single-line `--`, block `--[[ ]]`
     Lua,
+    /// Single-line `--`, block `/* */`
+    Vhdl,
     /// Single-line `;`
     Semicolon,
+    /// Single-line `;`, block `/* */`
+    Llvm,
     /// Single-line `'`
     VisualBasic,
     /// Single-line `%`
@@ -50,15 +54,21 @@ impl CommentStyle {
             | "editorconfig" | "graphql" | "gettext" => CommentStyle::Hash,
 
             "sql" | "haskell" | "elm" | "ada" | "plsql" | "agda" | "dhall" | "applescript"
-            | "n1ql" | "vhdl" | "eiffel" | "purescript" | "idris" => CommentStyle::DoubleDash,
+            | "n1ql" | "eiffel" | "purescript" | "idris" => CommentStyle::DoubleDash,
+
+            // The block comment is there since VHDL-2008.
+            "vhdl" => CommentStyle::Vhdl,
 
             "lua" => CommentStyle::Lua,
 
             "css" => CommentStyle::Block,
 
             "ini" | "properties" | "asm6502" | "nasm" | "lisp" | "clojure" | "scheme"
-            | "racket" | "autohotkey" | "autoit" | "wasm" | "abnf" | "dns-zone-file" | "gcode"
-            | "llvm" => CommentStyle::Semicolon,
+            | "racket" | "autohotkey" | "autoit" | "wasm" | "abnf" | "dns-zone-file" | "gcode" => {
+                CommentStyle::Semicolon
+            }
+
+            "llvm" => CommentStyle::Llvm,
 
             "vb" | "vbs" | "basic" | "vbnet" | "visual-basic" | "monkey" | "xojo" => {
                 CommentStyle::VisualBasic
@@ -127,8 +137,10 @@ impl CommentStyle {
         match self {
             CommentStyle::CStyle | CommentStyle::DoubleSlash => cursor.looking_at("//"),
             CommentStyle::Hash => cursor.looking_at("#"),
-            CommentStyle::DoubleDash | CommentStyle::Lua => cursor.looking_at("--"),
-            CommentStyle::Semicolon => cursor.looking_at(";"),
+            CommentStyle::DoubleDash | CommentStyle::Lua | CommentStyle::Vhdl => {
+                cursor.looking_at("--")
+            }
+            CommentStyle::Semicolon | CommentStyle::Llvm => cursor.looking_at(";"),
             CommentStyle::VisualBasic => cursor.looking_at("'"),
             CommentStyle::Percent => cursor.looking_at("%"),
             CommentStyle::None | CommentStyle::Block => false,
@@ -137,7 +149,7 @@ impl CommentStyle {
 
     /// Whether `/* … */` is a comment in this style.
     pub(super) fn has_blocks(self) -> bool {
-        matches!(self, Self::CStyle | Self::Block)
+        matches!(self, Self::CStyle | Self::Block | Self::Vhdl | Self::Llvm)
     }
 }
 
@@ -279,6 +291,15 @@ The next line.
             ("xojo", "' c\nDim x As Integer\n"),
         ] {
             assert_eq!(comment_lines(source, format), [1], "{format}");
+        }
+    }
+
+    #[test]
+    fn vhdl_and_llvm_have_block_comments_too() {
+        for (format, line) in [("vhdl", "--"), ("llvm", ";")] {
+            // `src/*` in a line comment opens no block comment.
+            let source = format!("{line} src/*\na\nb /* c\n*/ d\n{line} e\n");
+            assert_eq!(comment_lines(&source, format), [1, 3, 4, 5], "{format}");
         }
     }
 
