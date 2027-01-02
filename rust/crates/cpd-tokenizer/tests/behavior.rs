@@ -827,9 +827,26 @@ fn definite_and_optional_markers_vanish_from_stripped_typescript() {
 /// A type-only re-export names nothing at runtime, like the local form
 /// `export type { T };` that is stripped.
 #[test]
-#[ignore = "known bug: `export type { T } from '...'` survives TypeScript stripping"]
 fn a_type_only_re_export_vanishes_from_stripped_typescript() {
     assert_twins("export type { T } from './t';\nrun();\n", "run();\n");
+    assert_twins("export type * from './t';\nrun();\n", "run();\n");
+    assert_twins("export type * as Types from './t';\nrun();\n", "run();\n");
+    assert_twins(
+        "export { a, type T } from './t';\nrun();\n",
+        "export { a } from './t';\nrun();\n",
+    );
+    assert_twins(
+        "export { type T, a } from './t';\nrun();\n",
+        "export { a } from './t';\nrun();\n",
+    );
+    assert_twins(
+        "export { a, type T, b } from './t';\nrun();\n",
+        "export { a, b } from './t';\nrun();\n",
+    );
+    assert_twins(
+        "export interface Shape { x: number }\nexport type Id = string;\nrun();\n",
+        "run();\n",
+    );
 }
 
 // ── formats ─────────────────────────────────────────────────────────────
