@@ -198,6 +198,27 @@ fn a_dotted_extends_without_json_is_followed() {
     assert_file_used(&report, "lib/helper.ts");
 }
 
+/// Since TypeScript 5.0 `extends` may be a list.
+#[test]
+fn a_tsconfig_paths_alias_reaches_its_target_through_a_list_of_extends() {
+    let report = scan(&[
+        (
+            "tsconfig.paths.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@lib/*\": [\"./lib/*\"] } } }\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"extends\": [\"@tsconfig/strictest/tsconfig.json\", \"./tsconfig.paths.json\"] }\n",
+        ),
+        (
+            "src/index.ts",
+            "import { helper } from '@lib/helper';\nhelper();\n",
+        ),
+        ("lib/helper.ts", "export function helper() {}\n"),
+    ]);
+    assert_file_used(&report, "lib/helper.ts");
+}
+
 /// `extends` merges `compilerOptions` one by one, so inherited `paths` start
 /// at the `baseUrl` of the project.
 #[test]

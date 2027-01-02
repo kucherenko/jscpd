@@ -980,8 +980,8 @@ fn strip_comments(text: &str) -> String {
 
 // ── tsconfig path aliases ───────────────────────────────────────────────────
 
-/// How far an `extends` chain is followed before giving up.
-const MAX_EXTENDS: usize = 8;
+/// How many configs of an `extends` chain are read before giving up.
+const MAX_EXTENDS: usize = 32;
 
 /// The aliases a `tsconfig.json` puts in effect for the files beside it.
 ///
@@ -991,42 +991,53 @@ const MAX_EXTENDS: usize = 8;
 /// none. That is what TypeScript does, and a monorepo whose packages extend a
 /// shared base depends on it.
 fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
-    let mut config_dir = directory.to_path_buf();
-    let mut text = text.to_string();
     let mut seen: FxHashSet<PathBuf> = FxHashSet::default();
     // `extends` merges option by option, so the two may come from different
     // configs. The one nearest to the project wins for each, and a `null`
     // there takes the inherited value away.
     let mut base_url: Option<Option<PathBuf>> = None;
     let mut paths = None;
+    let mut current = Some((directory.to_path_buf(), text.to_string()));
+    // The configs still to read, the next one last.
+    let mut inherited: Vec<(PathBuf, String)> = Vec::new();
     for _ in 0..MAX_EXTENDS {
-        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) else {
-            break;
-        };
-        if let Some(options) = json.get_mut("compilerOptions") {
-            if base_url.is_none() {
-                base_url = options.get("baseUrl").map(|base| {
-                    base.as_str()
-                        .map(|base| config_path(directory, &config_dir, base))
-                });
+        if let Some((config_dir, text)) = current.take()
+            && let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text))
+        {
+            if let Some(options) = json.get_mut("compilerOptions") {
+                if base_url.is_none() {
+                    base_url = options.get("baseUrl").map(|base| {
+                        base.as_str()
+                            .map(|base| config_path(directory, &config_dir, base))
+                    });
+                }
+                if paths.is_none() {
+                    paths = options
+                        .get_mut("paths")
+                        .map(|table| (config_dir.clone(), table.take()));
+                }
             }
-            if paths.is_none() {
-                paths = options
-                    .get_mut("paths")
-                    .map(|table| (config_dir.clone(), table.take()));
+            if base_url.is_some() && paths.is_some() {
+                break;
             }
+            // Since TypeScript 5.0 `extends` may be a list. A later entry wins
+            // over an earlier one, so it is read first, with all it extends.
+            let extends = match json.get("extends") {
+                Some(serde_json::Value::Array(list)) => list.as_slice(),
+                Some(single) => std::slice::from_ref(single),
+                None => &[],
+            };
+            inherited.extend(
+                extends
+                    .iter()
+                    .filter_map(|e| e.as_str())
+                    .map(|e| (config_dir.clone(), e.to_string())),
+            );
         }
-        if base_url.is_some() && paths.is_some() {
-            break;
-        }
-        let Some(next) = json.get("extends").and_then(|e| e.as_str()) else {
+        let Some((config_dir, specifier)) = inherited.pop() else {
             break;
         };
-        let Some((next_dir, next_text)) = read_extends(&config_dir, next, &mut seen) else {
-            break;
-        };
-        config_dir = next_dir;
-        text = next_text;
+        current = read_extends(&config_dir, &specifier, &mut seen);
     }
     let Some((paths_dir, serde_json::Value::Object(paths))) = paths else {
         return Vec::new();
@@ -4209,6 +4220,44 @@ mod tests {
                 vec![tree.path().join(target)],
                 "{extends}"
             );
+        }
+    }
+
+    #[test]
+    fn a_list_of_extends_is_read_from_its_last_entry() {
+        let tree = TempTree::new("extends-list");
+        tree.write(
+            "one/c.json",
+            r#"{"compilerOptions": {"paths": {"@lib/*": ["./lib/*"]}}}"#,
+        )
+        .write(
+            "two/c.json",
+            r#"{"compilerOptions": {"paths": {"@lib/*": ["./lib/*"]}}}"#,
+        )
+        .write("over-two/c.json", r#"{"extends": "../two/c.json"}"#)
+        .write("root/c.json", r#"{"compilerOptions": {"baseUrl": "."}}"#)
+        .write("none/c.json", r#"{"compilerOptions": {"paths": null}}"#)
+        .write("strict/c.json", r#"{"compilerOptions": {"strict": true}}"#);
+        for (list, target) in [
+            (r#"["./one/c.json"]"#, Some("one/lib")),
+            (r#"["./one/c.json", "./two/c.json"]"#, Some("two/lib")),
+            (r#"["./two/c.json", "./one/c.json"]"#, Some("one/lib")),
+            (r#"["./one/c.json", "./over-two/c.json"]"#, Some("two/lib")),
+            (r#"["./one/c.json", "./strict/c.json"]"#, Some("one/lib")),
+            (r#"["./one/c.json", "./root/c.json"]"#, Some("root/lib")),
+            (r#"["./root/c.json", "./one/c.json"]"#, Some("root/lib")),
+            (r#"["./one/c.json", "./none/c.json"]"#, None),
+            // A package is not read, the files beside it still are.
+            (
+                r#"["./one/c.json", "@tsconfig/strictest"]"#,
+                Some("one/lib"),
+            ),
+            (r#"[]"#, None),
+        ] {
+            let aliases = tsconfig_aliases(tree.path(), &format!(r#"{{"extends": {list}}}"#));
+            let targets: Vec<_> = aliases.iter().flat_map(|a| a.targets.clone()).collect();
+            let expected: Vec<_> = target.iter().map(|t| tree.path().join(t)).collect();
+            assert_eq!(targets, expected, "{list}");
         }
     }
 
