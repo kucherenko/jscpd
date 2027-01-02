@@ -28,10 +28,10 @@ use std::ops::Range;
 use language::Language;
 pub(super) use lexemes::is_word;
 use lexemes::{
-    char_len, comment_len, format_len, has_prefix, heredoc_len, heredoc_name, line_comment_len,
-    line_string_len, number_len, quoted_name_len,
+    char_len, comment_len, format_len, has_prefix, heredoc_name, line_comment_len, line_string_len,
+    number_len, quoted_name_len,
 };
-use text::{Step, Text};
+use text::{Step, Text, template_step};
 use urls::unquoted_urls;
 
 /// The byte ranges of the strings of `source` in which no comment starts, in
@@ -81,6 +81,29 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             }
             continue;
         }
+        if let Some(&Open::Heredoc(name, start)) = open.last() {
+            // Its name ends it only on a line that holds nothing else.
+            if text[at - 1] == b'\n' {
+                let line = rest.split(|&b| b == b'\n').next().unwrap_or(rest);
+                if line.trim_ascii() == name {
+                    at += line.trim_ascii_end().len();
+                    open.pop();
+                    if open.is_empty() {
+                        found.push(start..at);
+                    }
+                    continue;
+                }
+            }
+            match template_step(rest) {
+                Step::Expression(len) => {
+                    at += len;
+                    open.push(Open::Expression(0));
+                }
+                Step::Text(len) | Step::Close(len) => at += len,
+                Step::Cut => at += 1,
+            }
+            continue;
+        }
         if let Some(Open::Expression(brackets)) = open.last_mut() {
             if is_csharp && *brackets == 0 && rest[0] == b':' {
                 at += format_len(rest);
@@ -105,11 +128,8 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             b'<' if language == Language::Hcl
                 && let Some(name) = heredoc_name(rest, "<<") =>
             {
-                let len = heredoc_len(rest, name, true);
-                if open.is_empty() {
-                    found.extend(len.map(|len| at..at + len));
-                }
-                len
+                open.push(Open::Heredoc(name, at));
+                rest.iter().position(|&b| b == b'\n').map(|end| end + 1)
             }
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, language.nests_comments()),
@@ -136,6 +156,8 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
 enum Open<'a> {
     /// A string, with where its quote stands and whether it is one to report.
     String(Text<'a>, usize, bool),
+    /// A heredoc of HCL, with its name and where it starts.
+    Heredoc(&'a [u8], usize),
     /// An expression in the string before it, with the number of brackets
     /// open in it.
     Expression(usize),
@@ -201,6 +223,7 @@ mod tests {
             "<<EOF\nrm -rf /tmp/* # \"a\nEOF",
             "<<-EOF\n  cat <<E > a\n  E\n  it's ${f(\"b\")} https://a.b\n  EOF a\n  EOF",
             "<<MY-DOC\n# a\nMY\nMY-DOC",
+            "<<A\n${join(\"\", [<<A\n# b\nA\n])}\n# c %{ if a == \"}\" }\n$${\nA",
         ] {
             for text in [text.to_string(), text.replace('\n', "\r\n")] {
                 let source = format!("# it's \" <<A\na = {text}\nb = \"<<C\" // <<D\nc = {text}\n");
@@ -380,6 +403,11 @@ mod tests {
     #[test]
     fn many_quotes_are_read_in_one_pass() {
         let started = std::time::Instant::now();
+        for format in ["php", "hcl"] {
+            for opening in ["<", "<<A", "<<<'A'", "<<A\n", "\"${", "\"{$", "<<A\n${"] {
+                long_strings(&format!("<?php {}\n", opening.repeat(50_000)), format);
+            }
+        }
         let quotes = "\"".repeat(50_000);
         let hashes = "#".repeat(50_000);
         for &(format, _) in STRINGS {

@@ -59,33 +59,34 @@ pub(super) fn comment_len(text: &[u8], nest: bool) -> Option<usize> {
 /// The name that a heredoc at the start of `text` ends with: `EOT` for
 /// `<<-EOT` of HCL or `<<<"EOT"` of PHP. `None` if no heredoc starts there.
 pub(super) fn heredoc_name<'a>(text: &'a [u8], opening: &str) -> Option<&'a [u8]> {
-    let line = text.strip_prefix(opening.as_bytes())?;
-    let line = line[..line.iter().position(|&b| b == b'\n')?].trim_ascii();
-    let name = match *line {
-        [b'"', ref name @ .., b'"'] | [b'\'', ref name @ .., b'\''] if opening == "<<<" => name,
-        [b'-', ref name @ ..] if opening == "<<" => name,
-        ref name => name,
+    let is_hcl = opening == "<<";
+    let rest = text.strip_prefix(opening.as_bytes())?;
+    let (quote, rest) = match rest.trim_ascii_start() {
+        _ if is_hcl => (None, rest.strip_prefix(b"-").unwrap_or(rest)),
+        [quote @ (b'"' | b'\''), rest @ ..] => (Some(quote), rest),
+        rest => (None, rest),
     };
     // A name of HCL may hold a `-`, as `MY-DOC`, but not start with one.
-    let is_word = |&b: &u8| is_word(b) || b == b'-' && opening == "<<";
+    let is_name = |&&b: &&u8| is_word(b) || b == b'-' && is_hcl;
+    let (name, rest) = rest.split_at(rest.iter().take_while(is_name).count());
+    let rest = match quote {
+        Some(quote) => rest.strip_prefix(&[*quote])?,
+        None => rest,
+    };
+    let ends_its_line = rest.starts_with(b"\n") || rest.starts_with(b"\r\n");
     let starts_a_name = |&b: &u8| !b.is_ascii_digit() && b != b'-';
-    (name.first().is_some_and(starts_a_name) && name.iter().all(is_word)).then_some(name)
+    (ends_its_line && name.first().is_some_and(starts_a_name)).then_some(name)
 }
 
-/// The length of the heredoc at the start of `text`, which ends with a `name`
-/// at the start of a line, and with nothing behind it if `alone`. `None` when
-/// it never ends.
-pub(super) fn heredoc_len(text: &[u8], name: &[u8], alone: bool) -> Option<usize> {
+/// The length of the heredoc of PHP at the start of `text`, which ends with a
+/// `name` at the start of a line. `None` when it never ends.
+pub(super) fn heredoc_len(text: &[u8], name: &[u8]) -> Option<usize> {
     let mut at = text.iter().position(|&b| b == b'\n')? + 1;
     loop {
         let rest = &text[at..];
         let line = rest.split(|&b| b == b'\n').next()?;
-        let start = line.trim_ascii_start();
-        if let Some(behind) = start.strip_prefix(name)
-            && match alone {
-                true => behind.trim_ascii().is_empty(),
-                false => !behind.first().is_some_and(|&b| is_word(b)),
-            }
+        if let Some(behind) = line.trim_ascii_start().strip_prefix(name)
+            && !behind.first().is_some_and(|&b| is_word(b))
         {
             return Some(at + line.len() - behind.len());
         }

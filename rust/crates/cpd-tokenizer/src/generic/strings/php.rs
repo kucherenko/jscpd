@@ -26,9 +26,7 @@ pub(super) fn texts(source: &str) -> Vec<Range<usize>> {
             b'#' => (Some(line_comment_len(rest)), false),
             b'/' if rest.starts_with(b"//") => (Some(line_comment_len(rest)), false),
             b'/' if rest.starts_with(b"/*") => (comment_len(rest, false), false),
-            b'<' if let Some(name) = heredoc_name(rest, "<<<") => {
-                (heredoc_len(rest, name, false), true)
-            }
+            b'<' if let Some(name) = heredoc_name(rest, "<<<") => (heredoc_len(rest, name), true),
             b'"' | b'\'' | b'`' => {
                 let len = string_len(rest);
                 // The tokenizer reads a quoted string by itself if it ends on its
@@ -84,6 +82,9 @@ fn string_len(text: &[u8]) -> Option<usize> {
         at += 1;
         if inner == b'{' {
             match byte {
+                b'/' if rest.starts_with(b"/*") => at += comment_len(rest, false)? - 1,
+                b'/' if rest.starts_with(b"//") => at += line_comment_len(rest) - 1,
+                b'#' if !rest.starts_with(b"#[") => at += line_comment_len(rest) - 1,
                 b'{' | b'"' | b'\'' | b'`' => open.push(byte),
                 b'}' => _ = open.pop(),
                 _ => {}
@@ -118,6 +119,7 @@ mod tests {
             "\"{$a[\"#\"]}\"",
             "\"\\\" ${a[\"/*\"]} {$f(function () { return \"}{$b[\"#\"]}\"; })}\"",
             "\"{$a['}']} {$b[\"//\"]} {\"",
+            "\"{$a[/* ' */ // \"\n # }\n 0]}\n# b\"",
         ] {
             for text in [text.to_string(), text.replace('\n', "\r\n")] {
                 let source = format!("f({text}, 'a', \"/*\"); # c\n/* d */ g({text});");
