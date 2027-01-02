@@ -356,3 +356,40 @@ describe('line offset correction', () => {
     expect(yamlMap).toBeDefined();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Regression: unterminated fenced code blocks must not be quadratic
+// ---------------------------------------------------------------------------
+
+describe('unterminated fenced code blocks', () => {
+  it('tokenizes a file of fence openers that never close in linear time', () => {
+    // Each line opens a fence with an info string, which the closing-fence
+    // test (fence chars + optional whitespace only) can never match. Before
+    // the fix, tokenizeMarkdown rescanned the whole remainder on every line,
+    // so 50k such lines took tens of seconds.
+    const source = Array(50000).fill('```a').join('\n');
+    const start = Date.now();
+    const maps = getMapsDirect(source, LOOSE_OPTIONS);
+    const elapsed = Date.now() - start;
+    expect(Array.isArray(maps)).toBe(true);
+    expect(elapsed).toBeLessThan(2000);
+  });
+
+  it('tokenizes fence openers of falling lengths in linear time', () => {
+    // A failed search for one length says nothing about a shorter fence.
+    const source = Array.from({ length: 16000 }, (_, i) => '`'.repeat(3 + ((16000 - i) % 40)) + 'a').join('\n');
+    const start = Date.now();
+    getMapsDirect(source, LOOSE_OPTIONS);
+    expect(Date.now() - start).toBeLessThan(5000);
+  });
+
+  it.each([
+    ['a line that starts with inline code', '````x```` is code'],
+    ['a longer fence', '````md'],
+    ['a fence of the other character', '~~~ note'],
+  ])('still reads the code blocks after %s', (_, line) => {
+    const source = [line, 'text', '', '```js', 'const a = 1;', '```'].join('\n');
+    const js = getMapsDirect(source, LOOSE_OPTIONS).find((m) => m.getFormat() === 'javascript');
+    expect(js).toBeDefined();
+  });
+});

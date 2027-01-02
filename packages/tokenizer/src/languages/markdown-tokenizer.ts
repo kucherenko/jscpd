@@ -169,6 +169,21 @@ export function tokenizeMarkdown(source: string, id: string, options: Partial<IO
   let pos = 0;
   for (const line of lines) { lineStartPositions.push(pos); pos += line.length + 1; }
 
+  // The longest closing fence of each character from a line to the end of the
+  // file, 0 when there is none. An opening fence that nothing closes is known
+  // from it without a scan of the rest of the file, which would be quadratic
+  // for a file of such fences.
+  const longestClose = {
+    '`': new Uint32Array(lines.length + 1),
+    '~': new Uint32Array(lines.length + 1),
+  };
+  for (let k = lines.length - 1; k >= 0; k--) {
+    const close = /^(`{3,}|~{3,})[ \t]*$/.exec(lines[k]!)?.[1] ?? '';
+    for (const char of ['`', '~'] as const) {
+      longestClose[char][k] = Math.max(longestClose[char][k + 1]!, close[0] === char ? close.length : 0);
+    }
+  }
+
   const openingFenceRegex = /^(`{3,}|~{3,})(.*)$/;
   let i = 0;
   while (i < lines.length) {
@@ -177,8 +192,9 @@ export function tokenizeMarkdown(source: string, id: string, options: Partial<IO
     if (!fenceMatch) { i++; continue; }
 
     const openFenceStr = fenceMatch[1]!;
-    const openFenceChar = openFenceStr[0]!;
+    const openFenceChar = openFenceStr[0] as '`' | '~';
     const openFenceLen = openFenceStr.length;
+    if (longestClose[openFenceChar][i + 1]! < openFenceLen) { i++; continue; }
     const infoString = (fenceMatch[2] ?? '').trim();
     const langTag = infoString.split(/\s+/)[0] ?? '';
 
@@ -187,7 +203,6 @@ export function tokenizeMarkdown(source: string, id: string, options: Partial<IO
     for (let j = i + 1; j < lines.length; j++) {
       if (closingFenceRegex.test(lines[j]!)) { closeLineIndex = j; break; }
     }
-    if (closeLineIndex === -1) { i++; continue; }
 
     const resolvedFmt = langTag ? resolveFormat(langTag) : null;
     if (resolvedFmt) {
