@@ -362,25 +362,22 @@ describe('line offset correction', () => {
 // ---------------------------------------------------------------------------
 
 describe('unterminated fenced code blocks', () => {
-  it('tokenizes a file of fence openers that never close in linear time', () => {
-    // Each line opens a fence with an info string, which the closing-fence
-    // test (fence chars + optional whitespace only) can never match. Before
-    // the fix, tokenizeMarkdown rescanned the whole remainder on every line,
-    // so 50k such lines took tens of seconds.
-    const source = Array(50000).fill('```a').join('\n');
-    const start = Date.now();
-    const maps = getMapsDirect(source, LOOSE_OPTIONS);
-    const elapsed = Date.now() - start;
-    expect(Array.isArray(maps)).toBe(true);
-    expect(elapsed).toBeLessThan(2000);
-  });
-
-  it('tokenizes fence openers of falling lengths in linear time', () => {
-    // A failed search for one length says nothing about a shorter fence.
-    const source = Array.from({ length: 16000 }, (_, i) => '`'.repeat(3 + ((16000 - i) % 40)) + 'a').join('\n');
-    const start = Date.now();
-    getMapsDirect(source, LOOSE_OPTIONS);
-    expect(Date.now() - start).toBeLessThan(5000);
+  // Counts the lines tested for a closing fence and not the time, which
+  // depends on the load of the machine.
+  it.each([
+    ['of one length', () => '```a'],
+    ['of falling lengths', (i: number) => '`'.repeat(42 - (i % 40)) + 'a'],
+  ])('does not search the rest of the file for every opener %s', (_, opener) => {
+    const lines = Array.from({ length: 2000 }, (_line, i) => opener(i));
+    const test = RegExp.prototype.test;
+    let calls = 0;
+    RegExp.prototype.test = function (text) { calls++; return test.call(this, text); };
+    try {
+      getMapsDirect(lines.join('\n'), LOOSE_OPTIONS);
+    } finally {
+      RegExp.prototype.test = test;
+    }
+    expect(calls).toBeLessThan(lines.length * 10);
   });
 
   it.each([
