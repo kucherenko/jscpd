@@ -90,6 +90,8 @@ pub struct Options {
     /// Leave the prose of Markdown files out (`--no-prose`, or
     /// `markdownProse: false` in the config file).
     pub no_prose: bool,
+    /// Leave the tests inside Rust files out (`--skip-inline-tests`).
+    pub skip_inline_tests: bool,
     pub formats_exts: HashMap<String, Vec<String>>,
     pub formats_names: HashMap<String, Vec<String>>,
     pub cross_formats: Vec<Vec<String>>,
@@ -381,6 +383,7 @@ impl Options {
             ignore_annotations: cli.ignore_annotations
                 || config.ignore_annotations.unwrap_or(false),
             no_prose: cli.no_prose || config.markdown_prose == Some(false),
+            skip_inline_tests: cli.skip_inline_tests || config.skip_inline_tests.unwrap_or(false),
             formats_exts,
             formats_names,
             cross_formats,

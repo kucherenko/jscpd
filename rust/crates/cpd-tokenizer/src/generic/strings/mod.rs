@@ -35,7 +35,7 @@ use urls::unquoted_urls;
 ///
 /// A string that never closes, as in a file being edited, is none, and what
 /// follows it is read one line at a time.
-pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
+pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     if matches!(format, "css" | "less" | "scss") {
         return unquoted_urls(source, format != "css");
     }

@@ -103,6 +103,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--ignore-literals` | | Treat all string literals as equal and all numeric literals as equal | off |
 | `--ignore-annotations` | | Skip annotations and decorators (`@Name`, `@Name(...)`) before detection | off |
 | `--no-prose` | | Leave the prose of Markdown files out of detection and of the line and token counts. See [Markdown prose](#markdown-prose) | off |
+| `--skip-inline-tests` | | Leave the tests inside Rust files out of detection and of the line and token counts. See [Tests inside Rust files](#tests-inside-rust-files) | off |
 | `--max-gap-lines` | | Merge clones of one file pair separated by at most N unmatched lines in both files into one near-miss clone reported as `similar`. See [Type-3 clones](#type-3-clones-near-miss-merging-with---max-gap-lines) | 0 (off) |
 | `--similarity` | | Report pairs of functions whose structure is similar as `similar` clones: the share of subtrees their normalized syntax trees have in common reaches RATIO, a number in `(0, 1]`, 0.8 when the flag has no value. Covers JavaScript, TypeScript, Python, Java, Kotlin, Scala, C#, Go, Rust, C, C++, PHP, Ruby, Swift and Clojure, including the code blocks of Markdown files and the scripts of Vue, Svelte and Astro files. See [function similarity](#function-level-similarity-with---similarity) | off |
 | `--min-nodes` | | The fewest nodes of a normalized syntax tree a function needs for `--similarity` to compare it | 20 |
@@ -510,6 +511,7 @@ Options can also come from a `.jscpd.json` config file (camelCase keys; existing
   "ignoreLiterals": false,
   "ignoreAnnotations": false,
   "markdownProse": true,
+  "skipInlineTests": false,
   "maxGapLines": 0,
   "gitignore": true,
   "mode": "mild"
@@ -533,6 +535,18 @@ jscpd --no-prose --threshold 5 .
 A file without blocks is then not analyzed, and the lines and tokens of the prose are not counted. A fence of Markdown (` ```md `) is left out like the prose around it. jscpd reads a fence as a block only when it starts in the first column and is closed; any other, such as one indented in a list item, is part of the prose. `--min-lines` and `--max-lines` still count every line: those of the whole file, and for `--min-lines` those between the first and the last line of a clone that spans several fences.
 
 The prose leaves the total line count too, so the percentage can go up when most of the duplication is in code. Check your `--threshold` after you turn `--no-prose` on. See [`fixtures/no-prose-demo`](../fixtures/no-prose-demo/README.md) for a runnable example.
+
+### Tests inside Rust files
+
+Rust keeps unit tests in the file they test, where no `--ignore` glob can reach them. With `--skip-inline-tests` (or `"skipInlineTests": true` in `.jscpd.json`) jscpd leaves them out and compares the rest of the file:
+
+```bash
+jscpd --skip-inline-tests --ignore "**/tests/**" .
+```
+
+Left out are items under a `#[cfg(...)]` that needs `test`, such as `#[cfg(test)] mod tests { ... }` or `#[cfg(all(test, unix))]`, functions under `#[test]`, `#[tokio::test]`, `#[rstest]` or `#[test_case(...)]`, and files that start with `#![cfg(test)]`. Code that is also built without tests stays, as under `#[cfg(any(test, feature = "testing"))]`. So does an attribute on something smaller than an item, such as a field or a match arm. A module in a file of its own (`#[cfg(test)] mod tests;`) is not followed: leave `tests.rs` out with `--ignore`.
+
+The tests leave the total line count too, so check your `--threshold` after you turn the option on. See [`fixtures/inline-tests-demo`](../fixtures/inline-tests-demo/README.md) for a runnable example.
 
 ### Ignoring source regions
 

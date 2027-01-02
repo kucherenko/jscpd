@@ -48,8 +48,8 @@ use cpd_semantic::search::{
 use cpd_semantic::{SemanticOptions, UnitReader};
 use cpd_similarity::{Coverage, FormSource, SimilarityIndex, discount_token_clones};
 use cpd_tokenizer::tokenizer::{
-    TokenMap, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
-    tokenize_to_detection_maps,
+    TokenMap, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, inline_test_ranges,
+    tokenize_to_detection, tokenize_to_detection_maps,
 };
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
@@ -717,6 +717,10 @@ impl Project {
         // The snippet skips the code `--ignore-pattern` matches, as the
         // project's files do, in its tokens and in its units.
         let code_ignore_regexes = compile_ignore_patterns(&run.code_ignore_patterns);
+        let mut ignore_ranges = code_ignore_ranges(code, &code_ignore_regexes);
+        if run.skip_inline_tests {
+            ignore_ranges.extend(inline_test_ranges(&format, code));
+        }
         let options = TokenizeOptions {
             mode: run.mode,
             ignore_case: run.ignore_case,
@@ -724,7 +728,7 @@ impl Project {
             ignore_literals: run.ignore_literals,
             ignore_annotations: run.ignore_annotations,
             no_prose: run.no_prose,
-            ignore_ranges: code_ignore_ranges(code, &code_ignore_regexes),
+            ignore_ranges,
             code_ignore_regexes,
             strip_types_formats: strip_types_formats(&run.cross_formats),
         };

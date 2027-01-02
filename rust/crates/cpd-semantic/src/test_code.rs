@@ -12,6 +12,7 @@
 use crate::extract::RawFunction;
 use cpd_core::models::Token;
 pub use cpd_similarity::test_files::is_test_path;
+use cpd_tokenizer::tokenizer::is_test_attribute;
 
 /// Whether `function`, found in `code`, is a test that lives among the
 /// code: a Rust function in a `#[cfg(test)]` module (see
@@ -72,13 +73,8 @@ fn has_test_attribute(code: &str, start: usize) -> bool {
 /// Whether one of the `#[…]` attributes in `text` is a test attribute.
 fn attributes_are_test(text: &str) -> bool {
     text.split("#[").skip(1).any(|attribute| {
-        let path = attribute
-            .split(['(', ']'])
-            .next()
-            .unwrap_or_default()
-            .trim();
-        let last = path.rsplit("::").next().unwrap_or(path);
-        last == "test" || last.starts_with("test_") || last == "rstest"
+        let path = attribute.split(['(', ']']).next().unwrap_or_default();
+        is_test_attribute(path.trim())
     })
 }
 

@@ -302,6 +302,7 @@ fn cli_as_defaults(cli: &Cli, config: &ConfigFile) -> Cli {
         ignore_identifiers,
         ignore_literals,
         ignore_annotations,
+        skip_inline_tests,
         formats_exts,
         formats_names,
         cross_formats,

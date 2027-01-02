@@ -12,8 +12,8 @@ use cpd_core::models::{
 };
 use cpd_similarity::{Form, FormSource, Names, discount_token_clones, find_similar};
 use cpd_tokenizer::tokenizer::{
-    Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
-    tokenize_to_detection_maps,
+    Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, inline_test_ranges,
+    tokenize_to_detection, tokenize_to_detection_maps,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -67,6 +67,9 @@ pub struct RunConfig {
     /// Leave the prose of Markdown files out of detection and
     /// of the line and token counts (`--no-prose`, issue #1004).
     pub no_prose: bool,
+    /// Leave the tests inside Rust files out of detection and of the line
+    /// and token counts (`--skip-inline-tests`, issue #1104).
+    pub skip_inline_tests: bool,
     pub formats_exts: std::collections::HashMap<String, Vec<String>>,
     pub formats_names: std::collections::HashMap<String, Vec<String>>,
     pub pattern: Option<String>,
@@ -130,6 +133,7 @@ impl Default for RunConfig {
             ignore_literals: false,
             ignore_annotations: false,
             no_prose: false,
+            skip_inline_tests: false,
             formats_exts: std::collections::HashMap::new(),
             formats_names: std::collections::HashMap::new(),
             pattern: None,
@@ -524,6 +528,7 @@ pub struct FilePreparer<'a> {
     ignore_literals: bool,
     ignore_annotations: bool,
     no_prose: bool,
+    skip_inline_tests: bool,
     want_functions: bool,
     /// Read the units of test files too (see [`RunConfig::similarity_tests`]).
     function_tests: bool,
@@ -569,6 +574,7 @@ impl<'a> FilePreparer<'a> {
             ignore_literals: config.ignore_literals,
             ignore_annotations: config.ignore_annotations,
             no_prose: config.no_prose,
+            skip_inline_tests: config.skip_inline_tests,
             want_functions: config.similarity_threshold().is_some(),
             function_tests: config.similarity_tests,
             // Pre-compile code-level ignore regex patterns once for all
@@ -616,11 +622,16 @@ impl<'a> FilePreparer<'a> {
         // Compute code-level ignore ranges from regex matches against source text.
         // This matches v4 semantics: regex patterns are matched against source
         // text, and any token overlapping a match range is skipped during detection.
-        let code_ranges = if self.code_ignore_regexes.is_empty() {
+        let mut code_ranges = if self.code_ignore_regexes.is_empty() {
             Vec::new()
         } else {
             code_ignore_ranges(content, &self.code_ignore_regexes)
         };
+        let test_ranges = match self.skip_inline_tests {
+            true => inline_test_ranges(format, content),
+            false => Vec::new(),
+        };
+        code_ranges.extend_from_slice(&test_ranges);
         let opts = TokenizeOptions {
             mode: self.mode,
             ignore_case: self.ignore_case,
@@ -754,7 +765,8 @@ impl<'a> FilePreparer<'a> {
                 true => cpd_similarity::forms(content, format, &opts.ignore_ranges, self.names),
                 false => Vec::new(),
             };
-            let tokens = cpd_tokenizer::tokenizer::tokenize(format, content, self.mode);
+            let mut tokens = cpd_tokenizer::tokenizer::tokenize(format, content, self.mode);
+            tokens.retain(|token| !in_ranges(&test_ranges, token.start.offset as usize));
             if tokens.len() < self.min_tokens && forms.is_empty() {
                 return None;
             }
@@ -805,6 +817,12 @@ impl<'a> FilePreparer<'a> {
             })
         }
     }
+}
+
+/// Whether the byte `offset` lies in one of `ranges`, sorted and disjoint.
+fn in_ranges(ranges: &[[usize; 2]], offset: usize) -> bool {
+    let after = ranges.partition_point(|[start, _]| *start <= offset);
+    after > 0 && offset < ranges[after - 1][1]
 }
 
 /// The part of the path `id` below the longest of `roots` it lies in; all

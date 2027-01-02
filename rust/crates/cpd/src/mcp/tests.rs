@@ -483,6 +483,23 @@ fn a_snippet_leaves_out_the_code_the_ignore_patterns_match() {
 }
 
 #[test]
+fn a_snippet_leaves_out_its_inline_tests_as_the_scan_does() {
+    let tests = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        let sum = add(1, 2);\n        assert_eq!(sum, 3);\n        assert_ne!(sum, 4);\n    }\n}\n";
+    let dir = project(&[("add.rs", tests)]);
+    let count = |skip_inline_tests: bool| {
+        let run = RunConfig {
+            skip_inline_tests,
+            ..run_config(&dir, 15)
+        };
+        let mut s = McpServer::new(Settings::of_run(run));
+        let snippet = json!({ "code": tests, "format": "rust" });
+        payload(&call(&mut s, "check_duplication", snippet))["count"].clone()
+    };
+    assert_eq!(count(false), 1);
+    assert_eq!(count(true), 0);
+}
+
+#[test]
 fn ast_matches_take_the_shape_of_the_request() {
     let mut s = server(&project(&[("scale.js", SCALE)]));
     // Without `kinds`, as earlier versions answered: under `similar`.

@@ -554,6 +554,10 @@ pub struct Cli {
     #[arg(long)]
     pub no_prose: bool,
 
+    /// Leave the tests inside Rust files, such as a `#[cfg(test)] mod tests` or a `#[test]` function, out of detection and of the line and token counts. Test files are left out with --ignore
+    #[arg(long)]
+    pub skip_inline_tests: bool,
+
     /// Custom format-to-extension mappings (e.g. javascript:es,es6;dart:dt)
     #[arg(long)]
     pub formats_exts: Option<String>,
@@ -837,6 +841,8 @@ pub struct ConfigFile {
     pub ignore_annotations: Option<bool>,
     #[serde(alias = "markdown-prose")]
     pub markdown_prose: Option<bool>,
+    #[serde(alias = "skip-inline-tests")]
+    pub skip_inline_tests: Option<bool>,
     #[serde(alias = "formats-exts")]
     pub formats_exts: Option<String>,
     #[serde(alias = "formats-names")]
@@ -1264,6 +1270,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignoreLiterals",
     "ignoreAnnotations",
     "markdownProse",
+    "skipInlineTests",
     "formatsExts",
     "formatsNames",
     "crossFormats",
@@ -1283,6 +1290,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "ignore-literals",
     "ignore-annotations",
     "markdown-prose",
+    "skip-inline-tests",
     "no-gitignore",
     "follow-symlinks",
     "skip-local",
@@ -2868,6 +2876,15 @@ mod tests {
         ignore_annotations_from_config,
         ignore_annotations,
         "ignore-annotations"
+    );
+
+    bool_flag_tests!(
+        skip_inline_tests_defaults_to_false,
+        skip_inline_tests_flag,
+        skip_inline_tests_propagates_to_options,
+        skip_inline_tests_from_config,
+        skip_inline_tests,
+        "skip-inline-tests"
     );
 
     #[test]
