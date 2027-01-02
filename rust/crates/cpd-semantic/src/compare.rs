@@ -164,14 +164,19 @@ pub struct Comparison {
     /// Calls within each side, `(caller, callee)` as indexes into
     /// [`Self::functions`], each once (see [`call_graph`]).
     pub calls: Vec<(usize, usize)>,
+    /// For each function of [`Self::functions`], how many distinct called
+    /// names [`call_graph`] dropped as ambiguous (more than
+    /// [`MAX_CALL_TARGETS`] candidates and none in the caller's file).
+    pub unresolved_calls: Vec<usize>,
 }
 
 impl Comparison {
     /// For each function of [`Self::functions`], whether it is ready to
-    /// port: it counts, it has no partner yet, and every function it calls
-    /// has one. Porting these first means no port waits for a helper. Two
-    /// unpaired functions that call each other wait for each other, so
-    /// neither is ready.
+    /// port: it counts, it has no partner yet, and every resolved function it
+    /// calls has one. Porting these first means no port waits for a known
+    /// helper; [`Self::unresolved_calls`] reports how many called names could
+    /// not be resolved. Two unpaired functions that call each other wait for
+    /// each other, so neither is ready.
     pub fn ready(&self) -> Vec<bool> {
         let paired = self.paired();
         let mut blocked = vec![false; self.functions.len()];
@@ -265,13 +270,14 @@ pub fn compare(
     let unit = |item: &Item| -> &SemanticUnit { &flat[item.source].2.units[item.unit] };
     // The calls need no model, so a port not started yet has them too: with
     // nothing paired, they alone say which functions to port first.
-    let calls = call_graph(&items, unit, |i| functions[i].side);
+    let (calls, unresolved_calls) = call_graph(&items, unit, |i| functions[i].side);
     let both_sides = [0, 1].map(|side| functions.iter().any(|f| f.side == side));
     if both_sides.contains(&false) {
         return Ok(Comparison {
             functions,
             pairs: Vec::new(),
             calls,
+            unresolved_calls,
         });
     }
 
@@ -410,6 +416,7 @@ pub fn compare(
         functions,
         pairs,
         calls,
+        unresolved_calls,
     })
 }
 
@@ -544,18 +551,20 @@ const MAX_CALL_TARGETS: usize = 3;
 /// functions of the caller's side that carry that name, in a language the
 /// caller's language calls into. A function in the caller's own file
 /// wins over the others; past [`MAX_CALL_TARGETS`] candidates the call is
-/// left out.
+/// left out of the edges and counted in the returned `unresolved_calls`
+/// vector (one count per distinct ambiguous name per caller).
 ///
 /// Nothing calls a test. A test calls the helpers of the tests first, so
 /// when a function of the tests declares the name (`assertEquals` or
 /// `newSearcher` in a test base class, a helper in the test's own file),
-/// the call resolves to none of the code functions of that name. A test
+/// the call resolves to none of the code functions of that name and is not
+/// counted as unresolved. A test
 /// that goes by a title, `it('rounds cents', …)`, declares no name.
 fn call_graph<'u>(
     items: &[Item],
     unit: impl Fn(&Item) -> &'u SemanticUnit,
     side_of: impl Fn(usize) -> usize,
-) -> Vec<(usize, usize)> {
+) -> (Vec<(usize, usize)>, Vec<usize>) {
     /// The functions of one side that carry one name.
     #[derive(Default)]
     struct Namesakes {
@@ -577,6 +586,7 @@ fn call_graph<'u>(
         }
     }
     let mut calls = Vec::new();
+    let mut unresolved_calls = vec![0usize; items.len()];
     for (i, item) in items.iter().enumerate() {
         let own = unit(item);
         let family = call_family(own.grammar);
@@ -604,6 +614,7 @@ fn call_graph<'u>(
             } else if candidates.len() <= MAX_CALL_TARGETS {
                 candidates
             } else {
+                unresolved_calls[i] += 1;
                 Vec::new()
             };
             calls.extend(targets.into_iter().map(|j| (i, j)));
@@ -611,7 +622,7 @@ fn call_graph<'u>(
     }
     calls.sort_unstable();
     calls.dedup();
-    calls
+    (calls, unresolved_calls)
 }
 
 /// Whether `u` goes by a title rather than a name it declares: a
@@ -1473,7 +1484,7 @@ mod tests {
             // name five files carry, and itself.
             with_text(
                 unit("rust", "main", 1, 9, 60),
-                "fn main() { local(); shared(); render(); main(); }",
+                "fn main() { local(); shared(); render(); render(); main(); }",
             ),
             with_text(unit("rust", "local", 20, 9, 60), "fn local() {}"),
             with_text(unit("rust", "shared", 1, 9, 60), "fn shared() {}"),
@@ -1482,12 +1493,28 @@ mod tests {
             with_text(unit("rust", "render", 1, 9, 60), "fn render() {}"),
             with_text(unit("rust", "render", 1, 9, 60), "fn render() {}"),
         ];
-        // `render` is in four files: too common, no edge.
-        let calls = call_graph(&items, |item| &units[item.unit], |_| 0);
+        // `render` is in four files: too common, no edge, counted once even when called twice.
+        let (calls, unresolved) = call_graph(&items, |item| &units[item.unit], |_| 0);
         assert_eq!(calls, vec![(0, 1), (0, 2)]);
-        // On another side nothing resolves.
-        let calls = call_graph(&items, |item| &units[item.unit], |i| usize::from(i > 0));
+        assert_eq!(unresolved, vec![1, 0, 0, 0, 0, 0, 0]);
+        // When one of four `render` functions is in the caller's own file, local wins (not unresolved).
+        let mut local_render_items: Vec<Item> = items
+            .iter()
+            .map(|it| Item {
+                source: it.source,
+                unit: it.unit,
+                file: it.file,
+            })
+            .collect();
+        local_render_items[3].file = items[0].file;
+        let (calls, unresolved) = call_graph(&local_render_items, |item| &units[item.unit], |_| 0);
+        assert_eq!(calls, vec![(0, 1), (0, 2), (0, 3)]);
+        assert_eq!(unresolved, vec![0; 7]);
+        // On another side nothing resolves and nothing is ambiguous.
+        let (calls, unresolved) =
+            call_graph(&items, |item| &units[item.unit], |i| usize::from(i > 0));
         assert!(calls.is_empty(), "{calls:?}");
+        assert!(unresolved.iter().all(|&n| n == 0), "{unresolved:?}");
     }
 
     #[test]
@@ -1510,12 +1537,13 @@ mod tests {
                 ..with_text(unit("oxc", "run", 1, 9, 60), "it('run', () => { run () })")
             },
         ];
-        let calls = call_graph(&items, |item| &units[item.unit], |_| 0);
+        let (calls, unresolved) = call_graph(&items, |item| &units[item.unit], |_| 0);
         assert_eq!(
             calls,
             vec![(0, 1), (3, 0)],
             "the test titled `run` calls `run`"
         );
+        assert_eq!(unresolved, vec![0; 4]);
     }
 
     /// `items` in `files`, one function each.
@@ -1533,11 +1561,11 @@ mod tests {
 
     #[test]
     fn a_test_calls_the_helpers_of_the_tests_first() {
-        // `assertEquals` is a helper of a test base class and a private
-        // helper of a benchmark in the code; `newSearcher` a helper in the
-        // test's own file and a factory method in the code; `hits` is code
-        // alone. A helper's own header is no call.
-        let items = items_in(&[0, 1, 2, 0, 3, 4]);
+        // `assertEquals` is a helper of a test base class and appears four
+        // times in code; `newSearcher` is a helper in the test's own file and
+        // a factory method in the code; `hits` is code alone. A helper's own
+        // header is no call, and test-helper shadowing is not unresolved.
+        let items = items_in(&[0, 1, 2, 0, 3, 4, 5, 6, 7]);
         let test = |u: SemanticUnit| SemanticUnit { test: true, ..u };
         let units = [
             test(with_text(
@@ -1564,9 +1592,22 @@ mod tests {
                 unit("java", "hits", 1, 9, 60),
                 "int hits(Searcher s) { return 0; }",
             ),
+            with_text(
+                unit("java", "assertEquals", 1, 9, 60),
+                "private static void assertEquals(int a, int b) {}",
+            ),
+            with_text(
+                unit("java", "assertEquals", 1, 9, 60),
+                "private static void assertEquals(int a, int b) {}",
+            ),
+            with_text(
+                unit("java", "assertEquals", 1, 9, 60),
+                "private static void assertEquals(int a, int b) {}",
+            ),
         ];
-        let calls = call_graph(&items, |item| &units[item.unit], |_| 0);
+        let (calls, unresolved) = call_graph(&items, |item| &units[item.unit], |_| 0);
         assert_eq!(calls, vec![(0, 5)]);
+        assert_eq!(unresolved, vec![0; 9]);
     }
 
     #[test]
@@ -1594,8 +1635,9 @@ mod tests {
                 "void put(K k, V v) {}",
             )),
         ];
-        let calls = call_graph(&items, |item| &units[item.unit], |_| 0);
+        let (calls, unresolved) = call_graph(&items, |item| &units[item.unit], |_| 0);
         assert_eq!(calls, vec![(0, 1)]);
+        assert_eq!(unresolved, vec![0; 5]);
     }
 
     #[test]
@@ -1680,6 +1722,7 @@ mod tests {
             ],
             pairs: vec![pair(1, 7)],
             calls: vec![(0, 1), (2, 3), (4, 5), (5, 4)],
+            unresolved_calls: vec![0; 8],
         };
         assert_eq!(
             comparison.ready(),

@@ -271,8 +271,9 @@ struct Side {
     files: Vec<FileEntry>,
     /// The functions that count and have no counterpart.
     unmatched: Vec<Function>,
-    /// The unmatched functions every callee of which has a counterpart, so
-    /// porting them waits for nothing: most called first.
+    /// The unmatched functions every resolved callee of which has a
+    /// counterpart: functions with no unknown calls first, then most called
+    /// first.
     ready_to_port: Vec<ReadyEntry>,
     /// No function at all, of any size: a port not started yet.
     #[serde(skip)]
@@ -321,13 +322,16 @@ impl FileEntry {
     }
 }
 
-/// A function ready to port, and how many functions of its side call it.
+/// A function ready to port, how many functions of its side call it, and how
+/// many distinct called names could not be resolved because more than
+/// `MAX_CALL_TARGETS` candidates carried the name and none was in its file.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReadyEntry {
     #[serde(flatten)]
     function: Function,
     callers: usize,
+    unresolved_calls: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -511,6 +515,11 @@ impl Section {
                         ready_to_port.push(ReadyEntry {
                             function: described.clone(),
                             callers: callers[index],
+                            unresolved_calls: comparison
+                                .unresolved_calls
+                                .get(index)
+                                .copied()
+                                .unwrap_or(0),
                         });
                     }
                     unmatched.push(described);
@@ -538,9 +547,13 @@ impl Section {
             unmatched
                 .sort_by(|x: &Function, y: &Function| (&x.file, x.start).cmp(&(&y.file, y.start)));
             ready_to_port.sort_by(|x, y| {
-                (y.callers.cmp(&x.callers)).then(
-                    (&x.function.file, x.function.start).cmp(&(&y.function.file, y.function.start)),
-                )
+                (x.unresolved_calls > 0)
+                    .cmp(&(y.unresolved_calls > 0))
+                    .then(y.callers.cmp(&x.callers))
+                    .then(
+                        (&x.function.file, x.function.start)
+                            .cmp(&(&y.function.file, y.function.start)),
+                    )
             });
             let functions: usize = files.values().map(|f| f.functions).sum();
             let matched: usize = files.values().map(|f| f.matched).sum();
@@ -1143,6 +1156,7 @@ mod tests {
                 },
             ],
             calls: Vec::new(),
+            unresolved_calls: Vec::new(),
         };
         java_python(&sides, &comparison)
     }
@@ -1268,6 +1282,7 @@ mod tests {
                 matched_by: MatchedBy::Name,
             }],
             calls: Vec::new(),
+            unresolved_calls: Vec::new(),
         };
         let report = java_python(&sides, &comparison);
         let file = &report.code.sides[0].files[0];
@@ -1293,6 +1308,7 @@ mod tests {
             ],
             pairs: vec![pair(0, 2), pair(1, 3)],
             calls: Vec::new(),
+            unresolved_calls: Vec::new(),
         };
         let report = java_python(&sides, &comparison);
         let counts = |section: &Section| {
@@ -1352,6 +1368,7 @@ mod tests {
             ],
             pairs: if code { vec![pair(0, 2)] } else { Vec::new() },
             calls: Vec::new(),
+            unresolved_calls: Vec::new(),
         };
         java_python(&qr_with_tests(), &comparison)
     }
@@ -1413,6 +1430,55 @@ mod tests {
     }
 
     #[test]
+    fn ready_to_port_ranks_unknown_calls_after_clear_functions() {
+        let sides = [
+            vec![source(
+                "/p/java/QrCode.java",
+                vec![
+                    unit("busyAmbiguous", 10),
+                    unit("quietClear", 20),
+                    unit("caller", 30),
+                ],
+            )],
+            Vec::new(),
+        ];
+        let f = |unit| FunctionRef {
+            side: 0,
+            source: 0,
+            unit,
+            counted: true,
+            test: false,
+        };
+        let comparison = Comparison {
+            functions: vec![f(0), f(1), f(2)],
+            pairs: Vec::new(),
+            calls: vec![(2, 0)],
+            unresolved_calls: vec![2, 0, 0],
+        };
+        let report = Report::new(
+            ["java/".into(), "rust/".into()],
+            &[PathBuf::from("/p/java"), PathBuf::from("/p/rust")],
+            &sides,
+            &comparison,
+        );
+        let ready = &report.code.sides[0].ready_to_port;
+        let summary: Vec<(&str, usize, usize)> = ready
+            .iter()
+            .map(|r| (r.function.name.as_str(), r.callers, r.unresolved_calls))
+            .collect();
+        assert_eq!(summary, vec![("quietClear", 0, 0), ("busyAmbiguous", 1, 2)]);
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(
+            json["code"]["sides"][0]["readyToPort"][1]["unresolvedCalls"],
+            2
+        );
+        assert_eq!(
+            json["code"]["sides"][0]["readyToPort"][0]["unresolvedCalls"],
+            0
+        );
+    }
+
+    #[test]
     fn an_empty_side_gets_a_note_instead_of_a_report() {
         let sides = [
             vec![source("/p/java/QrCode.java", vec![unit("drawVersion", 10)])],
@@ -1428,6 +1494,7 @@ mod tests {
             }],
             pairs: Vec::new(),
             calls: Vec::new(),
+            unresolved_calls: Vec::new(),
         };
         let report = Report::new(
             ["java/".into(), "rust/".into()],
