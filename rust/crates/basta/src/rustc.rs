@@ -419,10 +419,10 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
             || bytes[at - 1] >= 0x80);
 
     match bytes[at] {
-        b'"' => Some(skip_quoted_string(bytes, at)),
+        b'"' => Some(skip_suffix(text, skip_quoted_string(bytes, at))),
         b'\'' => {
             if let Some(end) = skip_char_literal(text, at, false) {
-                return Some(end);
+                return Some(skip_suffix(text, end));
             }
             if bytes.get(at + 1) == Some(&b'r')
                 && bytes.get(at + 2) == Some(&b'#')
@@ -442,8 +442,12 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
             let mut quote_at = match (bytes[at], bytes.get(at + 1).copied()) {
                 (b'r', _) => at + 1,
                 (b'b' | b'c', Some(b'r')) => at + 2,
-                (b'b', Some(b'\'')) => return skip_char_literal(text, at + 1, true),
-                (b'b' | b'c', Some(b'"')) => return Some(skip_quoted_string(bytes, at + 1)),
+                (b'b', Some(b'\'')) => {
+                    return skip_char_literal(text, at + 1, true).map(|end| skip_suffix(text, end));
+                }
+                (b'b' | b'c', Some(b'"')) => {
+                    return Some(skip_suffix(text, skip_quoted_string(bytes, at + 1)));
+                }
                 _ => return None,
             };
             let mut hashes = 0usize;
@@ -460,7 +464,7 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
                     && bytes.len() >= i + 1 + hashes
                     && bytes[i + 1..i + 1 + hashes].iter().all(|&h| h == b'#')
                 {
-                    return Some(i + 1 + hashes);
+                    return Some(skip_suffix(text, i + 1 + hashes));
                 }
                 i += 1;
             }
@@ -468,6 +472,10 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+fn skip_suffix(text: &str, end: usize) -> usize {
+    ident_end(text, end).unwrap_or(end)
 }
 
 fn ident_end(text: &str, start: usize) -> Option<usize> {
@@ -711,6 +719,7 @@ mod tests {
             "macro_rules! discard { ($($t:tt)*) => {}; }\n",
             "fn dead() {\n",
             "    discard!('r\"a \\\" } b\", 'r#r\"a \\\" } b\", r#r\"a \\\" } b\");\n",
+            "    discard!('x'r\"a \\\" } b\", \"x\"r\"a \\\" } b\", r#\"x\"#r\"a \\\" } b\");\n",
             "}\n",
             "fn alive() {}\n",
         );
@@ -720,7 +729,7 @@ mod tests {
                 2,
                 SymbolKind::Function
             ),
-            (4, 0)
+            (5, 0)
         );
 
         let unclosed_utf8 = "fn broken() {\n    // café";
