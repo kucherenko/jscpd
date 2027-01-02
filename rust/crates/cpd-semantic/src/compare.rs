@@ -30,11 +30,13 @@
 //!    `checkPermissions` in every plugin), so a name pair has to stay within
 //!    the modules step 1 has linked: a module is the folder right under the
 //!    deepest folder all files of a side share (`notification` in
-//!    `android/notification/…`), and two modules are linked when one of
+//!    `android/notification/…`), descending while one folder holds nearly all
+//!    files of a side, and two modules are linked when one of
 //!    them holds the most of the other's step-1 pairs, so a single stray
 //!    pair links nothing. Two modules step 1 paired nothing in may pair by
 //!    name too. Namesakes in two files that step 1 has linked go first, then
-//!    the most similar.
+//!    the most similar; a name carried by more than [`MAX_CALL_TARGETS`]
+//!    functions on either side is too common to pair outside linked files.
 //!
 //! Tests and code are told apart ([`crate::test_code`]): a test pairs only
 //! with a test and code only with code, in both steps, so a test that calls
@@ -352,22 +354,32 @@ pub fn compare(
             || main_link(kind, mb, ma)
             || !(links.contains_key(&(kind, ma)) || links.contains_key(&(kind, mb)))
     };
-    let mut by_name: FxHashMap<String, [Vec<usize>; 2]> = FxHashMap::default();
+    let mut name_counts: FxHashMap<(bool, String), [usize; 2]> = FxHashMap::default();
+    let mut by_name: FxHashMap<(bool, String), [Vec<usize>; 2]> = FxHashMap::default();
     for (i, item) in items.iter().enumerate() {
-        let key = name_key(&unit(item).name, functions[i].test);
-        if !paired[i] && !key.is_empty() {
-            by_name.entry(key).or_default()[side_of(i)].push(i);
+        let kind = functions[i].test;
+        let key = name_key(&unit(item).name, kind);
+        if key.is_empty() {
+            continue;
+        }
+        name_counts.entry((kind, key.clone())).or_default()[side_of(i)] += 1;
+        if !paired[i] {
+            by_name.entry((kind, key)).or_default()[side_of(i)].push(i);
         }
     }
     let mut by_name: Vec<_> = by_name.into_iter().collect();
     by_name.sort_unstable_by(|x, y| x.0.cmp(&y.0));
-    for (_, [left, right]) in by_name {
+    for (group_key, [left, right]) in by_name {
+        let too_common = name_counts
+            .get(&group_key)
+            .is_some_and(|counts| counts[0] > MAX_CALL_TARGETS || counts[1] > MAX_CALL_TARGETS);
         let mut candidates: Vec<(bool, f32, usize, usize)> = Vec::new();
         for &a in &left {
             for &b in &right {
+                let files = linked_files.contains(&(items[a].file, items[b].file));
                 let counts = functions[a].counted || functions[b].counted;
                 if !counts
-                    || functions[a].test != functions[b].test
+                    || (too_common && !files)
                     || !may_pair(a, b)
                     || related[a].binary_search(&b).is_ok()
                 {
@@ -377,7 +389,6 @@ pub fn compare(
                 let (medium, _) = Level::floors(same_language, &params.thresholds);
                 let similarity = dot(space.row(a), space.row(b));
                 if similarity >= medium {
-                    let files = linked_files.contains(&(items[a].file, items[b].file));
                     candidates.push((files, similarity, a, b));
                 }
             }
@@ -628,7 +639,10 @@ fn goes_by_title(u: &SemanticUnit) -> bool {
 /// under the deepest folder they share, or `""` for a file in that folder
 /// itself. Files that sit higher than the rest, such as a build script next
 /// to `app/src/main/java/<module>/…`, do not pull the shared folder up to
-/// them: they get `""`, and the others their modules below.
+/// them: they get `""`, and the others their modules below. Likewise, when
+/// a single folder holds at least 90% of the active files (e.g. `lucene/`
+/// next to `dev-tools/`) and splits into subfolders, the search descends
+/// into it while minority folders keep their own module name.
 fn modules(files: &[&str]) -> Vec<String> {
     let dirs: Vec<Vec<Component<'_>>> = files
         .iter()
@@ -653,6 +667,7 @@ fn modules(files: &[&str]) -> Vec<String> {
             )
         })
     };
+    let mut names = vec![String::new(); dirs.len()];
     let mut active: Vec<usize> = (0..dirs.len()).collect();
     let mut shared = shared_by(&active);
     loop {
@@ -664,13 +679,37 @@ fn modules(files: &[&str]) -> Vec<String> {
             .filter(|&i| dirs[i].len() > shared)
             .collect();
         let below = shared_by(&deeper);
-        if deeper.len() == active.len() || deeper.len() < 2 || below <= shared {
+        if deeper.len() < active.len() && deeper.len() >= 2 && below > shared {
+            active = deeper;
+            shared = below;
+            continue;
+        }
+        let mut by_child: FxHashMap<&std::ffi::OsStr, Vec<usize>> = FxHashMap::default();
+        for &i in &active {
+            if let Some(c) = dirs[i].get(shared) {
+                by_child.entry(c.as_os_str()).or_default().push(i);
+            }
+        }
+        let dominant = by_child
+            .into_iter()
+            .find(|(_, group)| group.len() < active.len() && group.len() * 10 >= active.len() * 9);
+        let Some((dom_key, dom)) = dominant else {
+            break;
+        };
+        let below = shared_by(&dom);
+        if !dom.iter().any(|&i| dirs[i].len() > below) {
             break;
         }
-        active = deeper;
+        for &i in &active {
+            if let Some(c) = dirs[i].get(shared)
+                && c.as_os_str() != dom_key
+            {
+                names[i] = c.as_os_str().to_string_lossy().into_owned();
+            }
+        }
+        active = dom;
         shared = below;
     }
-    let mut names = vec![String::new(); dirs.len()];
     for i in active {
         if let Some(c) = dirs[i].get(shared) {
             names[i] = c.as_os_str().to_string_lossy().into_owned();
@@ -1407,6 +1446,389 @@ mod tests {
             vec!["", "camera", "nfc"]
         );
         assert_eq!(modules(&["/r/java/x/A.java"]), vec![""]);
+        assert!(modules(&[]).is_empty());
+    }
+
+    #[test]
+    fn modules_descend_while_one_folder_holds_nearly_all_files() {
+        // 9 files under `lucene/` (core, analysis, codecs) + 1 in `dev-tools/`:
+        // 90% in one folder descends into its sub-modules while keeping the
+        // minority folder distinct.
+        let mut files = vec![
+            "/r/lucene/core/A.java",
+            "/r/lucene/core/B.java",
+            "/r/lucene/core/C.java",
+            "/r/lucene/analysis/D.java",
+            "/r/lucene/analysis/E.java",
+            "/r/lucene/analysis/F.java",
+            "/r/lucene/codecs/G.java",
+            "/r/lucene/codecs/H.java",
+            "/r/lucene/codecs/I.java",
+            "/r/dev-tools/Tool.java",
+        ];
+        assert_eq!(
+            modules(&files),
+            vec![
+                "core",
+                "core",
+                "core",
+                "analysis",
+                "analysis",
+                "analysis",
+                "codecs",
+                "codecs",
+                "codecs",
+                "dev-tools",
+            ]
+        );
+
+        // Nested dominant folders (`src/java/` holding >= 90%) descend
+        // repeatedly until sub-modules split below 90%.
+        files.push("/r/lucene/core/J.java");
+        let nested = [
+            "/r/src/java/core/A.java",
+            "/r/src/java/core/B.java",
+            "/r/src/java/core/C.java",
+            "/r/src/java/core/D.java",
+            "/r/src/java/core/E.java",
+            "/r/src/java/analysis/F.java",
+            "/r/src/java/analysis/G.java",
+            "/r/src/java/analysis/H.java",
+            "/r/src/java/codecs/I.java",
+            "/r/websites/Site.java",
+        ];
+        assert_eq!(
+            modules(&nested),
+            vec![
+                "core", "core", "core", "core", "core", "analysis", "analysis", "analysis",
+                "codecs", "websites",
+            ]
+        );
+
+        // Below 90% (8 of 9 = 88.9%) stays at the shared folder.
+        assert_eq!(
+            modules(&[
+                "/r/lucene/core/A.java",
+                "/r/lucene/core/B.java",
+                "/r/lucene/core/C.java",
+                "/r/lucene/core/D.java",
+                "/r/lucene/analysis/E.java",
+                "/r/lucene/analysis/F.java",
+                "/r/lucene/analysis/G.java",
+                "/r/lucene/codecs/H.java",
+                "/r/dev-tools/Tool.java",
+            ]),
+            vec![
+                "lucene",
+                "lucene",
+                "lucene",
+                "lucene",
+                "lucene",
+                "lucene",
+                "lucene",
+                "lucene",
+                "dev-tools",
+            ]
+        );
+
+        // A dominant folder with no subfolders of its own does not descend
+        // (or it would collapse into "" alongside the other files).
+        assert_eq!(
+            modules(&[
+                "/r/a/F1.java",
+                "/r/a/F2.java",
+                "/r/a/F3.java",
+                "/r/a/F4.java",
+                "/r/a/F5.java",
+                "/r/a/F6.java",
+                "/r/a/F7.java",
+                "/r/a/F8.java",
+                "/r/a/F9.java",
+                "/r/b/Other.java",
+            ]),
+            vec!["a", "a", "a", "a", "a", "a", "a", "a", "a", "b"]
+        );
+    }
+
+    #[test]
+    fn a_giant_folder_does_not_merge_its_submodules_for_name_pairing() {
+        // Side 0 has 9 files under `lucene/` (core, codecs) + 1 in `dev-tools/`;
+        // side 1 has 9 files under `src/` (core, codecs) + 1 in `websites/`.
+        // Step 1 links `core` <-> `core` and `codecs` <-> `codecs`, so a
+        // namesake in `lucene/core` and `src/codecs` must stay unpaired.
+        let mut java = Vec::new();
+        let mut csharp = Vec::new();
+        let mut vectors: Vec<(String, Vec<f32>)> = Vec::new();
+
+        for k in 0..4 {
+            let jname = format!("coreFn{k}");
+            let cname = format!("CoreFn{k}");
+            java.push(source(
+                &format!("lucene/core/Core{k}.java"),
+                "java",
+                vec![unit("java", &jname, 1, 9, 60)],
+            ));
+            csharp.push(source(
+                &format!("src/core/Core{k}.cs"),
+                "csharp",
+                vec![unit("csharp", &cname, 1, 9, 60)],
+            ));
+            vectors.push((jname, axis_vec(k, 40, 0.1)));
+            vectors.push((cname, axis_vec(k, 41, 0.1)));
+        }
+        for k in 0..4 {
+            let jname = format!("codecsFn{k}");
+            let cname = format!("CodecsFn{k}");
+            java.push(source(
+                &format!("lucene/codecs/Codec{k}.java"),
+                "java",
+                vec![unit("java", &jname, 1, 9, 60)],
+            ));
+            csharp.push(source(
+                &format!("src/codecs/Codec{k}.cs"),
+                "csharp",
+                vec![unit("csharp", &cname, 1, 9, 60)],
+            ));
+            vectors.push((jname, axis_vec(10 + k, 40, 0.1)));
+            vectors.push((cname, axis_vec(10 + k, 41, 0.1)));
+        }
+
+        // The two misplaced namesakes: one in lucene/core, one in src/codecs.
+        java.push(source(
+            "lucene/core/Extra.java",
+            "java",
+            vec![unit("java", "flushBuffer", 1, 9, 60)],
+        ));
+        csharp.push(source(
+            "src/codecs/Extra.cs",
+            "csharp",
+            vec![unit("csharp", "FlushBuffer", 1, 2, 20)],
+        ));
+        vectors.push(("flushBuffer".to_string(), axis_vec(20, 40, 0.2)));
+        vectors.push(("FlushBuffer".to_string(), axis_vec(20, 41, 0.2)));
+
+        // Minority folders keeping `lucene` and `src` at >= 90%.
+        java.push(source(
+            "dev-tools/Tool.java",
+            "java",
+            vec![unit("java", "toolTask", 1, 9, 60)],
+        ));
+        csharp.push(source(
+            "websites/Site.cs",
+            "csharp",
+            vec![unit("csharp", "siteTask", 1, 9, 60)],
+        ));
+        vectors.push(("toolTask".to_string(), axis_vec(21, 40, 0.1)));
+        vectors.push(("siteTask".to_string(), axis_vec(22, 41, 0.1)));
+
+        let refs: Vec<(&str, Vec<f32>)> = vectors
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.clone()))
+            .collect();
+        let embedder = table(&refs);
+        let sides = [java.as_slice(), csharp.as_slice()];
+        let result = compare(sides, &embedder, &PARAMS).unwrap();
+        let names = pair_names(sides, &result);
+        assert!(
+            !names.iter().any(|&(a, _, _)| a == "flushBuffer"),
+            "namesake across sub-modules must not pair: {names:?}"
+        );
+    }
+
+    #[test]
+    fn common_names_pair_only_between_linked_files() {
+        // `close` appears on more than MAX_CALL_TARGETS (4) functions on side 0,
+        // all inside the same module `core`. Side 1 links `A.cs` to `A.java`
+        // via step 1, and also has an unlinked `Unrelated.cs` with `close`.
+        // `A.java:close` pairs with `A.cs:close`, while `D.java:close` must NOT
+        // pair with `Unrelated.cs:close`. Meanwhile `rareHelper` (<= MAX_CALL_TARGETS)
+        // still pairs across unlinked files in the same module.
+        let mut java = vec![
+            source(
+                "core/A.java",
+                "java",
+                vec![
+                    unit("java", "alphaWork", 1, 9, 60),
+                    with_text(unit("java", "close", 20, 9, 60), "jcloseA body"),
+                ],
+            ),
+            source(
+                "core/B.java",
+                "java",
+                vec![with_text(unit("java", "close", 1, 9, 60), "jcloseB body")],
+            ),
+            source(
+                "core/C.java",
+                "java",
+                vec![with_text(unit("java", "close", 1, 9, 60), "jcloseC body")],
+            ),
+            source(
+                "core/D.java",
+                "java",
+                vec![
+                    with_text(unit("java", "close", 1, 9, 60), "jcloseD body"),
+                    unit("java", "rareHelper", 20, 9, 60),
+                ],
+            ),
+        ];
+        java.extend(fillers("java", "java", "java"));
+        let mut csharp = vec![
+            source(
+                "net/A.cs",
+                "csharp",
+                vec![
+                    unit("csharp", "AlphaWork", 1, 9, 60),
+                    with_text(unit("csharp", "Close", 20, 2, 20), "ccloseA body"),
+                ],
+            ),
+            source(
+                "net/Unrelated.cs",
+                "csharp",
+                vec![
+                    with_text(unit("csharp", "Close", 1, 2, 20), "ccloseU body"),
+                    unit("csharp", "RareHelper", 10, 2, 20),
+                ],
+            ),
+        ];
+        csharp.extend(fillers("python", "csharp", "csharp"));
+        let embedder = table(&[
+            ("alphaWork", axis_vec(0, 2, 0.2)),
+            ("AlphaWork", axis_vec(0, 3, 0.2)),
+            ("jcloseA", axis_vec(4, 2, 0.3)),
+            ("jcloseB", axis_vec(5, 2, 0.1)),
+            ("jcloseC", axis_vec(6, 2, 0.1)),
+            ("jcloseD", axis_vec(7, 2, 0.3)),
+            ("ccloseA", axis_vec(4, 3, 0.3)),
+            ("ccloseU", axis_vec(7, 3, 0.3)),
+            ("rareHelper", axis_vec(8, 2, 0.3)),
+            ("RareHelper", axis_vec(8, 3, 0.3)),
+        ]);
+        let sides = [java.as_slice(), csharp.as_slice()];
+        let result = compare(sides, &embedder, &PARAMS).unwrap();
+        let file_pairs = pair_files(sides, &result);
+        assert!(
+            file_pairs.contains(&("core/A.java".to_string(), "net/A.cs".to_string())),
+            "linked files must pair common name: {file_pairs:?}"
+        );
+        assert!(
+            !result.pairs.iter().any(|p| {
+                let f = result.functions[p.a];
+                sides[f.side][f.source].id == "core/D.java"
+                    && sides[f.side][f.source].units[f.unit].name == "close"
+            }),
+            "common name must not pair across unlinked files: {file_pairs:?}"
+        );
+        assert!(
+            pair_names(sides, &result).contains(&("rareHelper", "RareHelper", MatchedBy::Name)),
+            "rare name may still pair across unlinked files in the same module"
+        );
+    }
+
+    #[test]
+    fn common_name_count_includes_step_1_pairs_and_keeps_tests_apart() {
+        // Side 0 has 2 `parse` functions that pair in step 1 and 2 left
+        // unpaired (4 total > MAX_CALL_TARGETS), so the remaining unpaired
+        // `parse` does not pair with an unlinked file on side 1. Meanwhile
+        // `rareHelper` appears once in code and 4 times in tests: the tests do
+        // not block the code function from pairing across unlinked files.
+        let test = |u: SemanticUnit| SemanticUnit { test: true, ..u };
+        let mut java = vec![
+            source(
+                "core/P1.java",
+                "java",
+                vec![with_text(unit("java", "parse", 1, 9, 60), "jparse1 body")],
+            ),
+            source(
+                "core/P2.java",
+                "java",
+                vec![with_text(unit("java", "parse", 1, 9, 60), "jparse2 body")],
+            ),
+            source(
+                "core/P3.java",
+                "java",
+                vec![with_text(unit("java", "parse", 1, 9, 60), "jparse3 body")],
+            ),
+            source(
+                "core/P4.java",
+                "java",
+                vec![
+                    with_text(unit("java", "parse", 1, 9, 60), "jparse4 body"),
+                    unit("java", "rareHelper", 20, 9, 60),
+                ],
+            ),
+            source(
+                "core/T1.java",
+                "java",
+                vec![
+                    test(with_text(
+                        unit("java", "test_rare_helper", 1, 9, 60),
+                        "trare1 body",
+                    )),
+                    test(with_text(
+                        unit("java", "test_rare_helper", 20, 9, 60),
+                        "trare2 body",
+                    )),
+                    test(with_text(
+                        unit("java", "test_rare_helper", 40, 9, 60),
+                        "trare3 body",
+                    )),
+                    test(with_text(
+                        unit("java", "test_rare_helper", 60, 9, 60),
+                        "trare4 body",
+                    )),
+                ],
+            ),
+        ];
+        java.extend(fillers("java", "java", "java"));
+        let mut csharp = vec![
+            source(
+                "net/P1.cs",
+                "csharp",
+                vec![with_text(unit("csharp", "Parse", 1, 9, 60), "cparse1 body")],
+            ),
+            source(
+                "net/P2.cs",
+                "csharp",
+                vec![with_text(unit("csharp", "Parse", 1, 9, 60), "cparse2 body")],
+            ),
+            source(
+                "net/Other.cs",
+                "csharp",
+                vec![
+                    with_text(unit("csharp", "Parse", 1, 2, 20), "cparseO body"),
+                    unit("csharp", "RareHelper", 10, 2, 20),
+                ],
+            ),
+        ];
+        csharp.extend(fillers("python", "csharp", "csharp"));
+        let embedder = table(&[
+            ("jparse1", axis_vec(0, 2, 0.2)),
+            ("cparse1", axis_vec(0, 3, 0.2)),
+            ("jparse2", axis_vec(1, 2, 0.2)),
+            ("cparse2", axis_vec(1, 3, 0.2)),
+            ("jparse3", axis_vec(4, 2, 0.1)),
+            ("jparse4", axis_vec(5, 2, 0.3)),
+            ("cparseO", axis_vec(5, 3, 0.3)),
+            ("rareHelper", axis_vec(6, 2, 0.3)),
+            ("RareHelper", axis_vec(6, 3, 0.3)),
+            ("trare1", axis_vec(7, 2, 0.1)),
+            ("trare2", axis_vec(8, 2, 0.1)),
+            ("trare3", axis_vec(9, 2, 0.1)),
+            ("trare4", axis_vec(10, 2, 0.1)),
+        ]);
+        let sides = [java.as_slice(), csharp.as_slice()];
+        let result = compare(sides, &embedder, &PARAMS).unwrap();
+        let names = pair_names(sides, &result);
+        assert!(
+            !names
+                .iter()
+                .any(|&(a, _, by)| a == "parse" && by == MatchedBy::Name),
+            "step-1 pairs still count toward common-name limit: {names:?}"
+        );
+        assert!(
+            names.contains(&("rareHelper", "RareHelper", MatchedBy::Name)),
+            "test functions sharing the name must not block code pairing: {names:?}"
+        );
     }
 
     #[test]
