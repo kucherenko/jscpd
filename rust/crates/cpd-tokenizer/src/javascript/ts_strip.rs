@@ -11,12 +11,14 @@
 // properties (`constructor(private x)`), `import x = require()`, `export =`.
 
 use oxc_ast::ast::{
-    Class, ExportDefaultDeclaration, ExportDefaultDeclarationKind, ExportNamedDeclaration,
-    Function, ImportDeclaration, ImportDeclarationSpecifier, ImportOrExportKind, MethodDefinition,
-    Program, PropertyDefinition, TSAsExpression, TSEnumDeclaration, TSExternalModuleDeclaration,
-    TSInterfaceDeclaration, TSNamespaceDeclaration, TSNonNullExpression, TSSatisfiesExpression,
-    TSThisParameter, TSTypeAliasDeclaration, TSTypeAnnotation, TSTypeAssertion,
-    TSTypeParameterDeclaration, TSTypeParameterInstantiation, VariableDeclaration,
+    Class, Declaration, ExportAllDeclaration, ExportDeclaration, ExportDefaultDeclaration,
+    ExportDefaultDeclarationKind, ExportFromDeclaration, ExportNamedDeclaration, Function,
+    ImportDeclaration, ImportDeclarationSpecifier, ImportOrExportKind, MethodDefinition, Program,
+    PropertyDefinition, TSAsExpression, TSEnumDeclaration, TSExternalModuleDeclaration,
+    TSGlobalDeclaration, TSImportEqualsDeclaration, TSIndexSignature, TSInterfaceDeclaration,
+    TSNamespaceDeclaration, TSNamespaceExportDeclaration, TSNonNullExpression,
+    TSSatisfiesExpression, TSThisParameter, TSTypeAliasDeclaration, TSTypeAnnotation,
+    TSTypeAssertion, TSTypeParameterDeclaration, TSTypeParameterInstantiation, VariableDeclaration,
     VariableDeclarator,
 };
 use oxc_ast_visit::{Visit, walk};
@@ -132,6 +134,21 @@ impl Collector<'_> {
     }
 }
 
+fn is_erasable_declaration(decl: &Declaration<'_>) -> bool {
+    match decl {
+        Declaration::TSTypeAliasDeclaration(_)
+        | Declaration::TSInterfaceDeclaration(_)
+        | Declaration::TSGlobalDeclaration(_) => true,
+        Declaration::VariableDeclaration(d) => d.declare,
+        Declaration::FunctionDeclaration(f) => f.declare || f.body.is_none(),
+        Declaration::ClassDeclaration(c) => c.declare,
+        Declaration::TSEnumDeclaration(e) => e.declare,
+        Declaration::TSExternalModuleDeclaration(m) => m.declare,
+        Declaration::TSNamespaceDeclaration(n) => n.declare,
+        Declaration::TSImportEqualsDeclaration(i) => i.import_kind == ImportOrExportKind::Type,
+    }
+}
+
 impl<'a> Visit<'a> for Collector<'_> {
     fn visit_ts_type_annotation(&mut self, it: &TSTypeAnnotation<'a>) {
         // Span starts at the `:` token — dropping it removes the colon too.
@@ -209,6 +226,14 @@ impl<'a> Visit<'a> for Collector<'_> {
         }
     }
 
+    fn visit_export_declaration(&mut self, it: &ExportDeclaration<'a>) {
+        if is_erasable_declaration(&it.declaration) {
+            self.push(it.span.start, it.span.end);
+            return;
+        }
+        walk::walk_export_declaration(self, it);
+    }
+
     fn visit_export_named_declaration(&mut self, it: &ExportNamedDeclaration<'a>) {
         if it.export_kind == ImportOrExportKind::Type {
             self.push(it.span.start, it.span.end);
@@ -222,11 +247,35 @@ impl<'a> Visit<'a> for Collector<'_> {
         walk::walk_export_named_declaration(self, it);
     }
 
+    fn visit_export_from_declaration(&mut self, it: &ExportFromDeclaration<'a>) {
+        if it.export_kind == ImportOrExportKind::Type {
+            self.push(it.span.start, it.span.end);
+            return;
+        }
+        for specifier in &it.specifiers {
+            if specifier.export_kind == ImportOrExportKind::Type {
+                self.push(specifier.span.start, specifier.span.end);
+            }
+        }
+        walk::walk_export_from_declaration(self, it);
+    }
+
+    fn visit_export_all_declaration(&mut self, it: &ExportAllDeclaration<'a>) {
+        if it.export_kind == ImportOrExportKind::Type {
+            self.push(it.span.start, it.span.end);
+            return;
+        }
+        walk::walk_export_all_declaration(self, it);
+    }
+
     fn visit_export_default_declaration(&mut self, it: &ExportDefaultDeclaration<'a>) {
-        if matches!(
-            it.declaration,
-            ExportDefaultDeclarationKind::TSInterfaceDeclaration(_)
-        ) {
+        let erasable = match &it.declaration {
+            ExportDefaultDeclarationKind::TSInterfaceDeclaration(_) => true,
+            ExportDefaultDeclarationKind::FunctionDeclaration(f) => f.declare || f.body.is_none(),
+            ExportDefaultDeclarationKind::ClassDeclaration(c) => c.declare,
+            _ => false,
+        };
+        if erasable {
             self.push(it.span.start, it.span.end);
             return;
         }
@@ -368,6 +417,24 @@ impl<'a> Visit<'a> for Collector<'_> {
         // Non-declare namespace: keep the header (runtime semantics) but
         // still strip annotations inside the body.
         walk::walk_ts_namespace_declaration(self, it);
+    }
+
+    fn visit_ts_global_declaration(&mut self, it: &TSGlobalDeclaration<'a>) {
+        self.push(it.span.start, it.span.end);
+    }
+
+    fn visit_ts_import_equals_declaration(&mut self, it: &TSImportEqualsDeclaration<'a>) {
+        if it.import_kind == ImportOrExportKind::Type {
+            self.push(it.span.start, it.span.end);
+        }
+    }
+
+    fn visit_ts_namespace_export_declaration(&mut self, it: &TSNamespaceExportDeclaration<'a>) {
+        self.push(it.span.start, it.span.end);
+    }
+
+    fn visit_ts_index_signature(&mut self, it: &TSIndexSignature<'a>) {
+        self.push(it.span.start, it.span.end);
     }
 }
 
@@ -557,6 +624,60 @@ mod tests {
             plain,
             js_hashes("const x = 5;"),
             "default path must not strip"
+        );
+    }
+
+    #[test]
+    fn strips_exported_type_and_ambient_declarations() {
+        assert_ts_matches_js(
+            "export interface Totals { sum: number }\nexport type Mode = 'a' | 'b';\nexport function run(x: number): number { return x; }",
+            "export function run(x) { return x; }",
+        );
+        assert_ts_matches_js(
+            "export function parse(s: string): number;\nexport function parse(s: unknown) { return Number(s); }",
+            "export function parse(s) { return Number(s); }",
+        );
+        assert_ts_matches_js(
+            "export declare const VERSION: string;\nexport declare function init(): void;\nexport declare class Client {}\nexport declare enum Kind { A }\nexport declare namespace Api { const x: number; }\nexport const ok = 1;",
+            "export const ok = 1;",
+        );
+        assert_ts_matches_js(
+            "export default function parse(s: string): number;\nexport default function parse(s: unknown) { return Number(s); }",
+            "export default function parse(s) { return Number(s); }",
+        );
+        assert_ts_matches_js(
+            "export abstract class Base { abstract go(): void; run() { return 1; } }",
+            "export class Base { run() { return 1; } }",
+        );
+    }
+
+    #[test]
+    fn strips_type_re_exports_and_star_type_exports() {
+        assert_ts_matches_js(
+            "export type { A, B as C } from './types';\nexport type * from './more';\nexport type * as All from './all';\nexport * from './values';\nconst x = 1;",
+            "export * from './values';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { value, type OnlyType } from './mod';\nconst x = 1;",
+            "export { value, } from './mod';\nconst x = 1;",
+        );
+    }
+
+    #[test]
+    fn strips_global_namespace_export_type_import_equals_and_index_signatures() {
+        assert_ts_matches_js(
+            "declare global { interface Window { app: string; } }\nexport as namespace MyLib;\nimport type Foo = require('./foo');\nclass Box { [key: string]: unknown; count = 0; }",
+            "class Box { count = 0; }",
+        );
+        // Non-type `import x = require(...)` has runtime semantics and stays intact.
+        let opts = TokenizeOptions::new(Mode::Mild);
+        let runtime_import = "import mod = require('./mod');\nconst x = mod;";
+        assert_eq!(
+            ts_hashes(runtime_import, "typescript"),
+            tokenize_to_detection("typescript", runtime_import, &opts)
+                .into_iter()
+                .map(|t| t.hash)
+                .collect::<Vec<_>>(),
         );
     }
 }
