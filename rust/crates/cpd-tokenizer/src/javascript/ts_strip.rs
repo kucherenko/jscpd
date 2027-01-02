@@ -134,6 +134,36 @@ impl Collector<'_> {
     }
 }
 
+/// Find the byte offset of the `,` separator in `[start, end)`, skipping
+/// whitespace and JS comments (`//...`, `/*...*/`), stopping at `}`.
+fn find_comma_in(source: &str, start: u32, end: u32) -> Option<u32> {
+    let bytes = source.as_bytes();
+    let mut i = start as usize;
+    let limit = (end as usize).min(bytes.len());
+    while i < limit {
+        match bytes[i] {
+            b',' => return Some(i as u32),
+            b'}' => return None,
+            b if b.is_ascii_whitespace() => i += 1,
+            b'/' if i + 1 < limit && bytes[i + 1] == b'/' => {
+                i += 2;
+                while i < limit && bytes[i] != b'\n' && bytes[i] != b'\r' {
+                    i += 1;
+                }
+            }
+            b'/' if i + 1 < limit && bytes[i + 1] == b'*' => {
+                i += 2;
+                while i + 1 < limit && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i = (i + 2).min(limit);
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn is_erasable_declaration(decl: &Declaration<'_>) -> bool {
     match decl {
         Declaration::TSTypeAliasDeclaration(_)
@@ -252,9 +282,38 @@ impl<'a> Visit<'a> for Collector<'_> {
             self.push(it.span.start, it.span.end);
             return;
         }
-        for specifier in &it.specifiers {
-            if specifier.export_kind == ImportOrExportKind::Type {
-                self.push(specifier.span.start, specifier.span.end);
+        let last_kept = it
+            .specifiers
+            .iter()
+            .rposition(|s| s.export_kind != ImportOrExportKind::Type);
+        let trailing_comma = it
+            .specifiers
+            .last()
+            .and_then(|last| find_comma_in(self.source, last.span.end, it.span.end));
+        for (i, specifier) in it.specifiers.iter().enumerate() {
+            if specifier.export_kind != ImportOrExportKind::Type {
+                continue;
+            }
+            self.push(specifier.span.start, specifier.span.end);
+            // Erase the following comma normally, or the preceding comma for
+            // trailing type specifiers when the list has no trailing comma.
+            let comma = if trailing_comma.is_none() && last_kept.is_some_and(|k| i > k) {
+                find_comma_in(
+                    self.source,
+                    it.specifiers[i - 1].span.end,
+                    specifier.span.start,
+                )
+            } else if i + 1 < it.specifiers.len() {
+                find_comma_in(
+                    self.source,
+                    specifier.span.end,
+                    it.specifiers[i + 1].span.start,
+                )
+            } else {
+                trailing_comma
+            };
+            if let Some(pos) = comma {
+                self.push(pos, pos + 1);
             }
         }
         walk::walk_export_from_declaration(self, it);
@@ -659,7 +718,51 @@ mod tests {
         );
         assert_ts_matches_js(
             "export { value, type OnlyType } from './mod';\nconst x = 1;",
-            "export { value, } from './mod';\nconst x = 1;",
+            "export { value } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { type OnlyType, value } from './mod';\nconst x = 1;",
+            "export { value } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a, type T, b } from './mod';\nconst x = 1;",
+            "export { a, b } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { type T1, type T2, a } from './mod';\nconst x = 1;",
+            "export { a } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a, type T1, type T2, b } from './mod';\nconst x = 1;",
+            "export { a, b } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a, type T1, type T2 } from './mod';\nconst x = 1;",
+            "export { a } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a, type T, } from './mod';\nconst x = 1;",
+            "export { a, } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a, type T1, type T2, } from './mod';\nconst x = 1;",
+            "export { a, } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { type T /* , */, a } from './mod';\nconst x = 1;",
+            "export { /* , */ a } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { a /* , */, type T } from './mod';\nconst x = 1;",
+            "export { a /* , */ } from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { type T1, type T2 } from './mod';\nconst x = 1;",
+            "export {} from './mod';\nconst x = 1;",
+        );
+        assert_ts_matches_js(
+            "export { type T1, type T2, } from './mod';\nconst x = 1;",
+            "export {} from './mod';\nconst x = 1;",
         );
     }
 

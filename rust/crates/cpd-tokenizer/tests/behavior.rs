@@ -833,7 +833,15 @@ fn a_type_only_re_export_vanishes_from_stripped_typescript() {
     assert_twins("export type * as Types from './t';\nrun();\n", "run();\n");
     assert_twins(
         "export { a, type T } from './t';\nrun();\n",
-        "export { a, } from './t';\nrun();\n",
+        "export { a } from './t';\nrun();\n",
+    );
+    assert_twins(
+        "export { type T, a } from './t';\nrun();\n",
+        "export { a } from './t';\nrun();\n",
+    );
+    assert_twins(
+        "export { a, type T, b } from './t';\nrun();\n",
+        "export { a, b } from './t';\nrun();\n",
     );
     assert_twins(
         "export interface Shape { x: number }\nexport type Id = string;\nrun();\n",
