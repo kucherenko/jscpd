@@ -1250,6 +1250,9 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "newOnly",
     "baselineFromRef",
     "blame",
+    "summary",
+    "summaryTop",
+    "summaryBy",
     "noGitignore",
     "followSymlinks",
     "noSymlinks",
@@ -1297,8 +1300,11 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
+    "fail-on-empty",
     "new-only",
     "baseline-from-ref",
+    "summary-top",
+    "summary-by",
     "history",
     "historySince",
     "historyEvery",
@@ -3246,34 +3252,10 @@ mod tests {
             .collect()
     }
 
-    /// The summary keys and the kebab spelling of `failOnEmpty` are applied
-    /// from the config file, yet `KNOWN_CONFIG_FIELDS` lacks them.
-    const KEYS_WRONGLY_WARNED: [&str; 6] = [
-        "fail-on-empty",
-        "summary",
-        "summary-top",
-        "summaryTop",
-        "summary-by",
-        "summaryBy",
-    ];
-
     #[test]
     fn every_key_the_config_file_reads_is_not_warned_about_as_unknown() {
         // A key added to `ConfigFile` but not to `KNOWN_CONFIG_FIELDS` is
         // applied and still reported as an "unknown field".
-        let warned: Vec<&str> = keys_warned_about_as_unknown()
-            .into_iter()
-            .filter(|key| !KEYS_WRONGLY_WARNED.contains(key))
-            .collect();
-        assert!(
-            warned.is_empty(),
-            "read from the config but warned about as unknown: {warned:?}"
-        );
-    }
-
-    #[test]
-    #[ignore = "known bug: summary, summaryTop, summaryBy and fail-on-empty are applied from the config but warned about as unknown fields"]
-    fn summary_keys_in_the_config_are_not_warned_about_as_unknown() {
         assert_eq!(keys_warned_about_as_unknown(), Vec::<&str>::new());
     }
 

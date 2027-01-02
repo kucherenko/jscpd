@@ -46,7 +46,7 @@ use cpd_semantic::search::{
     Embedder, SemanticParams, SourceVectors, UnitSource, find_semantic_matches, pair_embedded,
 };
 use cpd_semantic::{SemanticOptions, UnitReader};
-use cpd_similarity::{Coverage, FormSource, SimilarityIndex, discount_token_lines};
+use cpd_similarity::{Coverage, FormSource, SimilarityIndex, discount_token_clones};
 use cpd_tokenizer::tokenizer::{
     TokenMap, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
     tokenize_to_detection_maps,
@@ -667,7 +667,7 @@ impl Project {
         }
         clones.retain(|clone| kinds.matches(clone));
         // A line that a token clone reports counts once, as in a report.
-        discount_token_lines(&mut clones);
+        discount_token_clones(&mut clones);
         // Biggest first, so every `limit` keeps the clones that matter
         // most; detection emits them in path order.
         clones.sort_by(|a, b| {

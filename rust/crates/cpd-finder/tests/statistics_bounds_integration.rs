@@ -101,3 +101,60 @@ fn duplicated_share_never_exceeds_one_hundred_percent() {
         assert!(row.percentage <= 100.0, "{format}: {}%", row.percentage);
     }
 }
+
+#[test]
+fn a_similarity_pair_adds_only_the_tokens_no_other_clone_holds() {
+    // Three copies of a function, two of them with a line of their own: the
+    // token clones hold the code around it, the pairs hold it again.
+    let dir = temp_dir("stats-bounds", "similarity");
+    let body: Vec<String> = (0..12)
+        .map(|i| format!("  const v{i} = read(input[{i}], rate) * {i};"))
+        .collect();
+    for (name, extra) in [("a.js", None), ("b.js", Some(4)), ("c.js", Some(8))] {
+        let mut lines = body.clone();
+        if let Some(at) = extra {
+            lines.insert(
+                at,
+                format!("  if (!ready({at})) throw new Error('not ready');"),
+            );
+        }
+        let source = format!("function f(input, rate) {{\n{}\n}}\n", lines.join("\n"));
+        std::fs::write(dir.join(name), source).unwrap();
+    }
+    let scan = |similarity| {
+        run(&RunConfig {
+            paths: vec![dir.clone()],
+            min_tokens: 30,
+            min_lines: 2,
+            no_gitignore: true,
+            similarity,
+            ..Default::default()
+        })
+        .unwrap()
+    };
+    let (plain, with_pairs) = (scan(None), scan(Some(0.7)));
+    let pairs: Vec<_> = with_pairs
+        .clones
+        .iter()
+        .filter(|c| c.structure.is_some())
+        .collect();
+    assert!(!pairs.is_empty(), "{:?}", with_pairs.clones);
+    for pair in &pairs {
+        assert!(
+            pair.matched_tokens() < u64::from(pair.token_count),
+            "{pair:?}"
+        );
+    }
+
+    let total = &with_pairs.statistics.total;
+    let added: u64 = pairs.iter().map(|c| c.matched_tokens()).sum();
+    assert_eq!(
+        total.duplicated_tokens,
+        plain.statistics.total.duplicated_tokens + added
+    );
+    assert!(
+        total.percentage_tokens <= 100.0,
+        "{}%",
+        total.percentage_tokens
+    );
+}

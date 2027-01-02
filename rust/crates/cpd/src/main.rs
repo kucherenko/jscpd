@@ -896,7 +896,7 @@ fn detect_and_report(
         changed.retain(&mut clones);
         changed.retain(&mut similar);
         // A line only the dropped token clones held counts again.
-        cpd_similarity::discount_token_lines(&mut clones);
+        cpd_similarity::discount_token_clones(&mut clones);
         statistics = cpd_finder::statistics::compute(&run_result.sources, &clones);
         cpd_reporter::baseline::apply_to_stats(&clones, &mut statistics);
     }

@@ -22,7 +22,7 @@ Run from the root to catch cross-package clones. Run per package when you want a
 jscpd packages --skip-isolated "packages/a|packages/b"   # Found 0 clones.
 ```
 
-In a config file the groups are nested arrays: `"skipIsolated": [["packages/a", "packages/b"]]`. A relative folder is resolved against the folder of a file passed with `--config`. In a config file that jscpd finds itself, also one in `.config/`, it is resolved against the working directory.
+In a config file the groups are nested arrays: `"skipIsolated": [["packages/a", "packages/b"]]`. A relative folder is resolved against the folder of a file passed with `--config`, or against the working directory when it is not there. In a config file that jscpd finds itself, also one in `.config/`, it is resolved against the working directory.
 
 ## Large monorepos and memory limits
 

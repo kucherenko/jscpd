@@ -182,7 +182,6 @@ fn a_tsconfig_paths_alias_reaches_its_target_even_through_extends() {
 /// TypeScript appends `.json` to an `extends` that does not end in it, so
 /// `./tsconfig.base` names `tsconfig.base.json`.
 #[test]
-#[ignore = "known bug: an extends like `./tsconfig.base` is taken to have the extension `base` and is not found"]
 fn a_dotted_extends_without_json_is_followed() {
     let report = scan(&[
         (
@@ -197,6 +196,28 @@ fn a_dotted_extends_without_json_is_followed() {
         ("lib/helper.ts", "export function helper() {}\n"),
     ]);
     assert_file_used(&report, "lib/helper.ts");
+}
+
+/// `extends` merges `compilerOptions` one by one, so inherited `paths` start
+/// at the `baseUrl` of the project.
+#[test]
+fn a_base_url_of_the_project_moves_the_paths_of_the_config_it_extends() {
+    let report = scan(&[
+        (
+            "tsconfig.base.json",
+            "{ \"compilerOptions\": { \"paths\": { \"@lib/*\": [\"./lib/*\"] } } }\n",
+        ),
+        (
+            "tsconfig.json",
+            "{ \"extends\": \"./tsconfig.base.json\", \"compilerOptions\": { \"baseUrl\": \"./src\" } }\n",
+        ),
+        (
+            "src/index.ts",
+            "import { helper } from '@lib/helper';\nhelper();\n",
+        ),
+        ("src/lib/helper.ts", "export function helper() {}\n"),
+    ]);
+    assert_file_used(&report, "src/lib/helper.ts");
 }
 
 #[test]

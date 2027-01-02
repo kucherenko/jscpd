@@ -10,7 +10,7 @@ use cpd_core::detect::{
 use cpd_core::models::{
     CpdClone, DetectionToken, KindFilter, SourceFile, SourceStats, Statistics, covered_lines,
 };
-use cpd_similarity::{Form, FormSource, Names, discount_token_lines, find_similar};
+use cpd_similarity::{Form, FormSource, Names, discount_token_clones, find_similar};
 use cpd_tokenizer::tokenizer::{
     Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
     tokenize_to_detection_maps,
@@ -331,7 +331,7 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
         similar.retain(asked);
     }
     // A line that a token clone reports counts once.
-    discount_token_lines(&mut clones);
+    discount_token_clones(&mut clones);
 
     // 5. Compute statistics.
     let statistics = statistics::compute(&source_files, &clones);
