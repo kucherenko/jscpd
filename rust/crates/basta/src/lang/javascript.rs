@@ -1050,7 +1050,10 @@ fn read_extends(
         return None;
     }
     let mut target = normalize(&config_dir.join(specifier));
-    if target.extension().is_none() {
+    // `./tsconfig.base` has an extension of its own, so asking for one says
+    // nothing. TypeScript takes the name as written when that file exists and
+    // adds `.json` when it does not.
+    if !target.is_file() && target.extension().is_none_or(|e| e != "json") {
         target = append_extension(&target, "json");
     }
     if !seen.insert(target.clone()) {
@@ -4158,6 +4161,44 @@ mod tests {
             aliases[0].scope, package,
             "but it applies to the package that extended it"
         );
+    }
+
+    #[test]
+    fn an_extends_names_the_file_it_spells_before_the_one_with_json_added() {
+        let tree = TempTree::new("extends-suffix");
+        tree.write(
+            "base.jsonc",
+            r#"{"compilerOptions": {"paths": {"@c/*": ["./jsonc/*"]}}}"#,
+        )
+        .write(
+            "tsconfig.base.json",
+            r#"{"compilerOptions": {"paths": {"@d/*": ["./dotted/*"]}}}"#,
+        )
+        .write(
+            "shared",
+            r#"{"compilerOptions": {"paths": {"@s/*": ["./bare/*"]}}}"#,
+        )
+        .write("shared.json", "{}")
+        .write("config/.keep", "")
+        .write(
+            "config.json",
+            r#"{"compilerOptions": {"paths": {"@f/*": ["./folder/*"]}}}"#,
+        );
+        for (extends, target) in [
+            ("./base.jsonc", "jsonc"),
+            ("./tsconfig.base", "dotted"),
+            ("./tsconfig.base.json", "dotted"),
+            ("./shared", "bare"),
+            ("./config", "folder"),
+        ] {
+            let aliases = tsconfig_aliases(tree.path(), &format!(r#"{{"extends": "{extends}"}}"#));
+            assert_eq!(aliases.len(), 1, "{extends}: got {aliases:?}");
+            assert_eq!(
+                aliases[0].targets,
+                vec![tree.path().join(target)],
+                "{extends}"
+            );
+        }
     }
 
     #[test]

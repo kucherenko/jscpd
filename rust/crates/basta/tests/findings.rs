@@ -182,7 +182,6 @@ fn a_tsconfig_paths_alias_reaches_its_target_even_through_extends() {
 /// TypeScript appends `.json` to an `extends` that does not end in it, so
 /// `./tsconfig.base` names `tsconfig.base.json`.
 #[test]
-#[ignore = "known bug: an extends like `./tsconfig.base` is taken to have the extension `base` and is not found"]
 fn a_dotted_extends_without_json_is_followed() {
     let report = scan(&[
         (

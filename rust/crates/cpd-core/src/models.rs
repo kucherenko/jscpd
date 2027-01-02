@@ -257,6 +257,12 @@ pub struct CpdClone {
     /// from the fragment's span.
     #[serde(skip)]
     pub unmatched_lines: [u32; 2],
+    /// Tokens of each fragment that other clones already count, for
+    /// `fragment_a` and `fragment_b` in that order: a `--similarity` pair
+    /// holds the token clones inside its functions. Statistics subtract them
+    /// from `token_count`, a report of the clone itself does not.
+    #[serde(skip)]
+    pub held_tokens: [u32; 2],
     /// True for a part of a clone that consistent name matching
     /// (`--ignore-identifiers`) cut where a name stood for two, other than
     /// the first part: a gap merge must not join it to the part before it.
@@ -314,13 +320,20 @@ impl CpdClone {
     /// but does not duplicate — gap-merge lines, host-language lines between
     /// two embedded blocks — is already in `unmatched_lines`.
     pub fn fragment_lines(&self, index: usize) -> u64 {
-        let fragment = if index == 0 {
-            &self.fragment_a
-        } else {
-            &self.fragment_b
-        };
-        let span = fragment.end.line.saturating_sub(fragment.start.line) + 1;
-        span.saturating_sub(self.unmatched_lines[index]) as u64
+        self.fragment_span(index)
+            .saturating_sub(u64::from(self.unmatched_lines[index]))
+    }
+
+    /// Duplicated tokens this clone adds to the statistics, the counterpart
+    /// of [`matched_lines`](Self::matched_lines).
+    pub fn matched_tokens(&self) -> u64 {
+        self.fragment_tokens(0)
+    }
+
+    /// Tokens one fragment adds to the statistics, 0 is A and 1 is B, the
+    /// counterpart of [`fragment_lines`](Self::fragment_lines).
+    pub fn fragment_tokens(&self, index: usize) -> u64 {
+        u64::from(self.token_count.saturating_sub(self.held_tokens[index]))
     }
 
     /// Lines a report shows for this clone on its own: [`matched_lines`],
@@ -330,16 +343,26 @@ impl CpdClone {
     ///
     /// [`matched_lines`]: Self::matched_lines
     pub fn reported_lines(&self) -> u64 {
+        self.reported_fragment_lines(0)
+    }
+
+    /// [`reported_lines`](Self::reported_lines) of one fragment, 0 is A and
+    /// 1 is B.
+    pub fn reported_fragment_lines(&self, index: usize) -> u64 {
         if self.similarity_method == Some(SimilarityMethod::Ast) {
-            let span = self
-                .fragment_a
-                .end
-                .line
-                .saturating_sub(self.fragment_a.start.line)
-                + 1;
-            return u64::from(span);
+            return self.fragment_span(index);
         }
-        self.matched_lines()
+        self.fragment_lines(index)
+    }
+
+    /// The lines from the first to the last of one fragment, both included.
+    fn fragment_span(&self, index: usize) -> u64 {
+        let fragment = if index == 0 {
+            &self.fragment_a
+        } else {
+            &self.fragment_b
+        };
+        u64::from(fragment.end.line.saturating_sub(fragment.start.line) + 1)
     }
 
     /// An exact clone with no baseline, similarity or gap metadata.
@@ -360,6 +383,7 @@ impl CpdClone {
             similarity_method: None,
             structure: None,
             unmatched_lines: [0, 0],
+            held_tokens: [0, 0],
             after_cut: false,
         }
     }
