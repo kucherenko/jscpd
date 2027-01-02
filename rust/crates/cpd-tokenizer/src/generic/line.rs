@@ -15,6 +15,8 @@ pub(super) struct LineReader<'s> {
     in_block_comment: bool,
     /// In a style sheet, whether the cursor is in the value of a declaration.
     in_value: Option<bool>,
+    /// What escapes a quote in a string on one line.
+    escape: Option<char>,
     /// Whether a `'` can start a lifetime.
     has_lifetimes: bool,
     /// In Blood, the byte ranges of the strings from here on.
@@ -30,6 +32,11 @@ impl<'s> LineReader<'s> {
             style: CommentStyle::of(format),
             in_block_comment: false,
             in_value: has_hex_colors(format).then_some(false),
+            escape: match format {
+                "eiffel" => Some('%'),
+                "vhdl" => None,
+                _ => Some('\\'),
+            },
             has_lifetimes: format == "rust",
             strings: match format {
                 "blood" => blood::strings(source),
@@ -82,7 +89,13 @@ impl<'s> LineReader<'s> {
             {
                 cursor.take(cursor.kind(TokenKind::Identifier), 1 + name.chars().count());
             } else if ch == '"' || ch == '\'' {
-                cursor.take_string(text_end.map_or(line.len(), |end| end - line_offset as usize));
+                let limit = text_end.map_or(line.len(), |end| end - line_offset as usize);
+                cursor.take_string(limit, self.escape);
+            } else if ch == '\\'
+                && self.style == CommentStyle::Vhdl
+                && let Some(len) = cursor.extended_identifier_len()
+            {
+                cursor.take(cursor.kind(TokenKind::Identifier), len);
             } else if ch.is_whitespace() {
                 cursor.take_while(cursor.kind(TokenKind::Whitespace), char::is_whitespace);
             } else if ch.is_ascii_digit() {

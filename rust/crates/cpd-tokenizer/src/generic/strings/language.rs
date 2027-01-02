@@ -13,6 +13,7 @@ pub(super) enum Language {
     Kotlin,
     Swift,
     Scala,
+    GraphQl,
     Groovy,
     Dart,
 }
@@ -29,6 +30,7 @@ impl Language {
             "kotlin" => Self::Kotlin,
             "swift" => Self::Swift,
             "scala" => Self::Scala,
+            "graphql" => Self::GraphQl,
             "groovy" => Self::Groovy,
             "dart" => Self::Dart,
             _ => return None,
@@ -78,7 +80,7 @@ impl Language {
         let text = match self {
             Self::Go if quote == b'`' => raw,
             Self::Go => plain,
-            Self::Java => long,
+            Self::Java | Self::GraphQl => long,
             Self::Rust => {
                 let hashes = run_back(before, b'#');
                 match has_prefix(&before[..before.len() - hashes], &["r", "br", "cr"]) {

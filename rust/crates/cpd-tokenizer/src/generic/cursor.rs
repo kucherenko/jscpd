@@ -101,9 +101,9 @@ impl<'a> LineCursor<'a> {
     }
 
     /// A quoted string up to and including its closing quote, or to the end
-    /// of the line when it has none, but not past the column `limit`. A
-    /// backslash escapes the character after it.
-    pub(super) fn take_string(&mut self, limit: usize) {
+    /// of the line when it has none, but not past the column `limit`. The
+    /// character after an `escape` does not close it.
+    pub(super) fn take_string(&mut self, limit: usize, escape: Option<char>) {
         let (start, start_col) = (self.at, self.col);
         let quote = self.peek(0);
         self.advance();
@@ -114,7 +114,7 @@ impl<'a> LineCursor<'a> {
             if Some(c) == quote {
                 break;
             }
-            if c == '\\' && (self.col as usize) < limit {
+            if Some(c) == escape && (self.col as usize) < limit {
                 self.advance();
             }
         }
@@ -165,6 +165,13 @@ impl<'a> LineCursor<'a> {
         let is_name = |c: char| c.is_alphanumeric() || c == '_';
         let (name, after) = rest.split_at(rest.find(|c| !is_name(c)).unwrap_or(rest.len()));
         (!name.is_empty() && !after.starts_with('\'')).then_some(name)
+    }
+
+    /// The length of the identifier of VHDL at the cursor, which sits on a
+    /// backslash: `\a--b\` may hold any character.
+    pub(super) fn extended_identifier_len(&self) -> Option<usize> {
+        let mut name = self.chars[self.at + 1..].iter();
+        name.position(|&(_, c)| c == '\\').map(|len| len + 2)
     }
 
     /// Emit `text`, a string that starts at the cursor and may go on over

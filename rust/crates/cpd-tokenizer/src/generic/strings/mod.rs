@@ -96,6 +96,7 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
         let len = match rest[0] {
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, language.nests_comments()),
+            b'#' if language == Language::GraphQl => rest.iter().position(|&b| b == b'\n'),
             // A character may hold more than one, as `'R"('`.
             b'\'' if is_c => Some(line_string_len(rest)),
             b'0'..=b'9' if is_c && has_prefix(&text[..at], &[""]) => Some(number_len(rest)),
@@ -127,7 +128,7 @@ enum Open<'a> {
 #[cfg(test)]
 mod tests {
     use super::long_strings;
-    use crate::generic::testing::found;
+    use crate::generic::testing::{comment_lines, found};
     use crate::generic::tokenize_generic;
     use cpd_core::models::TokenKind;
 
@@ -236,6 +237,15 @@ mod tests {
                 "{format}: {source}"
             );
         }
+    }
+
+    #[test]
+    fn a_heading_in_a_description_of_graphql_is_no_comment() {
+        let text = "\"\"\"\n# Users \\\"\"\"\nsrc/*\n\"\"\"";
+        let source = format!("# a \"\"\" b\n{text}\ntype A {{ b: Int }} # c\n{text}\n");
+        assert_eq!(found(&source, "graphql"), [text; 2]);
+        assert_eq!(comment_lines(&source, "graphql"), [1, 6]);
+        assert_eq!(found("\"\"\"\n# a\n", "graphql"), [""; 0]);
     }
 
     #[test]
