@@ -1,0 +1,1 @@
+{ "extends": "./config/shared.json", "compilerOptions": { "paths": { "@lib/*": ["./lib/*"] } } }
