@@ -73,8 +73,11 @@ impl<'s> LineReader<'s> {
                 cursor.take(cursor.kind(TokenKind::Comment), 2);
                 self.in_block_comment = true;
             } else if text_end.is_none() && self.style.opens_line_comment(&cursor) {
-                cursor.take_rest(cursor.kind(TokenKind::Comment));
-                break;
+                // A comment of PHP ends before the `?>` that ends the code.
+                let html = self.long_strings.peek();
+                let html = html.filter(|_| self.style == CommentStyle::Php);
+                let limit = html.map_or(line.len(), |html| html.start - line_offset as usize);
+                cursor.take_rest(cursor.kind(TokenKind::Comment), limit);
             } else if ch == '\''
                 && self.has_lifetimes
                 && text_end.is_none()

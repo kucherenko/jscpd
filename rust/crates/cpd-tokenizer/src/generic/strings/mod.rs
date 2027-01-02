@@ -10,12 +10,16 @@
 //! C#, and an expression may hold strings again. These count as a part of the
 //! string around them, so a comment in an expression is read as code.
 //!
+//! A heredoc is such a string too, and so is the HTML around the code of a PHP
+//! file (`php`).
+//!
 //! `language` says which strings a language has, `text` how each goes on. The
 //! address in `url(https://a.b/*.png)` of a style sheet is such a string too,
 //! without quotes (`urls`).
 
 mod language;
 mod lexemes;
+mod php;
 mod text;
 mod urls;
 
@@ -24,10 +28,10 @@ use std::ops::Range;
 use language::Language;
 pub(super) use lexemes::is_word;
 use lexemes::{
-    char_len, comment_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
-    quoted_name_len,
+    char_len, comment_len, format_len, has_prefix, heredoc_name, line_comment_len, line_string_len,
+    number_len, quoted_name_len,
 };
-use text::{Step, Text};
+use text::{Step, Text, template_step};
 use urls::unquoted_urls;
 
 /// The byte ranges of the strings of `source` in which no comment starts, in
@@ -38,6 +42,9 @@ use urls::unquoted_urls;
 pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     if matches!(format, "css" | "less" | "scss") {
         return unquoted_urls(source, format != "css");
+    }
+    if format == "php" {
+        return php::texts(source);
     }
     let mut found = Vec::new();
     let Some(language) = Language::of(format) else {
@@ -74,6 +81,29 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             }
             continue;
         }
+        if let Some(&Open::Heredoc(name, start)) = open.last() {
+            // Its name ends it only on a line that holds nothing else.
+            if text[at - 1] == b'\n' {
+                let line = rest.split(|&b| b == b'\n').next().unwrap_or(rest);
+                if line.trim_ascii() == name {
+                    at += line.trim_ascii_end().len();
+                    open.pop();
+                    if open.is_empty() {
+                        found.push(start..at);
+                    }
+                    continue;
+                }
+            }
+            match template_step(rest) {
+                Step::Expression(len) => {
+                    at += len;
+                    open.push(Open::Expression(0));
+                }
+                Step::Text(len) | Step::Close(len) => at += len,
+                Step::Cut => at += 1,
+            }
+            continue;
+        }
         if let Some(Open::Expression(brackets)) = open.last_mut() {
             if is_csharp && *brackets == 0 && rest[0] == b':' {
                 at += format_len(rest);
@@ -94,6 +124,13 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             }
         }
         let len = match rest[0] {
+            b'#' if language == Language::Hcl => rest.iter().position(|&b| b == b'\n'),
+            b'<' if language == Language::Hcl
+                && let Some(name) = heredoc_name(rest, "<<") =>
+            {
+                open.push(Open::Heredoc(name, at));
+                rest.iter().position(|&b| b == b'\n').map(|end| end + 1)
+            }
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, language.nests_comments()),
             // A character may hold more than one, as `'R"('`.
@@ -119,6 +156,8 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
 enum Open<'a> {
     /// A string, with where its quote stands and whether it is one to report.
     String(Text<'a>, usize, bool),
+    /// A heredoc of HCL, with its name and where it starts.
+    Heredoc(&'a [u8], usize),
     /// An expression in the string before it, with the number of brackets
     /// open in it.
     Expression(usize),
@@ -178,6 +217,31 @@ mod tests {
         ("dart", "r\"\"\"\nlib/* ${ \\\"\"\""),
     ];
 
+    #[test]
+    fn a_heredoc_of_hcl_ends_with_its_name_alone_on_a_line() {
+        for text in [
+            "<<EOF\nrm -rf /tmp/* # \"a\nEOF",
+            "<<-EOF\n  cat <<E > a\n  E\n  it's ${f(\"b\")} https://a.b\n  EOF a\n  EOF",
+            "<<MY-DOC\n# a\nMY\nMY-DOC",
+            "<<A\n${join(\"\", [<<A\n# b\nA\n])}\n# c %{ if a == \"}\" }\n$${\nA",
+        ] {
+            for text in [text.to_string(), text.replace('\n', "\r\n")] {
+                let source = format!("# it's \" <<A\na = {text}\nb = \"<<C\" // <<D\nc = {text}\n");
+                assert_eq!(found(&source, "hcl"), [text.as_str(); 2], "{source}");
+            }
+        }
+        for source in [
+            "a = <<EOF\nb # c\nd",
+            "a = 1 << 2\n",
+            "a = <<",
+            "#",
+            "<<-\n-\n",
+            "<<--A\n-A\n",
+        ] {
+            assert_eq!(found(source, "hcl"), [""; 0], "{source}");
+        }
+    }
+
     /// The same with an expression in it, which may hold strings again.
     const WITH_EXPRESSIONS: &[(&str, &str)] = &[
         ("csharp", "$@\"a\n{b}@\""),
@@ -211,6 +275,10 @@ mod tests {
         ("groovy", r#""${a['b']}/${f("*")}/*""#),
         ("dart", "'''\n${a['b'] ?? '''/*'''} $c {\n'''"),
         ("dart", "'${a['b']}/*'"),
+        ("hcl", r#""${f("/*", "}")}/*""#),
+        ("hcl", r##""%{ if a == "#" }b%{ endif }""##),
+        ("hcl", r##""$${ %%{ 100% $ ${f("#")}""##),
+        ("hcl", "\"${join(\"#\", [<<A\nb\"\nA\n])}\""),
     ];
 
     #[test]
@@ -335,6 +403,11 @@ mod tests {
     #[test]
     fn many_quotes_are_read_in_one_pass() {
         let started = std::time::Instant::now();
+        for format in ["php", "hcl"] {
+            for opening in ["<", "<<A", "<<<'A'", "<<A\n", "\"${", "\"{$", "<<A\n${"] {
+                long_strings(&format!("<?php {}\n", opening.repeat(50_000)), format);
+            }
+        }
         let quotes = "\"".repeat(50_000);
         let hashes = "#".repeat(50_000);
         for &(format, _) in STRINGS {

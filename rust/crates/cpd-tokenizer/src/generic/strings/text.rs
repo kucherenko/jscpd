@@ -36,6 +36,8 @@ pub(super) enum Escape {
 pub(super) enum Expression {
     /// `${`, or more `$` in Kotlin, as many as stand before the string.
     Dollar(usize),
+    /// `${` or `%{` in HCL, where `$${` and `%%{` are text.
+    Template,
     /// `${` in Scala, where `$$` is a dollar in the text.
     OddDollars,
     /// `\(`, in Swift with the `#` of the opening between the two.
@@ -70,6 +72,18 @@ pub(super) enum Step {
     Close(usize),
     /// The end of the line, in a string that cannot go on behind it.
     Cut,
+}
+
+/// The step at the start of `rest` in a template of HCL, which is not empty.
+pub(super) fn template_step(rest: &[u8]) -> Step {
+    if !matches!(rest[0], b'$' | b'%') {
+        return Step::Text(1);
+    }
+    let marks = run(rest, rest[0], usize::MAX);
+    match rest.get(marks) {
+        Some(b'{') if marks == 1 => Step::Expression(2),
+        _ => Step::Text(marks),
+    }
 }
 
 impl Text<'_> {
@@ -116,6 +130,7 @@ impl Text<'_> {
                     _ => Step::Text(dollars),
                 }
             }
+            (b'$' | b'%', Some(Expression::Template)) => template_step(rest),
             (b'$', Some(Expression::OddDollars)) => {
                 let dollars = run(rest, b'$', usize::MAX);
                 match rest.get(dollars) {
