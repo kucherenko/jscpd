@@ -1,5 +1,12 @@
 # @jscpd/leveldb-store
 
+## 4.2.7
+
+### Patch Changes
+
+- Updated dependencies [55e30ab]
+  - @jscpd/tokenizer@4.2.7
+
 ## 4.2.6
 
 ### Patch Changes

@@ -1,5 +1,11 @@
 # @jscpd/tokenizer
 
+## 4.2.7
+
+### Patch Changes
+
+- 55e30ab: Security: a Markdown file with many code fences that never close could block the process for seconds. `tokenizeMarkdown` searched the rest of the file for a closing fence on every such line. The closing fences are now found in one pass, and the result for every file is the same as before. Reported by @salemalem, GHSA-x36g-wgfv-48gr.
+
 ## 4.2.6
 
 ### Patch Changes

@@ -241,6 +241,14 @@ npm-only release: republished the `cpd` package so its `optionalDependencies` po
 
 ---
 
+## 4.3.2
+
+### Security
+
+- **A Markdown file could block jscpd for seconds.** In a file with many code fences that never close, jscpd searched the rest of the file again on every such line, so 32,000 lines took about 15 seconds. It now finds the closing fences in one pass, and the clones stay the same. By default jscpd skips files over 1000 lines or 100 KB, so this matters if you raised `--max-lines` and `--max-size` or call `@jscpd/tokenizer` from your own code. Reported by [@salemalem](https://github.com/salemalem). ([GHSA-x36g-wgfv-48gr](https://github.com/kucherenko/jscpd/security/advisories/GHSA-x36g-wgfv-48gr))
+
+---
+
 ## 4.3.1
 
 ### Security

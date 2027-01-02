@@ -1,5 +1,12 @@
 # @jscpd/finder
 
+## 4.3.2
+
+### Patch Changes
+
+- Updated dependencies [55e30ab]
+  - @jscpd/tokenizer@4.2.7
+
 ## 4.3.1
 
 ### Patch Changes
