@@ -21,7 +21,7 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
     // outer `*/` when it nests: a bracket in either would count.
     let strings = long_strings(source, format);
     let mut strings = strings.iter().peekable();
-    let mut comment_end = 0;
+    let mut comment_end = header_len(source);
     let mut tokens = raw_tokens(format, source, Mode::Mild);
     tokens.retain(|token| {
         let at = token.start.offset as usize;
@@ -49,6 +49,8 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
             continue;
         }
         let start = tokens[at].start.offset as usize;
+        // Not a parameter, an array element or an argument.
+        let starts_item = at == 0 || matches!(&*tokens[at - 1].value, "{" | "}" | ";" | "]");
         let mut test = false;
         while at < tokens.len() {
             if is_attribute(&tokens[at..]) {
@@ -61,12 +63,26 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
                 break;
             }
         }
-        if let Some(end) = item_end(&tokens, at).filter(|_| test) {
+        if !test || !starts_item {
+            continue;
+        }
+        if let Some(end) = item_end(&tokens, at) {
             ranges.push([start, tokens[end - 1].end.offset as usize]);
             at = end;
         }
     }
     ranges
+}
+
+/// The length of the byte order mark and the `#!/...` line `source` may start
+/// with.
+fn header_len(source: &str) -> usize {
+    let text = source.trim_start_matches('\u{feff}');
+    let line = match text.strip_prefix("#!") {
+        Some(rest) if !rest.trim_start().starts_with('[') => text.lines().next(),
+        _ => None,
+    };
+    source.len() - text.len() + line.map_or(0, str::len)
 }
 
 /// Whether the attribute `path` marks a test function: `test`, one that ends
@@ -77,7 +93,10 @@ pub fn is_test_attribute(path: &str) -> bool {
 }
 
 fn is_doc_comment(token: &Token) -> bool {
-    token.value == "/*" || token.kind == TokenKind::Comment && token.value.starts_with("///")
+    token.value == "/*"
+        || token.kind == TokenKind::Comment
+            && token.value.starts_with("///")
+            && !token.value.starts_with("////")
 }
 
 fn starts_with(tokens: &[Token], values: &[&str]) -> bool {
@@ -226,7 +245,7 @@ fn macro_end(tokens: &[Token], at: usize) -> Option<usize> {
     let end = group_end(tokens, open);
     match (value(open), value(end)) {
         (_, ";") => Some(end + 1),
-        ("{", next) if !matches!(next, "=" | "=>" | "|" | "if" | ",") => Some(end),
+        ("{", next) if !matches!(next, "=" | "=>" | "|" | ",") => Some(end),
         _ => None,
     }
 }
@@ -279,7 +298,7 @@ mod tests {
             let source = format!("fn a() {{}}\n{comment}\n#[test]\nfn b() {{}}\nfn c() {{}}\n");
             assert_eq!(code(&source), "fn a() {}\n\nfn c() {}\n", "{comment}");
         }
-        for comment in ["/* b */", "/**/", "/*** b */"] {
+        for comment in ["/* b */", "/**/", "/*** b */", "//// b"] {
             let source = format!("{comment}\n#[test]\nfn b() {{}}\n");
             assert_eq!(code(&source), format!("{comment}\n\n"));
         }
@@ -313,6 +332,12 @@ mod tests {
     }
 
     #[test]
+    fn a_macro_ends_before_the_statement_after_it() {
+        let source = "fn a() {\n    #[cfg(test)]\n    b! { c }\n    if d {}\n}\n";
+        assert_eq!(code(source), "fn a() {\n    \n    if d {}\n}\n");
+    }
+
+    #[test]
     fn code_that_is_also_built_without_tests_stays() {
         for condition in [
             "not(test)",
@@ -338,6 +363,7 @@ mod tests {
             "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        1 => {}\n        _ => b(),\n    }\n}\n",
             "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        crate::p!() => { b(); },\n        _ => { c(); }\n    }\n}\n",
             "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        p! { 1 } | 2 => { b(); }\n        _ => { c(); }\n    }\n}\n",
+            "struct A<#[cfg(test)] const N: usize> { a: u8 }\nfn b() {}\nconst C: u8 = 1;\n",
             "fn a() {\n    b([#[cfg(test)] c!(1), d]);\n    e();\n}\n",
             "fn a() {\n    #[cfg(test)]\n    const { () }\n    b();\n}\n",
             "fn a() {\n    #[cfg(test)]\n    unsafe { b() }\n    c();\n}\n",
@@ -358,8 +384,18 @@ mod tests {
 
     #[test]
     fn a_file_can_be_a_test_as_a_whole() {
-        let source = "//! Helpers.\n#![allow(dead_code)]\n#![cfg(test)]\nfn a() {}\n";
-        assert_eq!(code(source), "");
+        for header in [
+            "",
+            "\u{feff}",
+            "#!/usr/bin/env run-cargo-script\n",
+            "\u{feff}#!/bin/it's\n",
+        ] {
+            let source =
+                format!("{header}//! Helpers.\n#![allow(dead_code)]\n#![cfg(test)]\nfn a() {{}}\n");
+            assert_eq!(code(&source), "", "{header}");
+            let source = format!("{header}#[test]\nfn a() {{}}\nfn b() {{}}\n");
+            assert_eq!(code(&source), format!("{header}\nfn b() {{}}\n"));
+        }
     }
 
     #[test]
