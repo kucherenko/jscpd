@@ -47,19 +47,18 @@ impl CommentStyle {
             | "crystal" | "nim" | "gdscript" | "elixir" | "awk" | "tcl" | "powershell"
             | "puppet" | "ignore" | "apacheconf" | "nginx" | "nix" | "bro" | "http" | "icon"
             | "renpy" | "rip" | "jq" | "promql" | "rego" | "smali" | "typoscript"
-            | "editorconfig" => CommentStyle::Hash,
+            | "editorconfig" | "graphql" | "gettext" => CommentStyle::Hash,
 
             "sql" | "haskell" | "elm" | "ada" | "plsql" | "agda" | "dhall" | "applescript"
-            | "n1ql" => CommentStyle::DoubleDash,
+            | "n1ql" | "vhdl" | "eiffel" | "purescript" | "idris" => CommentStyle::DoubleDash,
 
             "lua" => CommentStyle::Lua,
 
             "css" => CommentStyle::Block,
 
             "ini" | "properties" | "asm6502" | "nasm" | "lisp" | "clojure" | "scheme"
-            | "racket" | "autohotkey" | "autoit" | "wasm" | "abnf" | "dns-zone-file" | "gcode" => {
-                CommentStyle::Semicolon
-            }
+            | "racket" | "autohotkey" | "autoit" | "wasm" | "abnf" | "dns-zone-file" | "gcode"
+            | "llvm" => CommentStyle::Semicolon,
 
             "vb" | "vbs" | "basic" | "vbnet" | "visual-basic" | "monkey" | "xojo" => {
                 CommentStyle::VisualBasic
@@ -77,8 +76,32 @@ impl CommentStyle {
             | "mizar" | "bnf" | "ebnf" | "regex" | "shell-session" | "django" | "erb"
             | "liquid" | "ftl" | "mermaid" => CommentStyle::None,
 
+            // The same for `<!-- -->`. A pattern such as `**/*.java` is common in XML,
+            // in the build file of Maven for example. A `//` in a `<script>` becomes
+            // code too, the markup around it has more to lose.
+            "markup" | "html" => CommentStyle::None,
+
+            // Template languages, with HTML around their own comment tags.
+            "aspnet" | "cfml" | "haml" | "handlebars" | "smarty" | "tt2" | "twig" | "velocity" => {
+                CommentStyle::None
+            }
+
+            // `//` is an operator here: it joins strings (Fortran), divides (Smalltalk),
+            // applies a function (Wolfram) or starts a path step (XQuery).
+            "fortran" | "smalltalk" | "wolfram" | "xquery" => CommentStyle::None,
+
+            // `(* *)` (OCaml), and markers that start a comment only in some places:
+            // `%` but not `\%` (LaTeX), `#` but not in an IRI (Turtle, SPARQL), at the
+            // start of a line (Gherkin) or of a cell (Robot Framework).
+            "ocaml" | "latex" | "turtle" | "sparql" | "gherkin" | "robotframework" => {
+                CommentStyle::None
+            }
+
+            // A patch holds lines of any language, and a hunk may end in a comment.
+            "diff" => CommentStyle::None,
+
             // Prose markup, like Markdown below.
-            "asciidoc" | "rest" | "wiki" => CommentStyle::None,
+            "asciidoc" | "rest" | "wiki" | "textile" => CommentStyle::None,
 
             // Markdown has no comment of its own. CommonMark defines only the HTML
             // comment, as HTML block type 2. Without this arm Markdown prose falls
@@ -246,6 +269,13 @@ The next line.
             ("dhall", "-- c\nlet x = 1\n"),
             ("applescript", "-- c\nset x to 1\n"),
             ("monkey", "' c\nLocal x:Int\n"),
+            ("graphql", "# c\ntype Query { a: Int }\n"),
+            ("gettext", "# c\nmsgid \"a\"\n"),
+            ("vhdl", "-- c\nsignal a : bit;\n"),
+            ("eiffel", "-- c\nx := 1\n"),
+            ("purescript", "-- c\nx = 1\n"),
+            ("idris", "-- c\nx = 1\n"),
+            ("llvm", "; c\nret void\n"),
             ("xojo", "' c\nDim x As Integer\n"),
         ] {
             assert_eq!(comment_lines(source, format), [1], "{format}");
@@ -255,7 +285,38 @@ The next line.
     #[test]
     fn formats_without_a_comment_rule_keep_urls_and_globs() {
         for format in [
-            "batch", "django", "erb", "liquid", "ftl", "vim", "cobol", "asciidoc", "rest", "wiki",
+            "batch",
+            "django",
+            "erb",
+            "liquid",
+            "ftl",
+            "vim",
+            "cobol",
+            "asciidoc",
+            "rest",
+            "wiki",
+            "markup",
+            "html",
+            "aspnet",
+            "cfml",
+            "haml",
+            "handlebars",
+            "smarty",
+            "tt2",
+            "twig",
+            "velocity",
+            "fortran",
+            "smalltalk",
+            "wolfram",
+            "xquery",
+            "ocaml",
+            "latex",
+            "turtle",
+            "sparql",
+            "gherkin",
+            "robotframework",
+            "diff",
+            "textile",
         ] {
             let source = "see https://example.com/x and src/*.txt\nnext line\n";
             assert!(comment_lines(source, format).is_empty(), "{format}");
