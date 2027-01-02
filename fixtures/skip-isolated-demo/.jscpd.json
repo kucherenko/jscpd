@@ -1,0 +1,1 @@
+{ "skipIsolated": [["packages/a", "packages/b"]] }

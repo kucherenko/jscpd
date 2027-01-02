@@ -1661,8 +1661,11 @@ fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
         }
     }
     for folder in cfg.skip_isolated.iter_mut().flatten().flatten() {
-        if Path::new(&*folder).is_relative() {
-            *folder = config_dir.join(&*folder).to_string_lossy().to_string();
+        // A folder that is only in the working directory is meant from there:
+        // a config in `.github/linters` names `packages/a` of the project.
+        let beside = config_dir.join(&*folder);
+        if Path::new(&*folder).is_relative() && (beside.exists() || !Path::new(&*folder).exists()) {
+            *folder = beside.to_string_lossy().to_string();
         }
     }
     // The dead-code section's file, by the same rule as `baseline`.
