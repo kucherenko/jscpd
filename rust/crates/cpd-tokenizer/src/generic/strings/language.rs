@@ -137,7 +137,7 @@ impl Language {
                 }
             }
             Self::Hcl => Text {
-                expression: Some(Expression::Dollar(1)),
+                expression: Some(Expression::Template),
                 ..plain
             },
             Self::Groovy => Text {

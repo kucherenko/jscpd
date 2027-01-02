@@ -36,6 +36,8 @@ pub(super) enum Escape {
 pub(super) enum Expression {
     /// `${`, or more `$` in Kotlin, as many as stand before the string.
     Dollar(usize),
+    /// `${` or `%{` in HCL, where `$${` and `%%{` are text.
+    Template,
     /// `${` in Scala, where `$$` is a dollar in the text.
     OddDollars,
     /// `\(`, in Swift with the `#` of the opening between the two.
@@ -114,6 +116,13 @@ impl Text<'_> {
                 match rest.get(dollars) {
                     Some(b'{') if dollars >= count => Step::Expression(dollars + 1),
                     _ => Step::Text(dollars),
+                }
+            }
+            (b'$' | b'%', Some(Expression::Template)) => {
+                let marks = run(rest, byte, usize::MAX);
+                match rest.get(marks) {
+                    Some(b'{') if marks == 1 => Step::Expression(2),
+                    _ => Step::Text(marks),
                 }
             }
             (b'$', Some(Expression::OddDollars)) => {

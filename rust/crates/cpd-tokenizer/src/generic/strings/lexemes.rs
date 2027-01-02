@@ -66,8 +66,10 @@ pub(super) fn heredoc_name<'a>(text: &'a [u8], opening: &str) -> Option<&'a [u8]
         [b'-', ref name @ ..] if opening == "<<" => name,
         ref name => name,
     };
-    let is_name = !name.is_empty() && !name[0].is_ascii_digit() && name.iter().all(|&b| is_word(b));
-    is_name.then_some(name)
+    // A name of HCL may hold a `-`, as `MY-DOC`, but not start with one.
+    let is_word = |&b: &u8| is_word(b) || b == b'-' && opening == "<<";
+    let starts_a_name = |&b: &u8| !b.is_ascii_digit() && b != b'-';
+    (name.first().is_some_and(starts_a_name) && name.iter().all(is_word)).then_some(name)
 }
 
 /// The length of the heredoc at the start of `text`, which ends with a `name`

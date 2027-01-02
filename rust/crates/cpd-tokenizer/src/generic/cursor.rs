@@ -93,10 +93,13 @@ impl<'a> LineCursor<'a> {
         self.emit_from(kind, start, start_col);
     }
 
-    /// Everything left on the line, as one token.
-    pub(super) fn take_rest(&mut self, kind: TokenKind) {
+    /// Everything left on the line, but not past the column `limit`, as one
+    /// token.
+    pub(super) fn take_rest(&mut self, kind: TokenKind, limit: usize) {
         let (start, start_col) = (self.at, self.col);
-        self.at = self.chars.len();
+        while self.peek(0).is_some() && (self.col as usize) < limit {
+            self.advance();
+        }
         self.emit_from(kind, start, start_col);
     }
 

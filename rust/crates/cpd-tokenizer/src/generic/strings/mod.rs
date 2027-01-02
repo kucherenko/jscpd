@@ -106,7 +106,9 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
                 && let Some(name) = heredoc_name(rest, "<<") =>
             {
                 let len = heredoc_len(rest, name, true);
-                found.extend(len.map(|len| at..at + len));
+                if open.is_empty() {
+                    found.extend(len.map(|len| at..at + len));
+                }
                 len
             }
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
@@ -198,6 +200,7 @@ mod tests {
         for text in [
             "<<EOF\nrm -rf /tmp/* # \"a\nEOF",
             "<<-EOF\n  cat <<E > a\n  E\n  it's ${f(\"b\")} https://a.b\n  EOF a\n  EOF",
+            "<<MY-DOC\n# a\nMY\nMY-DOC",
         ] {
             for text in [text.to_string(), text.replace('\n', "\r\n")] {
                 let source = format!("# it's \" <<A\na = {text}\nb = \"<<C\" // <<D\nc = {text}\n");
@@ -210,6 +213,7 @@ mod tests {
             "a = <<",
             "#",
             "<<-\n-\n",
+            "<<--A\n-A\n",
         ] {
             assert_eq!(found(source, "hcl"), [""; 0], "{source}");
         }
@@ -249,6 +253,9 @@ mod tests {
         ("dart", "'''\n${a['b'] ?? '''/*'''} $c {\n'''"),
         ("dart", "'${a['b']}/*'"),
         ("hcl", r#""${f("/*", "}")}/*""#),
+        ("hcl", r##""%{ if a == "#" }b%{ endif }""##),
+        ("hcl", r##""$${ %%{ 100% $ ${f("#")}""##),
+        ("hcl", "\"${join(\"#\", [<<A\nb\"\nA\n])}\""),
     ];
 
     #[test]
