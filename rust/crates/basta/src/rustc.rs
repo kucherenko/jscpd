@@ -406,9 +406,11 @@ fn item_end(text: &str, line: u32, kind: SymbolKind) -> (u32, u32) {
     position(text, bytes.len().saturating_sub(1))
 }
 
-/// The byte offset past a Rust string, raw string, byte/C string, or char/byte
-/// literal starting at `at`, if one starts there. Lifetimes (`'a`) and raw
-/// identifiers (`r#type`) return `None`.
+/// The byte offset past a Rust string, raw string, byte/C string, char/byte
+/// literal, lifetime (`'a`, `'r#a`), or raw identifier (`r#type`) starting at
+/// `at`, if one starts there. Consuming lifetimes and raw identifiers whole
+/// keeps their internal bytes (`'r"..."`, `r#r"..."`) from being retried as
+/// raw-string prefixes.
 fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
     let bytes = text.as_bytes();
     let prev_is_ident = at > 0
@@ -418,8 +420,25 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
 
     match bytes[at] {
         b'"' => Some(skip_quoted_string(bytes, at)),
-        b'\'' => skip_char_literal(text, at, false),
+        b'\'' => {
+            if let Some(end) = skip_char_literal(text, at, false) {
+                return Some(end);
+            }
+            if bytes.get(at + 1) == Some(&b'r')
+                && bytes.get(at + 2) == Some(&b'#')
+                && let Some(end) = ident_end(text, at + 3)
+            {
+                return Some(end);
+            }
+            ident_end(text, at + 1)
+        }
         b'b' | b'c' | b'r' if !prev_is_ident => {
+            if bytes[at] == b'r'
+                && bytes.get(at + 1) == Some(&b'#')
+                && let Some(end) = ident_end(text, at + 2)
+            {
+                return Some(end);
+            }
             let mut quote_at = match (bytes[at], bytes.get(at + 1).copied()) {
                 (b'r', _) => at + 1,
                 (b'b' | b'c', Some(b'r')) => at + 2,
@@ -449,6 +468,23 @@ fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
         }
         _ => None,
     }
+}
+
+fn ident_end(text: &str, start: usize) -> Option<usize> {
+    let mut chars = text.get(start..)?.chars();
+    let first = chars.next()?;
+    if !first.is_alphabetic() && first != '_' {
+        return None;
+    }
+    let mut len = first.len_utf8();
+    for ch in chars {
+        if ch.is_alphanumeric() || ch == '_' {
+            len += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some(start + len)
 }
 
 fn skip_quoted_string(bytes: &[u8], quote_at: usize) -> usize {
@@ -670,6 +706,22 @@ mod tests {
             "fn r#type() -> (&'static str, char) { (r\"\\\", '}') }\nconst S: &str = \"a\";\n";
         assert_eq!(item_end(tight, 1, SymbolKind::Function), (1, 50));
         assert_eq!(item_end(tight, 2, SymbolKind::Variable), (2, 19));
+
+        let lifetime_and_raw_ident_before_string = concat!(
+            "macro_rules! discard { ($($t:tt)*) => {}; }\n",
+            "fn dead() {\n",
+            "    discard!('r\"a \\\" } b\", 'r#r\"a \\\" } b\", r#r\"a \\\" } b\");\n",
+            "}\n",
+            "fn alive() {}\n",
+        );
+        assert_eq!(
+            item_end(
+                lifetime_and_raw_ident_before_string,
+                2,
+                SymbolKind::Function
+            ),
+            (4, 0)
+        );
 
         let unclosed_utf8 = "fn broken() {\n    // café";
         assert_eq!(item_end(unclosed_utf8, 1, SymbolKind::Function), (2, 10));
