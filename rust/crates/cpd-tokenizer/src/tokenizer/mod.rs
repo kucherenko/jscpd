@@ -13,6 +13,7 @@
 
 mod annotations;
 mod detection;
+mod inline_tests;
 mod keywords;
 mod language;
 mod names;
@@ -26,6 +27,7 @@ use cpd_core::models::{DetectionToken, Token};
 
 pub use annotations::strips_annotations;
 pub(crate) use detection::tokens_to_detection;
+pub use inline_tests::{inline_test_ranges, is_test_attribute};
 pub use keywords::is_common_keyword;
 use language::Language;
 pub use names::{NameRules, names_ignore_case};

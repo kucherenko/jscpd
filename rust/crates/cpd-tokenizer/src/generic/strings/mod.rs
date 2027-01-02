@@ -22,9 +22,10 @@ mod urls;
 use std::ops::Range;
 
 use language::Language;
+pub(crate) use lexemes::comment_len;
 pub(super) use lexemes::is_word;
 use lexemes::{
-    char_len, comment_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
+    char_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
     quoted_name_len,
 };
 use text::{Step, Text};
@@ -35,7 +36,7 @@ use urls::unquoted_urls;
 ///
 /// A string that never closes, as in a file being edited, is none, and what
 /// follows it is read one line at a time.
-pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
+pub(crate) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     if matches!(format, "css" | "less" | "scss") {
         return unquoted_urls(source, format != "css");
     }

@@ -36,7 +36,7 @@ pub(super) fn line_comment_len(text: &[u8], is_c: bool) -> Option<usize> {
 
 /// The length of the block comment at the start of `text`. If they nest, a
 /// `/*` in it needs a `*/` of its own. `None` when it never ends.
-pub(super) fn comment_len(text: &[u8], nest: bool) -> Option<usize> {
+pub(crate) fn comment_len(text: &[u8], nest: bool) -> Option<usize> {
     let mut at = 2;
     let mut open = 1;
     while open > 0 {
