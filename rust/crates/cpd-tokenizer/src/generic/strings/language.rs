@@ -15,6 +15,7 @@ pub(super) enum Language {
     Scala,
     Groovy,
     Dart,
+    Hcl,
 }
 
 impl Language {
@@ -31,6 +32,7 @@ impl Language {
             "scala" => Self::Scala,
             "groovy" => Self::Groovy,
             "dart" => Self::Dart,
+            "hcl" => Self::Hcl,
             _ => return None,
         })
     }
@@ -134,6 +136,10 @@ impl Language {
                     ..plain
                 }
             }
+            Self::Hcl => Text {
+                expression: Some(Expression::Dollar(1)),
+                ..plain
+            },
             Self::Groovy => Text {
                 expression: (quote == b'"').then_some(Expression::Dollar(1)),
                 ..long

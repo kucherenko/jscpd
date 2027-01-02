@@ -6,6 +6,10 @@ use super::cursor::LineCursor;
 pub(super) enum CommentStyle {
     /// Single-line `//`, block `/* */`
     CStyle,
+    /// The same with single-line `#`, but not the `#[` of an attribute
+    Php,
+    /// The same with single-line `#`
+    Hcl,
     /// Single-line `//`
     DoubleSlash,
     /// Block `/* */` only
@@ -30,11 +34,16 @@ impl CommentStyle {
     pub(super) fn of(format: &str) -> Self {
         match format {
             "c" | "c-header" | "cpp" | "cpp-header" | "csharp" | "java" | "go" | "rust"
-            | "swift" | "kotlin" | "scala" | "dart" | "php" | "typescript" | "jsx" | "tsx"
+            | "swift" | "kotlin" | "scala" | "dart" | "typescript" | "jsx" | "tsx"
             | "javascript" | "groovy" | "d" | "glsl" | "hlsl" | "wgsl" | "openqasm"
-            | "solidity" | "bicep" | "hcl" | "json5" | "less" | "scss" | "objectivec"
-            | "protobuf" | "apex" | "verilog" | "zig" | "odin" | "fsharp" | "actionscript"
-            | "cfscript" => CommentStyle::CStyle,
+            | "solidity" | "bicep" | "json5" | "less" | "scss" | "objectivec" | "protobuf"
+            | "apex" | "verilog" | "zig" | "odin" | "fsharp" | "actionscript" | "cfscript" => {
+                CommentStyle::CStyle
+            }
+
+            "php" => CommentStyle::Php,
+
+            "hcl" => CommentStyle::Hcl,
 
             // Blood refuses `/*`.
             "blood" => CommentStyle::DoubleSlash,
@@ -103,6 +112,10 @@ impl CommentStyle {
     pub(super) fn opens_line_comment(self, cursor: &LineCursor) -> bool {
         match self {
             CommentStyle::CStyle | CommentStyle::DoubleSlash => cursor.looking_at("//"),
+            CommentStyle::Php => {
+                cursor.looking_at("//") || cursor.looking_at("#") && !cursor.looking_at("#[")
+            }
+            CommentStyle::Hcl => cursor.looking_at("//") || cursor.looking_at("#"),
             CommentStyle::Hash => cursor.looking_at("#"),
             CommentStyle::DoubleDash | CommentStyle::Lua => cursor.looking_at("--"),
             CommentStyle::Semicolon => cursor.looking_at(";"),
@@ -114,7 +127,7 @@ impl CommentStyle {
 
     /// Whether `/* … */` is a comment in this style.
     pub(super) fn has_blocks(self) -> bool {
-        matches!(self, Self::CStyle | Self::Block)
+        matches!(self, Self::CStyle | Self::Php | Self::Hcl | Self::Block)
     }
 }
 
@@ -225,6 +238,13 @@ The next line.
     fn a_dockerfile_format_from_a_mapping_reads_hash_comments() {
         let source = "# build stage\nCOPY src/* /app/\nRUN make\n";
         assert_eq!(comment_lines(source, "dockerfile"), [1]);
+    }
+
+    #[test]
+    fn hcl_has_hash_and_c_comments() {
+        // `modules/*` in a `#` comment used to open a C block comment.
+        let source = "/* a\n*/\n# modules/*\nb = 1 # c\n// d\ne = \"#f\"\n";
+        assert_eq!(comment_lines(source, "hcl"), [1, 2, 3, 4, 5]);
     }
 
     #[test]

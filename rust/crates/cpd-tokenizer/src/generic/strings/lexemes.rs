@@ -56,6 +56,44 @@ pub(super) fn comment_len(text: &[u8], nest: bool) -> Option<usize> {
     Some(at)
 }
 
+/// The name that a heredoc at the start of `text` ends with: `EOT` for
+/// `<<-EOT` of HCL or `<<<"EOT"` of PHP. `None` if no heredoc starts there.
+pub(super) fn heredoc_name<'a>(text: &'a [u8], opening: &str) -> Option<&'a [u8]> {
+    let line = text.strip_prefix(opening.as_bytes())?;
+    let line = line[..line.iter().position(|&b| b == b'\n')?].trim_ascii();
+    let name = match *line {
+        [b'"', ref name @ .., b'"'] | [b'\'', ref name @ .., b'\''] if opening == "<<<" => name,
+        [b'-', ref name @ ..] if opening == "<<" => name,
+        ref name => name,
+    };
+    let is_name = !name.is_empty() && !name[0].is_ascii_digit() && name.iter().all(|&b| is_word(b));
+    is_name.then_some(name)
+}
+
+/// The length of the heredoc at the start of `text`, which ends with a `name`
+/// at the start of a line, and with nothing behind it if `alone`. `None` when
+/// it never ends.
+pub(super) fn heredoc_len(text: &[u8], name: &[u8], alone: bool) -> Option<usize> {
+    let mut at = text.iter().position(|&b| b == b'\n')? + 1;
+    loop {
+        let rest = &text[at..];
+        let line = rest.split(|&b| b == b'\n').next()?;
+        let start = line.trim_ascii_start();
+        if let Some(behind) = start.strip_prefix(name)
+            && match alone {
+                true => behind.trim_ascii().is_empty(),
+                false => !behind.first().is_some_and(|&b| is_word(b)),
+            }
+        {
+            return Some(at + line.len() - behind.len());
+        }
+        at += line.len() + 1;
+        if at > text.len() {
+            return None;
+        }
+    }
+}
+
 /// The length of the name between backticks at the start of `text`, as in
 /// ``fun `it's a "test"`()`` of Kotlin; 1 if the line has no second backtick.
 pub(super) fn quoted_name_len(text: &[u8]) -> usize {

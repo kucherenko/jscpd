@@ -10,12 +10,16 @@
 //! C#, and an expression may hold strings again. These count as a part of the
 //! string around them, so a comment in an expression is read as code.
 //!
+//! A heredoc is such a string too, and so is the HTML around the code of a PHP
+//! file (`php`).
+//!
 //! `language` says which strings a language has, `text` how each goes on. The
 //! address in `url(https://a.b/*.png)` of a style sheet is such a string too,
 //! without quotes (`urls`).
 
 mod language;
 mod lexemes;
+mod php;
 mod text;
 mod urls;
 
@@ -24,8 +28,8 @@ use std::ops::Range;
 use language::Language;
 pub(super) use lexemes::is_word;
 use lexemes::{
-    char_len, comment_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
-    quoted_name_len,
+    char_len, comment_len, format_len, has_prefix, heredoc_len, heredoc_name, line_comment_len,
+    line_string_len, number_len, quoted_name_len,
 };
 use text::{Step, Text};
 use urls::unquoted_urls;
@@ -38,6 +42,9 @@ use urls::unquoted_urls;
 pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
     if matches!(format, "css" | "less" | "scss") {
         return unquoted_urls(source, format != "css");
+    }
+    if format == "php" {
+        return php::texts(source);
     }
     let mut found = Vec::new();
     let Some(language) = Language::of(format) else {
@@ -94,6 +101,14 @@ pub(super) fn long_strings(source: &str, format: &str) -> Vec<Range<usize>> {
             }
         }
         let len = match rest[0] {
+            b'#' if language == Language::Hcl => rest.iter().position(|&b| b == b'\n'),
+            b'<' if language == Language::Hcl
+                && let Some(name) = heredoc_name(rest, "<<") =>
+            {
+                let len = heredoc_len(rest, name, true);
+                found.extend(len.map(|len| at..at + len));
+                len
+            }
             b'/' if rest.starts_with(b"//") => line_comment_len(rest, is_c),
             b'/' if rest.starts_with(b"/*") => comment_len(rest, language.nests_comments()),
             // A character may hold more than one, as `'R"('`.
@@ -178,6 +193,28 @@ mod tests {
         ("dart", "r\"\"\"\nlib/* ${ \\\"\"\""),
     ];
 
+    #[test]
+    fn a_heredoc_of_hcl_ends_with_its_name_alone_on_a_line() {
+        for text in [
+            "<<EOF\nrm -rf /tmp/* # \"a\nEOF",
+            "<<-EOF\n  cat <<E > a\n  E\n  it's ${f(\"b\")} https://a.b\n  EOF a\n  EOF",
+        ] {
+            for text in [text.to_string(), text.replace('\n', "\r\n")] {
+                let source = format!("# it's \" <<A\na = {text}\nb = \"<<C\" // <<D\nc = {text}\n");
+                assert_eq!(found(&source, "hcl"), [text.as_str(); 2], "{source}");
+            }
+        }
+        for source in [
+            "a = <<EOF\nb # c\nd",
+            "a = 1 << 2\n",
+            "a = <<",
+            "#",
+            "<<-\n-\n",
+        ] {
+            assert_eq!(found(source, "hcl"), [""; 0], "{source}");
+        }
+    }
+
     /// The same with an expression in it, which may hold strings again.
     const WITH_EXPRESSIONS: &[(&str, &str)] = &[
         ("csharp", "$@\"a\n{b}@\""),
@@ -211,6 +248,7 @@ mod tests {
         ("groovy", r#""${a['b']}/${f("*")}/*""#),
         ("dart", "'''\n${a['b'] ?? '''/*'''} $c {\n'''"),
         ("dart", "'${a['b']}/*'"),
+        ("hcl", r#""${f("/*", "}")}/*""#),
     ];
 
     #[test]
