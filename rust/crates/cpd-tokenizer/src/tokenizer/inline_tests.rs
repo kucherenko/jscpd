@@ -16,9 +16,9 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
         return Vec::new();
     }
     // Without the strings, as the text of one over several lines is read as
-    // code, and without the comments but `/// ...`, as a block comment is read
-    // one character at a time and ends before its outer `*/` when it nests: a
-    // bracket in either would count.
+    // code, and without the comments but `/// ...` and the start of `/** ... */`,
+    // as a block comment is read one character at a time and ends before its
+    // outer `*/` when it nests: a bracket in either would count.
     let strings = long_strings(source, format);
     let mut strings = strings.iter().peekable();
     let mut comment_end = 0;
@@ -29,6 +29,7 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
         if at >= comment_end && token.value == "/*" {
             let text = &source.as_bytes()[at..];
             comment_end = at + comment_len(text, true).unwrap_or(text.len());
+            return text.starts_with(b"/**") && !matches!(text.get(3), Some(b'*' | b'/'));
         }
         let is_code = match token.kind {
             TokenKind::Whitespace | TokenKind::BlockComment => false,
@@ -76,7 +77,7 @@ pub fn is_test_attribute(path: &str) -> bool {
 }
 
 fn is_doc_comment(token: &Token) -> bool {
-    token.kind == TokenKind::Comment && token.value.starts_with("///")
+    token.value == "/*" || token.kind == TokenKind::Comment && token.value.starts_with("///")
 }
 
 fn starts_with(tokens: &[Token], values: &[&str]) -> bool {
@@ -191,7 +192,7 @@ fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
             // `::std::thread_local! { ... }`
             ":" => at += 1,
             _ if value(at + 1) == ":" && value(at + 2) == ":" => at += 1,
-            _ if value(at + 1) == "!" && value(at + 2) != "=" => break false,
+            _ if value(at + 1) == "!" => return macro_end(tokens, at + 2),
             _ => return None,
         }
     };
@@ -213,6 +214,21 @@ fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// The index after the macro call or `macro_rules!` whose `!` stands before
+/// `at`, or `None` when it is a part of something else, such as the pattern
+/// of a match arm.
+fn macro_end(tokens: &[Token], at: usize) -> Option<usize> {
+    let value = |at: usize| tokens.get(at).map_or("", |token| token.value.as_str());
+    let is_open = |at: usize| matches!(value(at), "(" | "[" | "{");
+    let open = [at, at + 1].into_iter().find(|&at| is_open(at))?;
+    let end = group_end(tokens, open);
+    match (value(open), value(end)) {
+        (_, ";") => Some(end + 1),
+        ("{", next) if !matches!(next, "=" | "=>" | "|" | "if" | ",") => Some(end),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -254,6 +270,22 @@ mod tests {
     }
 
     #[test]
+    fn a_doc_comment_goes_with_its_test() {
+        for comment in [
+            "/// Adds }",
+            "/** Adds }\n * /* { */\n */",
+            "/** a */ /// b",
+        ] {
+            let source = format!("fn a() {{}}\n{comment}\n#[test]\nfn b() {{}}\nfn c() {{}}\n");
+            assert_eq!(code(&source), "fn a() {}\n\nfn c() {}\n", "{comment}");
+        }
+        for comment in ["/* b */", "/**/", "/*** b */"] {
+            let source = format!("{comment}\n#[test]\nfn b() {{}}\n");
+            assert_eq!(code(&source), format!("{comment}\n\n"));
+        }
+    }
+
+    #[test]
     fn every_kind_of_item_ends_where_rust_ends_it() {
         for item in [
             "mod tests;",
@@ -273,6 +305,7 @@ mod tests {
             "thread_local! { static A: u8 = 1; }",
             "::std::thread_local! { static A: u8 = 1; }",
             "crate::check!(1, 2);",
+            "check! { a }",
         ] {
             let source = format!("fn a() {{}}\n#[cfg(test)]\n{item}\nfn b() {{}}\n");
             assert_eq!(code(&source), "fn a() {}\n\nfn b() {}\n", "{item}");
@@ -303,6 +336,9 @@ mod tests {
         for source in [
             "struct A {\n    #[cfg(test)]\n    calls: HashMap<u8, u8>,\n    name: u8,\n}\n",
             "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        1 => {}\n        _ => b(),\n    }\n}\n",
+            "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        crate::p!() => { b(); },\n        _ => { c(); }\n    }\n}\n",
+            "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        p! { 1 } | 2 => { b(); }\n        _ => { c(); }\n    }\n}\n",
+            "fn a() {\n    b([#[cfg(test)] c!(1), d]);\n    e();\n}\n",
             "fn a() {\n    #[cfg(test)]\n    const { () }\n    b();\n}\n",
             "fn a() {\n    #[cfg(test)]\n    unsafe { b() }\n    c();\n}\n",
             "#[cfg_attr(test, derive(Debug))]\nstruct A;\n",
