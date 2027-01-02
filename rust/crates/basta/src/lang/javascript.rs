@@ -188,7 +188,7 @@ impl Analyzer for JsAnalyzer {
             files.extend(EXTENSIONS.iter().map(|ext| append_extension(&base, ext)));
             let index_of = |ext| base.join(format!("index.{ext}"));
             files.extend(EXTENSIONS.iter().map(index_of));
-            files.extend(rewrite_js_extension_to_ts(&base));
+            files.extend(typescript_sources(&base));
         }
         files
     }
@@ -1155,13 +1155,10 @@ fn candidates(index: &ModuleIndex, base: &Path) -> Option<ModuleId> {
             return Some(id);
         }
     }
-    // `./x.js` in an ESM TypeScript project means `x.ts` on disk.
-    if let Some(rewritten) = rewrite_js_extension_to_ts(base)
-        && let Some(id) = index.get(&rewritten)
-    {
-        return Some(id);
-    }
-    None
+    // `./x.js` in an ESM TypeScript project means `x.ts` or `x.tsx` on disk.
+    typescript_sources(base)
+        .into_iter()
+        .find_map(|source| index.get(&source))
 }
 
 /// A string literal that *names* a source file rather than describing one.
@@ -1224,19 +1221,22 @@ fn extensionless_path_tail(value: &str) -> Option<String> {
     (plain(parent) && plain(last) && !has_extension).then(|| format!("{parent}/{last}"))
 }
 
-/// `./x.js` → `./x.ts` and friends. TypeScript's ESM output keeps the `.js`
-/// specifier a project writes against a `.ts` file, so a literal match fails
-/// on exactly the projects that follow the spec most carefully.
-fn rewrite_js_extension_to_ts(path: &Path) -> Option<PathBuf> {
-    let name = path.file_name()?.to_str()?;
-    let (stem, replacement) = match () {
-        _ if name.ends_with(".js") => (name.trim_end_matches(".js"), "ts"),
-        _ if name.ends_with(".mjs") => (name.trim_end_matches(".mjs"), "mts"),
-        _ if name.ends_with(".cjs") => (name.trim_end_matches(".cjs"), "cts"),
-        _ if name.ends_with(".jsx") => (name.trim_end_matches(".jsx"), "tsx"),
-        _ => return None,
+/// `./x.js` → `./x.ts`, then `./x.tsx`, and friends, in the order TypeScript
+/// tries them. Its ESM output keeps the `.js` specifier a project writes
+/// against a `.ts` or `.tsx` file, so a literal match fails on exactly the
+/// projects that follow the spec most carefully.
+fn typescript_sources(path: &Path) -> Vec<PathBuf> {
+    let sources: &[&str] = match path.extension().and_then(|e| e.to_str()) {
+        Some("js") => &["ts", "tsx"],
+        Some("jsx") => &["tsx", "ts"],
+        Some("mjs") => &["mts"],
+        Some("cjs") => &["cts"],
+        _ => &[],
     };
-    Some(path.with_file_name(format!("{stem}.{replacement}")))
+    sources
+        .iter()
+        .map(|extension| path.with_extension(extension))
+        .collect()
 }
 
 // ── manifests ───────────────────────────────────────────────────────────────

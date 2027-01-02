@@ -137,20 +137,47 @@ fn an_esm_js_specifier_reaches_the_typescript_file_it_was_written_against() {
 }
 
 #[test]
-#[ignore = "known bug: `./x.js` is rewritten to `./x.ts` only, never to `./x.tsx`"]
 fn an_esm_js_specifier_reaches_a_tsx_file() {
     let report = scan(&[
         (
             "src/index.ts",
-            "import { Button } from './Button.js';\nconsole.log(Button);\n",
+            "import { Button } from './Button.js';\nconst load = () => import('./Page.js');\nconsole.log(Button, load);\n",
         ),
         (
             "src/Button.tsx",
-            "export const Button = () => <button />;\n",
+            "export const Button = () => <button />;\nexport const Spare = () => <i />;\n",
         ),
+        ("src/Page.tsx", "export default () => <main />;\n"),
     ]);
     assert_file_used(&report, "src/Button.tsx");
+    assert_file_used(&report, "src/Page.tsx");
     assert_not_reported(&report, "src/Button.tsx", "Button");
+    assert_reported(&report, Category::UnusedExport, "src/Button.tsx", "Spare");
+}
+
+/// With both files there, tsc takes `.ts` for `./x.js` and `.tsx` for
+/// `./x.jsx`, and the other one when it is alone.
+#[test]
+fn a_js_or_jsx_specifier_takes_the_typescript_file_tsc_would() {
+    let source = "export const x = 1;\n";
+    for (specifier, files, reached) in [
+        ("./x.js", &["src/x.ts", "src/x.tsx"][..], "src/x.ts"),
+        ("./x.jsx", &["src/x.ts", "src/x.tsx"][..], "src/x.tsx"),
+        ("./x.jsx", &["src/x.ts"][..], "src/x.ts"),
+    ] {
+        let index = format!("import {{ x }} from '{specifier}';\nconsole.log(x);\n");
+        let mut tree = vec![("src/index.ts", index.as_str())];
+        tree.extend(files.iter().map(|file| (*file, source)));
+        let report = scan(&tree);
+        for file in files {
+            assert_eq!(
+                file_unused(&report, file),
+                *file != reached,
+                "{specifier} with {files:?}, {file}: {:#?}",
+                listed(&report)
+            );
+        }
+    }
 }
 
 #[test]
