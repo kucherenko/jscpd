@@ -455,6 +455,7 @@ fn same_tokens(a: &[PreparedSource], b: &[PreparedSource]) -> bool {
             a.id == b.id
                 && a.format == b.format
                 && a.embedded == b.embedded
+                && a.left_out == b.left_out
                 && a.hashes == b.hashes
                 && a.raw_hashes == b.raw_hashes
                 && a.spans == b.spans

@@ -65,6 +65,34 @@ fn a_file_counts_like_its_code_alone() {
 }
 
 #[test]
+fn lines_around_the_tests_count_as_if_they_met() {
+    let dir = common::temp_dir("inline-tests", "between");
+    let half = |name: &str, sign: char| {
+        let sums: String = (0..8)
+            .map(|i| format!("    total += values[{i}] {sign} {i};\n"))
+            .collect();
+        format!(
+            "pub fn {name}(values: &[u32]) -> u32 {{\n    let mut total = 0;\n{sums}    total\n}}"
+        )
+    };
+    let write = |tests: &str| {
+        let code = format!("{}{tests}{}\n", half("first", '*'), half("second", '-'));
+        std::fs::write(dir.join("a.rs"), &code).unwrap();
+        std::fs::write(dir.join("b.rs"), &code).unwrap();
+    };
+
+    write("\n\n");
+    let alone = scan(&dir, false, None);
+    assert_eq!(alone.clones.len(), 1);
+
+    write(TESTS);
+    let skipped = scan(&dir, true, None);
+    assert_eq!(skipped.clones.len(), 1);
+    assert_eq!(skipped.statistics.total, alone.statistics.total);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
 fn a_file_with_nothing_but_tests_is_not_analyzed() {
     let dir = common::temp_dir("inline-tests", "only-tests");
     for name in ["a.rs", "b.rs"] {

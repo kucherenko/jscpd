@@ -767,6 +767,23 @@ impl<'a> FilePreparer<'a> {
             };
             let mut tokens = cpd_tokenizer::tokenizer::tokenize(format, content, self.mode);
             tokens.retain(|token| !in_ranges(&test_ranges, token.start.offset as usize));
+            let left_out = line_ranges(content, &test_ranges);
+            let source_stats = |tokens| {
+                let mut stats = SourceStats::of(&SourceFile {
+                    id: id.clone(),
+                    format: format.to_string(),
+                    tokens,
+                    bytes: file_bytes,
+                });
+                // Those below the last token are not counted in the first place.
+                let end = stats.lines;
+                stats.lines -= left_out
+                    .iter()
+                    .filter(|[_, last]| u64::from(*last) <= end)
+                    .map(|[first, last]| u64::from(last - first))
+                    .sum::<u64>();
+                stats
+            };
             if tokens.len() < self.min_tokens && forms.is_empty() {
                 return None;
             }
@@ -786,27 +803,17 @@ impl<'a> FilePreparer<'a> {
                 ));
             }
             if tokens.len() < self.min_tokens || det_tokens.len() < self.min_tokens {
-                let source = SourceStats::of(&SourceFile {
-                    id: id.clone(),
-                    format: format.to_string(),
-                    tokens,
-                    bytes: file_bytes,
-                });
-                return forms_only(vec![source], functions);
+                return forms_only(vec![source_stats(tokens)], functions);
             }
 
-            let source_file = SourceStats::of(&SourceFile {
-                id: id.clone(),
-                format: format.to_string(),
-                tokens,
-                bytes: file_bytes,
-            });
+            let source_file = source_stats(tokens);
             let mut prepared =
                 PreparedSource::from_detection_tokens(id, format.to_string(), &det_tokens);
             if self.consistent_identifiers {
                 prepared.track_renames(&det_tokens);
             }
             prepared.real_path = real_path;
+            prepared.left_out = left_out;
             let prepared = vec![prepared];
             show_passes(self.passes, &prepared[0].format, content, &prepared);
 
@@ -823,6 +830,21 @@ impl<'a> FilePreparer<'a> {
 fn in_ranges(ranges: &[[usize; 2]], offset: usize) -> bool {
     let after = ranges.partition_point(|[start, _]| *start <= offset);
     after > 0 && offset < ranges[after - 1][1]
+}
+
+/// The first and the last line of each byte range of `ranges`, sorted and
+/// disjoint, in `content`.
+pub fn line_ranges(content: &str, ranges: &[[usize; 2]]) -> Vec<[u32; 2]> {
+    let (mut at, mut line) = (0, 1);
+    let mut line_of = |offset: usize| {
+        line += content[at..offset].matches('\n').count() as u32;
+        at = offset;
+        line
+    };
+    ranges
+        .iter()
+        .map(|&[start, end]| [line_of(start), line_of(end)])
+        .collect()
 }
 
 /// The part of the path `id` below the longest of `roots` it lies in; all
@@ -1027,6 +1049,7 @@ mod tests {
             renames: Default::default(),
             real_path: String::new(),
             embedded: false,
+            left_out: Vec::new(),
         }
     }
 

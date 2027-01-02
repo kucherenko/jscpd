@@ -39,7 +39,8 @@ use cpd_core::models::{
     Statistics,
 };
 use cpd_finder::orchestrate::{
-    RunConfig, build_thread_pool, canonicalize_all, pool_key, splits_blocks, strip_types_formats,
+    RunConfig, build_thread_pool, canonicalize_all, line_ranges, pool_key, splits_blocks,
+    strip_types_formats,
 };
 use cpd_finder::pass::{ClonePass, PassSource};
 use cpd_semantic::search::{
@@ -717,10 +718,12 @@ impl Project {
         // The snippet skips the code `--ignore-pattern` matches, as the
         // project's files do, in its tokens and in its units.
         let code_ignore_regexes = compile_ignore_patterns(&run.code_ignore_patterns);
+        let test_ranges = match run.skip_inline_tests {
+            true => inline_test_ranges(&format, code),
+            false => Vec::new(),
+        };
         let mut ignore_ranges = code_ignore_ranges(code, &code_ignore_regexes);
-        if run.skip_inline_tests {
-            ignore_ranges.extend(inline_test_ranges(&format, code));
-        }
+        ignore_ranges.extend_from_slice(&test_ranges);
         let options = TokenizeOptions {
             mode: run.mode,
             ignore_case: run.ignore_case,
@@ -787,13 +790,9 @@ impl Project {
                 (false, true) => format!("{SNIPPET_ID}:{}", map.format),
                 (false, false) => format!("{SNIPPET_ID}:{}:{i}", map.format),
             };
-            blocks.push(snippet_source(
-                id,
-                &map.format,
-                &map.tokens,
-                consistent,
-                embedded,
-            ));
+            let mut source = snippet_source(id, &map.format, &map.tokens, consistent, embedded);
+            source.left_out = line_ranges(code, &test_ranges);
+            blocks.push(source);
         }
         // A snippet too small for the token passes still has its units
         // compared: --similarity does not apply --min-tokens to them. The

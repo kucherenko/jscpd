@@ -19,7 +19,7 @@ use crate::markers;
 use line::LineReader;
 
 pub(crate) use blood::unify_lines;
-pub(crate) use strings::long_strings;
+pub(crate) use strings::{comment_len, long_strings};
 
 /// Tokenize source in the given format. Never panics on empty input.
 pub fn tokenize_generic(source: &str, format: &str) -> Vec<Token> {

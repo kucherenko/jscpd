@@ -133,6 +133,7 @@ pub fn detect_with_options(
                         renames: Renames::default(),
                         real_path: String::new(),
                         embedded: false,
+                        left_out: Vec::new(),
                     }
                 })
                 .collect();
@@ -183,6 +184,10 @@ pub struct PreparedSource {
     /// across host text that belongs to no block (issue #1090); statistics
     /// discount those lines.
     pub embedded: bool,
+    /// The first and the last line of each piece of code left out of the file
+    /// with its lines (`--skip-inline-tests`), in order. Statistics discount
+    /// those inside a clone.
+    pub left_out: Vec<[u32; 2]>,
 }
 
 impl PreparedSource {
@@ -225,6 +230,7 @@ impl PreparedSource {
             renames: Renames::default(),
             real_path: String::new(),
             embedded: false,
+            left_out: Vec::new(),
         }
     }
 
@@ -1237,14 +1243,21 @@ fn starts_line(source: &PreparedSource, i: usize) -> bool {
 
 /// Lines of `fragment` that hold no token of `source`.
 ///
-/// Zero for an ordinary file, where the fragment is a contiguous run of code.
+/// Zero for an ordinary file, where the fragment is a contiguous run of code,
+/// but for the lines of what was [left out](PreparedSource::left_out) of it.
 /// For an embedded block it is the host language's text sitting between two
 /// blocks the fragment happens to span — markdown prose, the template half of
 /// a single-file component. That text is not code of this format and must not
 /// count as duplicated (issue #1090).
 fn host_lines_in(source: &PreparedSource, fragment: &Fragment) -> u32 {
     if !source.embedded {
-        return 0;
+        let (start, end) = (fragment.start.line, fragment.end.line);
+        return source
+            .left_out
+            .iter()
+            .filter(|[first, last]| start <= *first && *last <= end)
+            .map(|[first, last]| last - first)
+            .sum();
     }
     let (first, last) = (fragment.range[0] as usize, fragment.range[1] as usize);
     let Some(spans) = source.spans.get(first..=last) else {
@@ -2269,6 +2282,7 @@ mod tests {
             renames: Default::default(),
             real_path: String::new(),
             embedded: false,
+            left_out: Vec::new(),
         }
     }
 

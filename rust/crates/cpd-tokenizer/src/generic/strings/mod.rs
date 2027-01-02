@@ -22,9 +22,10 @@ mod urls;
 use std::ops::Range;
 
 use language::Language;
+pub(crate) use lexemes::comment_len;
 pub(super) use lexemes::is_word;
 use lexemes::{
-    char_len, comment_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
+    char_len, format_len, has_prefix, line_comment_len, line_string_len, number_len,
     quoted_name_len,
 };
 use text::{Step, Text};

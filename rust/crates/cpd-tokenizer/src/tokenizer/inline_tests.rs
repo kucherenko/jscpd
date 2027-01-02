@@ -4,7 +4,7 @@
 use cpd_core::models::{Token, TokenKind};
 
 use super::{Mode, raw_tokens};
-use crate::generic::long_strings;
+use crate::generic::{comment_len, long_strings};
 
 /// The byte ranges of the tests among the code of `source`, sorted and
 /// disjoint. Each is a Rust item built for tests only, from its first
@@ -17,19 +17,25 @@ pub fn inline_test_ranges(format: &str, source: &str) -> Vec<[usize; 2]> {
     }
     // Without the strings, as the text of one over several lines is read as
     // code, and without the comments but `/// ...`, as a block comment is read
-    // one character at a time: a bracket in either would count.
+    // one character at a time and ends before its outer `*/` when it nests: a
+    // bracket in either would count.
     let strings = long_strings(source, format);
     let mut strings = strings.iter().peekable();
+    let mut comment_end = 0;
     let mut tokens = raw_tokens(format, source, Mode::Mild);
     tokens.retain(|token| {
         let at = token.start.offset as usize;
         while strings.next_if(|string| string.end <= at).is_some() {}
+        if at >= comment_end && token.value == "/*" {
+            let text = &source.as_bytes()[at..];
+            comment_end = at + comment_len(text, true).unwrap_or(text.len());
+        }
         let is_code = match token.kind {
             TokenKind::Whitespace | TokenKind::BlockComment => false,
             TokenKind::Comment => is_doc_comment(token),
             _ => true,
         };
-        is_code && strings.peek().is_none_or(|string| at < string.start)
+        is_code && at >= comment_end && strings.peek().is_none_or(|string| at < string.start)
     });
     if is_test_file(&tokens) {
         return vec![[0, source.len()]];
@@ -109,7 +115,7 @@ fn is_test_only(attribute: &[Token]) -> bool {
         .map(|token| token.value.as_str())
         .collect();
     if let ["cfg", "(", condition @ .., ")", "]"] = values.as_slice() {
-        return needs_test(condition);
+        return arguments(condition).any(needs_test);
     }
     let path: String = values
         .iter()
@@ -170,17 +176,22 @@ fn item_end(tokens: &[Token], start: usize) -> Option<usize> {
     let to_semicolon = loop {
         match value(at) {
             "pub" if value(at + 1) == "(" => at = group_end(tokens, at + 1),
-            "const" => {
+            // `const { ... }` is an expression.
+            "const" if value(at + 1) != "{" => {
                 constant = true;
                 at += 1;
             }
             "pub" | "async" | "unsafe" | "safe" | "default" | "extern" | "auto" => at += 1,
             "fn" | "mod" | "struct" | "enum" | "union" | "impl" | "trait" => break false,
-            "use" | "static" | "type" | "crate" => break true,
+            "use" | "static" | "type" => break true,
+            "crate" if at > start && value(at - 1) == "extern" => break true,
             // `extern "C" { ... }`, without its string.
             "{" if at > start && value(at - 1) == "extern" => break false,
             _ if constant => break true,
-            _ if value(at + 1) == "!" => break false,
+            // `::std::thread_local! { ... }`
+            ":" => at += 1,
+            _ if value(at + 1) == ":" && value(at + 2) == ":" => at += 1,
+            _ if value(at + 1) == "!" && value(at + 2) != "=" => break false,
             _ => return None,
         }
     };
@@ -235,6 +246,9 @@ mod tests {
     fn a_test_in_a_comment_is_none() {
         let source = "fn a() {}\n/* }\n#[test]\nfn b() { { }\n*/\nfn c() {}\n";
         assert_eq!(code(source), source);
+        let source =
+            "fn a() {\n    /* b /* c */\n    #[cfg(test)] fn d() { */\n    e();\n}\nfn e() {}\n";
+        assert_eq!(code(source), source);
         let source = "#[test]\n// Not yet }\n/* { */\nfn b() { /* } */ } // b\nfn c() {}\n";
         assert_eq!(code(source), " // b\nfn c() {}\n");
     }
@@ -257,6 +271,8 @@ mod tests {
             "extern crate alloc;",
             "macro_rules! check { ($a:expr) => { assert!($a); }; }",
             "thread_local! { static A: u8 = 1; }",
+            "::std::thread_local! { static A: u8 = 1; }",
+            "crate::check!(1, 2);",
         ] {
             let source = format!("fn a() {{}}\n#[cfg(test)]\n{item}\nfn b() {{}}\n");
             assert_eq!(code(&source), "fn a() {}\n\nfn b() {}\n", "{item}");
@@ -276,7 +292,7 @@ mod tests {
             let source = format!("#[cfg({condition})]\nfn a() {{}}\n");
             assert_eq!(code(&source), source);
         }
-        for condition in ["all(unix, test,)", "any(test, all(test, unix))"] {
+        for condition in ["test,", "all(unix, test,)", "any(test, all(test, unix))"] {
             let source = format!("#[cfg({condition})]\nfn a() {{}}\n");
             assert_eq!(code(&source), "\n", "{condition}");
         }
@@ -287,6 +303,8 @@ mod tests {
         for source in [
             "struct A {\n    #[cfg(test)]\n    calls: HashMap<u8, u8>,\n    name: u8,\n}\n",
             "fn a(x: u8) {\n    match x {\n        #[cfg(test)]\n        1 => {}\n        _ => b(),\n    }\n}\n",
+            "fn a() {\n    #[cfg(test)]\n    const { () }\n    b();\n}\n",
+            "fn a() {\n    #[cfg(test)]\n    unsafe { b() }\n    c();\n}\n",
             "#[cfg_attr(test, derive(Debug))]\nstruct A;\n",
             "#![test_runner(run)]\nfn a() {}\n",
             "#[cfg(test)]\nfn a(",
