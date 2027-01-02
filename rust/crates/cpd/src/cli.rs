@@ -1660,6 +1660,14 @@ fn resolve_config_paths(cfg: &mut ConfigFile, config_dir: &Path) {
             *file = config_dir.join(path).to_string_lossy().to_string();
         }
     }
+    for folder in cfg.skip_isolated.iter_mut().flatten().flatten() {
+        // A folder that is only in the working directory is meant from there:
+        // a config in `.github/linters` names `packages/a` of the project.
+        let beside = config_dir.join(&*folder);
+        if Path::new(&*folder).is_relative() && (beside.exists() || !Path::new(&*folder).exists()) {
+            *folder = beside.to_string_lossy().to_string();
+        }
+    }
     // The dead-code section's file, by the same rule as `baseline`.
     if let Some(DeadCodeSetting::Section(section)) = &mut cfg.dead_code
         && let Some(path) = &section.rust_diagnostics
@@ -3885,6 +3893,19 @@ mod tests {
         assert_eq!(
             v.skip_isolated,
             Some(vec![vec!["libs/a".to_string(), "libs/b".to_string()]])
+        );
+    }
+
+    #[test]
+    fn skip_isolated_folders_of_a_config_are_the_config_folders() {
+        let base = std::env::temp_dir();
+        let inside = base.join("packages/a").to_string_lossy().into_owned();
+        let absolute = base.join("libs/b").to_string_lossy().into_owned();
+        let value = serde_json::json!({ "skipIsolated": [["packages/a", absolute]] });
+        let result = config_from_json(value, &base.join(".jscpd.json"), &base);
+        assert_eq!(
+            result.config.skip_isolated,
+            Some(vec![vec![inside, absolute]])
         );
     }
 

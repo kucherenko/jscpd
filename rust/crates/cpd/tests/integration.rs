@@ -5714,3 +5714,40 @@ fn only_the_flag_can_send_reports_into_a_git_folder() {
     }
     let _ = std::fs::remove_dir_all(&root);
 }
+
+#[test]
+fn the_isolated_folders_of_a_config_do_not_depend_on_the_working_directory() {
+    let dir = config_dir(
+        "isolated-config",
+        &[
+            ("packages/a/x.js", GREET_DUP),
+            ("packages/b/x.js", GREET_DUP),
+            (
+                ".jscpd.json",
+                r#"{"path": ["packages"], "minTokens": 5, "reporters": ["console"],
+                    "skipIsolated": [["packages/a", "packages/b"]]}"#,
+            ),
+            (
+                ".github/linters/.jscpd.json",
+                r#"{"path": ["../../packages"], "minTokens": 5, "reporters": ["console"],
+                    "skipIsolated": [["packages/a", "../../packages/b"]]}"#,
+            ),
+        ],
+    );
+    let scan = |cwd: &std::path::Path, config: &str| {
+        let output = Command::new(cpd_bin())
+            .current_dir(cwd)
+            .args(["--config", config])
+            .output()
+            .expect("failed to run cpd");
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    };
+    let beside = scan(&dir, ".jscpd.json");
+    let below = scan(&dir.join("packages"), "../.jscpd.json");
+    // Names one folder from the working directory and one from its own folder.
+    let linters = scan(&dir, ".github/linters/.jscpd.json");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(beside.contains("Found 0 clones"), "{beside}");
+    assert!(below.contains("Found 0 clones"), "{below}");
+    assert!(linters.contains("Found 0 clones"), "{linters}");
+}
