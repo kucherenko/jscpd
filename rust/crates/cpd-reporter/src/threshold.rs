@@ -88,6 +88,18 @@ mod tests {
     }
 
     #[test]
+    fn threshold_nan_fails_closed() {
+        // `--threshold NaN` (or "NaN" coerced from a config string) parses
+        // as f64::NAN, and every `actual > NaN` comparison is false, so the
+        // gate used to pass no matter how much duplication there was.
+        assert!(
+            run_threshold(Some(f64::NAN), 0.0).is_err(),
+            "a NaN threshold must not silently pass"
+        );
+        assert!(run_threshold(Some(f64::NAN), 99.9).is_err());
+    }
+
+    #[test]
     fn threshold_ok_with_no_threshold_set() {
         let result = report_result(&stats_with_pct(99.9, 99), |_| {}, ThresholdReporter::new);
         assert!(result.is_ok(), "no threshold must always return Ok");

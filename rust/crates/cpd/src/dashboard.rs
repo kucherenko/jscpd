@@ -171,13 +171,15 @@ fn report(
     // directly; --exit-code and --fail-on-empty come from exit_status.
     let threshold_exceeded = opts.threshold.is_some_and(|threshold| {
         let actual = result.statistics.total.percentage;
-        if actual > threshold {
+        // A NaN threshold fails closed, as in the threshold reporter:
+        // `actual > NaN` is always false and would pass the gate silently.
+        if threshold.is_nan() || actual > threshold {
             eprintln!(
                 "ERROR: jscpd found too many duplicates ({:.1}%) over threshold ({:.1}%)",
                 actual, threshold
             );
         }
-        actual > threshold
+        threshold.is_nan() || actual > threshold
     });
     exit_status(
         opts,
