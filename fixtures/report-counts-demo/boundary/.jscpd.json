@@ -1,0 +1,10 @@
+{
+  "boundaries": [
+    {
+      "name": "pricing",
+      "code": ["core"],
+      "notIn": ["web/**"],
+      "disable": ["semantic"]
+    }
+  ]
+}

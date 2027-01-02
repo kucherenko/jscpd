@@ -102,7 +102,7 @@ impl Files {
         self.0
             .entry(resolve_fragment_path(fragment))
             .or_insert_with_key(|path| SourceFile {
-                source: SourceText::new(std::fs::read_to_string(path).unwrap_or_default()),
+                source: SourceText::new(cpd_finder::source::read(path).unwrap_or_default()),
                 blocks: None,
             })
     }

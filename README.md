@@ -71,7 +71,7 @@ Uploads SARIF results to GitHub Code Scanning by default. See [CI & Pre-Commit H
 | [Editors](docs/editors.md) | `jscpd --lsp`, the language server: setup for Neovim, Helix, Sublime Text, Emacs and JetBrains IDEs |
 | [Programming API](docs/api.md) | Rust API (`cpd-finder` crate) |
 | [CI & Pre-Commit Hooks](docs/ci-and-hooks.md) | GitHub Action, Docker image, pre-commit hooks |
-| [Monorepos](docs/monorepos.md) | Root or per-package runs, `--skip-isolated`, Turborepo and Nx task settings |
+| [Monorepos](docs/monorepos.md) | Root or per-package runs, `--skip-isolated`, Turborepo, Nx and moon task settings |
 | [Packages](docs/packages.md) | npm packages and crates that make up a release |
 | [Supported formats](FORMATS.md) | All 225 formats with their file extensions |
 | [Runnable demos](fixtures) | One `fixtures/<feature>-demo/` directory per feature, each README lists the commands with their expected output |
@@ -158,7 +158,6 @@ The `jscpd` npm package is downloaded **10M+ times per month**, and [6,000+ repo
 
 | Project | How it runs jscpd |
 | --- | --- |
-| [JetBrains IntelliJ IDEA](https://github.com/JetBrains/intellij-community/blob/master/tools/jscpd.MODULE.bazel) | Bazel pins jscpd 5.4.2 and runs it as the copy-paste test of several areas |
 | [Microsoft MSTest](https://github.com/microsoft/testfx/blob/main/.github/workflows/dedup-analysis.yml) | A workflow scans the C# sources and has a model review the top findings |
 | [AWS Toolkit for VS Code](https://github.com/aws/aws-toolkit-vscode/blob/master/.github/workflows/node.js.yml) | Every pull request runs jscpd and keeps the clones that touch the diff |
 | [Google Cloud Document AI samples](https://github.com/GoogleCloudPlatform/document-ai-samples/blob/main/.github/linters/.jscpd.json) | Super Linter with a jscpd config of its own |

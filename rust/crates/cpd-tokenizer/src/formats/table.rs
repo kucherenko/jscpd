@@ -1,0 +1,1202 @@
+//! The formats, with the file extensions and file names that tell them.
+
+#[derive(Debug, Clone)]
+pub struct FormatEntry {
+    pub name: &'static str,
+    pub extensions: &'static [&'static str],
+    pub parent: Option<&'static str>,
+}
+
+/// All supported language formats (225 entries).
+pub static SUPPORTED_FORMATS: &[FormatEntry] = &[
+    FormatEntry {
+        name: "abap",
+        extensions: &["abap"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "actionscript",
+        extensions: &["as"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ada",
+        extensions: &["ada"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "apacheconf",
+        extensions: &["apacheconf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "apl",
+        extensions: &["apl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "applescript",
+        extensions: &["applescript"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "arduino",
+        extensions: &["ino"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "arff",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "asciidoc",
+        extensions: &["adoc", "asciidoc"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "asm6502",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "aspnet",
+        extensions: &["asp", "aspx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "autohotkey",
+        extensions: &["ahk", "ah2"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "autoit",
+        extensions: &["au3"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "bash",
+        extensions: &["sh", "ksh", "bash", "zsh", "bats"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "basic",
+        extensions: &["bas"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "batch",
+        extensions: &["bat", "cmd"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "bison",
+        extensions: &["y", "yacc", "bison"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "brainfuck",
+        extensions: &["b", "bf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "bro",
+        extensions: &["zeek", "bro"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "c",
+        extensions: &["c", "z80"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "c-header",
+        extensions: &["h"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "clike",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "clojure",
+        extensions: &["cljs", "clj", "cljc", "cljd", "cljx", "edn"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "coffeescript",
+        extensions: &["coffee"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "comments",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cpp",
+        extensions: &["cpp", "c++", "cc", "cxx", "cppm", "ixx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cpp-header",
+        extensions: &["hpp", "h++", "hh", "hxx", "ipp", "tpp", "inl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "crystal",
+        extensions: &["cr"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "csharp",
+        extensions: &["cs", "csx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "csp",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "css-extras",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "css",
+        extensions: &["css", "gss"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "d",
+        extensions: &["d"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "dart",
+        extensions: &["dart"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "diff",
+        extensions: &["diff", "patch"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "django",
+        extensions: &["jinja", "jinja2", "j2"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "docker",
+        extensions: &["dockerfile", "Dockerfile", "containerfile"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "eiffel",
+        extensions: &["e"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "elixir",
+        extensions: &["ex", "exs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "elm",
+        extensions: &["elm"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "erb",
+        extensions: &["erb", "rhtml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "erlang",
+        extensions: &["erl", "erlang", "hrl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "flow",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "fortran",
+        extensions: &["f", "for", "f77", "f90"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "fsharp",
+        extensions: &["fs", "fsi", "fsx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gdscript",
+        extensions: &["gd"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gedcom",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gherkin",
+        extensions: &["feature"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "git",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "glsl",
+        extensions: &[
+            "glsl", "vert", "frag", "geom", "tesc", "tese", "comp", "rgen", "rint", "rahit",
+            "rchit", "rmiss", "rcall",
+        ],
+        parent: None,
+    },
+    FormatEntry {
+        name: "go",
+        extensions: &["go"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "graphql",
+        extensions: &["graphql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "groovy",
+        extensions: &["groovy", "gradle", "gvy"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "haml",
+        extensions: &["haml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "handlebars",
+        extensions: &["hb", "hbs", "handlebars"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "haskell",
+        extensions: &["hs", "lhs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "haxe",
+        extensions: &["hx", "hxml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "hpkp",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "hsts",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "http",
+        extensions: &["http"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ichigojam",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "icon",
+        extensions: &["icn"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "inform7",
+        extensions: &["ni", "i7x"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ini",
+        extensions: &["ini"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "io",
+        extensions: &["io"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "j",
+        extensions: &["ijs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "java",
+        extensions: &["java"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "javascript",
+        extensions: &["js", "es", "es6", "mjs", "cjs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "jolie",
+        extensions: &["ol", "iol"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "json",
+        extensions: &["json", "map", "jsonld", "jsonc", "webmanifest"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "jsx",
+        extensions: &["jsx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "julia",
+        extensions: &["jl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "keymap",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "kotlin",
+        extensions: &["kt", "kts"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "latex",
+        extensions: &["tex"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "less",
+        extensions: &["less"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "liquid",
+        extensions: &["liquid"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "lisp",
+        extensions: &["cl", "lisp", "el"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "livescript",
+        extensions: &["ls"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "lolcode",
+        extensions: &["lol"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "lua",
+        extensions: &["lua"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "makefile",
+        extensions: &["mk", "mak", "make"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "markdown",
+        extensions: &["md", "markdown", "mkd"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "markup",
+        extensions: &[
+            "html", "htm", "xml", "xsl", "xslt", "svg", "ejs", "jsp", "xhtml",
+        ],
+        parent: None,
+    },
+    FormatEntry {
+        name: "matlab",
+        extensions: &["matlab"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "mel",
+        extensions: &["mel"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "mizar",
+        extensions: &["miz"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "monkey",
+        extensions: &["monkey", "monkey2"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "n4js",
+        extensions: &["n4js", "n4jsd"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "nasm",
+        extensions: &["asm", "nasm", "nas"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "nginx",
+        extensions: &["nginx", "nginxconf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "nim",
+        extensions: &["nim", "nims", "nimble"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "nix",
+        extensions: &["nix"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "nsis",
+        extensions: &["nsh", "nsi"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "objectivec",
+        extensions: &["m", "mm"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ocaml",
+        extensions: &["ocaml", "ml", "mli", "mll", "mly"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "opencl",
+        extensions: &["opencl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "oz",
+        extensions: &["oz"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "parigp",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "pascal",
+        extensions: &["pas", "p"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "perl",
+        extensions: &["pl", "pm"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "php",
+        extensions: &["php", "phtml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "plsql",
+        extensions: &["plsql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "powershell",
+        extensions: &["ps1", "psd1", "psm1"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "processing",
+        extensions: &["pde"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "prolog",
+        extensions: &["pro"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "properties",
+        extensions: &["properties"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "protobuf",
+        extensions: &["proto"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "pug",
+        extensions: &["pug", "jade"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "puppet",
+        extensions: &["pp", "puppet"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "pure",
+        extensions: &["pure"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "python",
+        extensions: &["py", "pyi", "pyx", "pxd", "pxi"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "q",
+        extensions: &["q"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "qore",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "r",
+        extensions: &["r", "R"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "razor",
+        extensions: &["cshtml", "razor"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "reason",
+        extensions: &["re", "rei"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "renpy",
+        extensions: &["rpy"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "rest",
+        extensions: &["rst", "rest"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "rip",
+        extensions: &["rip"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "roboconf",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ruby",
+        extensions: &["rb", "rake", "gemspec", "ru", "podspec", "jbuilder", "thor"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "rust",
+        extensions: &["rs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "sas",
+        extensions: &["sas"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "sass",
+        extensions: &["sass"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "scala",
+        extensions: &["scala", "sbt"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "scheme",
+        extensions: &["scm", "ss"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "scss",
+        extensions: &["scss"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "svelte",
+        extensions: &["svelte"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "smalltalk",
+        extensions: &["st"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "smarty",
+        extensions: &["smarty", "tpl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "soy",
+        extensions: &["soy"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "sql",
+        extensions: &["sql", "cql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "stylus",
+        extensions: &["styl", "stylus"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "swift",
+        extensions: &["swift"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "tap",
+        extensions: &["tap"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "tcl",
+        extensions: &["tcl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "textile",
+        extensions: &["textile"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "tsx",
+        extensions: &["tsx"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "tt2",
+        extensions: &["tt2"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "twig",
+        extensions: &["twig"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "typescript",
+        extensions: &["ts", "mts", "cts"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "txt",
+        extensions: &["txt"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "vbnet",
+        extensions: &["vb"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "velocity",
+        extensions: &["vtl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "verilog",
+        extensions: &["v"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "vhdl",
+        extensions: &["vhd", "vhdl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "vim",
+        extensions: &["vim"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "visual-basic",
+        extensions: &["vbs", "vba"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "astro",
+        extensions: &["astro"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "vue",
+        extensions: &["vue"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "wasm",
+        extensions: &["wat", "wast"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "wiki",
+        extensions: &["wiki", "mediawiki", "wikitext"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "xeora",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "xojo",
+        extensions: &[
+            "xojo_code",
+            "xojo_script",
+            "xojo_window",
+            "xojo_menu",
+            "xojo_report",
+            "xojo_toolbar",
+        ],
+        parent: None,
+    },
+    FormatEntry {
+        name: "xquery",
+        extensions: &["xy", "xquery"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "yaml",
+        extensions: &["yaml", "yml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "abnf",
+        extensions: &["abnf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "agda",
+        extensions: &["agda"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "antlr4",
+        extensions: &["g4"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "apex",
+        extensions: &["cls", "trigger", "apex"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "aql",
+        extensions: &["aql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "armasm",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "awk",
+        extensions: &["awk"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "bicep",
+        extensions: &["bicep"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "blood",
+        extensions: &["blood"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "bnf",
+        extensions: &["bnf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cfscript",
+        extensions: &["cfc"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cfml",
+        extensions: &["cfm"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cmake",
+        extensions: &["cmake"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cobol",
+        extensions: &["cob", "cbl", "cpy", "cobol"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "csv",
+        extensions: &["csv"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "cypher",
+        extensions: &["cypher", "cyp"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "dhall",
+        extensions: &["dhall"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "dns-zone-file",
+        extensions: &["zone", "arpa"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "dot",
+        extensions: &["dot", "gv"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ebnf",
+        extensions: &["ebnf"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "editorconfig",
+        extensions: &["editorconfig"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "excel-formula",
+        extensions: &["xlsx", "xls"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "factor",
+        extensions: &["factor"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ftl",
+        extensions: &["ftl", "ftlh"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gcode",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gettext",
+        extensions: &["po"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "gml",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "go-module",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "hcl",
+        extensions: &["tf", "hcl", "tfvars"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "hlsl",
+        extensions: &["hlsl", "hlsli", "fx", "fxh", "cginc"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "idris",
+        extensions: &["idr"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "ignore",
+        extensions: &["gitignore"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "jq",
+        extensions: &["jq"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "json5",
+        extensions: &["json5"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "kusto",
+        extensions: &["kql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "lilypond",
+        extensions: &["ly"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "linker-script",
+        extensions: &["ld"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "llvm",
+        extensions: &["ll"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "log",
+        extensions: &["log"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "mermaid",
+        extensions: &["mmd", "mermaid"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "mongodb",
+        extensions: &["mongodb"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "n1ql",
+        extensions: &["n1ql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "odin",
+        extensions: &["odin"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "openqasm",
+        extensions: &["qasm"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "plant-uml",
+        extensions: &["puml", "plantuml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "powerquery",
+        extensions: &["pq"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "promql",
+        extensions: &["promql"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "purescript",
+        extensions: &["purs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "qsharp",
+        extensions: &["qs"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "racket",
+        extensions: &["rkt"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "regex",
+        extensions: &["regex", "regexp"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "rego",
+        extensions: &["rego"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "rescript",
+        extensions: &["res"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "robotframework",
+        extensions: &["robot"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "shell-session",
+        extensions: &["sh-session"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "smali",
+        extensions: &["smali"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "solidity",
+        extensions: &["sol"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "sparql",
+        extensions: &["rq"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "stata",
+        extensions: &["do", "ado", "mata"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "toml",
+        extensions: &["toml"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "turtle",
+        extensions: &["ttl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "typoscript",
+        extensions: &["typoscript"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "unrealscript",
+        extensions: &["uc"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "uri",
+        extensions: &[],
+        parent: None,
+    },
+    FormatEntry {
+        name: "vala",
+        extensions: &["vala", "vapi"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "wgsl",
+        extensions: &["wgsl"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "wolfram",
+        extensions: &["wl", "nb"],
+        parent: None,
+    },
+    FormatEntry {
+        name: "zig",
+        extensions: &["zig"],
+        parent: None,
+    },
+];
+
+/// Conventional file names that say what a file is when its extension does
+/// not: `Makefile` has none, and `CMakeLists.txt` would otherwise be plain
+/// text. A name here wins over the extension. Lockfiles and checksum lists
+/// (`go.sum`, `Gemfile.lock`) are left out: they are generated, and the
+/// lines they share across modules are not duplication anyone can fix.
+pub static FILE_NAMES: &[(&str, &str)] = &[
+    (".htaccess", "apacheconf"),
+    ("apache2.conf", "apacheconf"),
+    ("httpd.conf", "apacheconf"),
+    (".bash_aliases", "bash"),
+    (".bash_logout", "bash"),
+    (".bash_profile", "bash"),
+    (".bashrc", "bash"),
+    (".profile", "bash"),
+    (".zlogin", "bash"),
+    (".zprofile", "bash"),
+    (".zshenv", "bash"),
+    (".zshrc", "bash"),
+    ("PKGBUILD", "bash"),
+    ("CMakeLists.txt", "cmake"),
+    ("Containerfile", "docker"),
+    ("Dockerfile", "docker"),
+    (".editorconfig", "editorconfig"),
+    ("Emakefile", "erlang"),
+    ("rebar.config", "erlang"),
+    ("go.mod", "go-module"),
+    ("go.work", "go-module"),
+    ("Jenkinsfile", "groovy"),
+    ("BSDmakefile", "makefile"),
+    ("GNUmakefile", "makefile"),
+    ("Makefile", "makefile"),
+    ("makefile", "makefile"),
+    ("nginx.conf", "nginx"),
+    ("Berksfile", "ruby"),
+    ("Brewfile", "ruby"),
+    ("Capfile", "ruby"),
+    ("Dangerfile", "ruby"),
+    ("Fastfile", "ruby"),
+    ("Gemfile", "ruby"),
+    ("Guardfile", "ruby"),
+    ("Podfile", "ruby"),
+    ("Rakefile", "ruby"),
+    ("Thorfile", "ruby"),
+    ("Vagrantfile", "ruby"),
+    ("Pipfile", "toml"),
+    (".exrc", "vim"),
+    (".gvimrc", "vim"),
+    (".vimrc", "vim"),
+    ("_vimrc", "vim"),
+    ("gvimrc", "vim"),
+    ("vimrc", "vim"),
+];

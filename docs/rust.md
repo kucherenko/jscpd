@@ -1388,6 +1388,7 @@ jscpd v4 (TypeScript engine) is maintained on the [`master-v4`](https://github.c
 | Config file | `.jscpd.json` with camelCase keys | Same — `.jscpd.json` with camelCase keys |
 | Cross-format detection | Vue SFC, Svelte, Astro, Markdown | Same — per-block tokenization |
 | Token counts | Varies by tokenizer; counts include whitespace and newline tokens | Lower. v5 does not count whitespace and newline tokens, so the printed counts are about 60% of v4's on TypeScript and Python. `--min-tokens` still cuts at the same place and finds the same clones, so keep your `minTokens` value |
+| File encodings | Every file is read as UTF-8, a byte that is not UTF-8 becomes `�` | UTF-8, and UTF-16 with a byte-order mark. Any other file is read as Windows-1252, so strings that differ stay different; if it is mostly UTF-8, only the other bytes are. A binary file is left out |
 | `--reporters` | All v4 reporters | All v4 reporters except `full` (use `console-full`) |
 | `--no-gitignore` | Default respects `.gitignore` | Same behavior, same flag name |
 | Symbolic links | Followed by default; `--noSymlinks` to skip them | Skipped by default; `--follow-symlinks` (config `followSymlinks: true`) to follow them. A v4 config with `noSymlinks: false` still maps to following |

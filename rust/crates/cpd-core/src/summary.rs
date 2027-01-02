@@ -263,7 +263,7 @@ pub fn has_control_flow(format: &str) -> bool {
 /// branches.
 ///
 /// These are the tokenizer's own format *names*
-/// (`cpd-tokenizer/src/formats.rs`), not file extensions: html/htm/xml/svg
+/// (`cpd-tokenizer/src/formats/table.rs`), not file extensions: html/htm/xml/svg
 /// all tokenize as `markup` (`html` is the name a component file's markup
 /// block and a Markdown html snippet carry), `.puml`/`.plantuml` as
 /// `plant-uml`, `.tpl` as `smarty`, `.jade` as `pug`, and `.vtl` as
@@ -753,7 +753,7 @@ pub fn compute_summary(
             let path = crate::paths::clean_source_id(&fragment.source_id);
             let entry = dup.entry(path.to_string()).or_default();
             entry.0 += clone.fragment_lines(index);
-            entry.1 += clone.token_count as u64;
+            entry.1 += clone.fragment_tokens(index);
         }
     }
 

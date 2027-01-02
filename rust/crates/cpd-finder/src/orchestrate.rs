@@ -1,6 +1,7 @@
 // orchestrate.rs
 
 use crate::pass::{ClonePass, PassContext, PassSource};
+use crate::source;
 use crate::statistics;
 use crate::walker::{WalkConfig, take_all_files, walk_all};
 use cpd_core::detect::{
@@ -9,7 +10,7 @@ use cpd_core::detect::{
 use cpd_core::models::{
     CpdClone, DetectionToken, KindFilter, SourceFile, SourceStats, Statistics, covered_lines,
 };
-use cpd_similarity::{Form, FormSource, Names, discount_token_lines, find_similar};
+use cpd_similarity::{Form, FormSource, Names, discount_token_clones, find_similar};
 use cpd_tokenizer::tokenizer::{
     Mode, TokenizeOptions, code_ignore_ranges, compile_ignore_patterns, tokenize_to_detection,
     tokenize_to_detection_maps,
@@ -330,7 +331,7 @@ pub fn run_excluding(config: &RunConfig, exclude_dirs: &[PathBuf]) -> Result<Run
         similar.retain(asked);
     }
     // A line that a token clone reports counts once.
-    discount_token_lines(&mut clones);
+    discount_token_clones(&mut clones);
 
     // 5. Compute statistics.
     let statistics = statistics::compute(&source_files, &clones);
@@ -461,13 +462,14 @@ pub fn prepare_files_in(
                 // original mmap approach.
                 let f = std::fs::File::open(&file.real_path).ok()?;
                 let map = unsafe { memmap2::Mmap::map(&f) }.ok()?;
-                // Line-count filter — fast O(n) pass before UTF-8 decode.
-                if !preparer.fits_lines(&map) {
+                let content = source::decode(&map);
+                let bytes = content.as_ref().map_or(&map[..], |text| text.as_bytes());
+                if !preparer.fits_lines(bytes) {
                     return preparer
-                        .too_long(&map)
+                        .too_long(bytes)
                         .then(|| Err(file.path.to_string_lossy().into_owned()));
                 }
-                let content = str::from_utf8(&map).ok()?;
+                let content = content?;
                 // The id is the walked path anchored at the scan root: the
                 // name reports show, `--ignore` matched and the path filters
                 // compare. Behind a symlink the canonical path differs; it
@@ -479,8 +481,10 @@ pub fn prepare_files_in(
                 } else {
                     file.real_path.to_string_lossy().into_owned()
                 };
-                let text =
-                    preparer.prepare(id.clone(), real_path.clone(), &file.format, content)?;
+                let mut text =
+                    preparer.prepare(id.clone(), real_path.clone(), &file.format, &content)?;
+                // The size on disk, not that of the decoded text.
+                text.sources[0].bytes = map.len() as u64;
                 Some(Ok(PreparedFile {
                     id,
                     real_path,

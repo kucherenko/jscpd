@@ -1,0 +1,16 @@
+@model OrdersPage
+
+<h1>Orders of @Model.Customer</h1>
+<p>Questions? Write to orders@@example.com</p>
+
+<table class="list">
+    <tr><th>Number</th><th>Date</th><th>Total</th></tr>
+    @foreach (var order in Model.Orders.Where(o => o.Total > 0)) {
+        var late = order.Due < DateTime.Now && !order.Paid;
+        <tr class="@(late ? "late" : "")">
+            <td>@order.Number</td>
+            <td>@order.Date.ToString("d")</td>
+            <td>@order.Total.ToString("C")</td>
+        </tr>
+    }
+</table>

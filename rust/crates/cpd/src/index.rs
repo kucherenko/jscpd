@@ -11,7 +11,7 @@ use cpd_finder::orchestrate::{
 };
 use cpd_finder::statistics;
 use cpd_finder::walker::{WalkConfig, ignored_by_files, walk_excluding};
-use cpd_similarity::{FormSource, discount_token_lines, find_similar};
+use cpd_similarity::{FormSource, discount_token_clones, find_similar};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -166,7 +166,7 @@ impl ScanIndex {
     pub fn statistics(&self) -> Statistics {
         let mut clones: Vec<CpdClone> = self.clones().cloned().collect();
         // A line that a token clone reports counts once, as in a report.
-        discount_token_lines(&mut clones);
+        discount_token_clones(&mut clones);
         self.statistics_of(&clones)
     }
 
@@ -276,6 +276,7 @@ impl ScanIndex {
             None => (self.walk_format(Path::new(id))?, String::new()),
         };
         let from_disk;
+        let mut size = None;
         let text = match text {
             Some(text) => text,
             None => {
@@ -283,8 +284,9 @@ impl ScanIndex {
                     true => id,
                     false => real_path.as_str(),
                 };
-                match std::fs::read_to_string(path) {
+                match cpd_finder::source::read(path) {
                     Ok(content) => {
+                        size = std::fs::metadata(path).ok().map(|file| file.len());
                         from_disk = content;
                         &from_disk
                     }
@@ -296,7 +298,7 @@ impl ScanIndex {
                 }
             }
         };
-        let Some(text) =
+        let Some(mut text) =
             FilePreparer::new(&self.run).prepare(id.to_string(), real_path.clone(), &format, text)
         else {
             // Too short or too long for the run, as a scan would find it:
@@ -304,6 +306,10 @@ impl ScanIndex {
             let keys = self.pool_keys_of(id);
             return self.files.remove(id).map(|_| keys);
         };
+        if let Some(size) = size {
+            // The size on disk, as in a scan, not that of the decoded text.
+            text.sources[0].bytes = size;
+        }
         // The same tokens at the same places, as when an editor opens a file
         // with the text the index has: the pools would find what they found.
         let unchanged = self.files.get(id).is_some_and(|old| {
@@ -496,6 +502,31 @@ mod tests {
             &dir.join("notes.unknownext").to_string_lossy(),
             Some(BODY)
         ));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_file_in_an_older_encoding_is_read_again_from_the_disk() {
+        let dir = project(&[("a.js", BODY), ("b.js", BODY)]);
+        let a = dir.join("a.js");
+        std::fs::write(&a, [b"// Gr\xF6\xDFe\n", BODY.as_bytes()].concat()).unwrap();
+        let pool = cpd_finder::orchestrate::build_thread_pool(Some(2));
+        let run = RunConfig {
+            paths: vec![dir.clone()],
+            min_tokens: 20,
+            min_lines: 3,
+            ..RunConfig::default()
+        };
+        let mut index = ScanIndex::build(&pool, run, Vec::new());
+        assert_eq!(index.clones().count(), 1);
+        let size = std::fs::metadata(&a).unwrap().len();
+        let a = a.to_string_lossy().into_owned();
+        assert_eq!(index.files[&a].sources[0].bytes, size);
+        assert!(index.update(&pool, &a, Some("export const x = 1;\n")));
+        assert_eq!(index.clones().count(), 0);
+        assert!(index.update(&pool, &a, None), "back to the disk version");
+        assert_eq!(index.clones().count(), 1);
+        assert_eq!(index.files[&a].sources[0].bytes, size);
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -304,6 +304,7 @@ impl Checker {
                     method: None,
                     similarity: Some(pair.similarity),
                     tokens: original.token_count.min(copy.token_count),
+                    lines: u64::from(copy.end.line.saturating_sub(copy.start.line) + 1),
                     copy: unit_place(&to.id, copy),
                     protected: unit_place(&from.id, original),
                 });
@@ -442,7 +443,7 @@ impl Scan {
             files
                 .par_iter()
                 .filter_map(|file| {
-                    let content = std::fs::read_to_string(&file.real_path).ok()?;
+                    let content = cpd_finder::source::read(&file.real_path).ok()?;
                     let real_path = match file.real_path == file.path {
                         true => String::new(),
                         false => file.real_path.to_string_lossy().into_owned(),
@@ -570,10 +571,10 @@ impl<'r> Guard<'r> {
     /// the other a place the rule keeps the code out of.
     fn violation(&self, clone: &CpdClone) -> Option<Violation> {
         let (a, b) = (&clone.fragment_a, &clone.fragment_b);
-        let (protected, copy) = if self.protects(a) && self.forbids(b) {
-            (a, b)
+        let (protected, copy, side) = if self.protects(a) && self.forbids(b) {
+            (a, b, 1)
         } else if self.protects(b) && self.forbids(a) {
-            (b, a)
+            (b, a, 0)
         } else {
             return None;
         };
@@ -582,6 +583,7 @@ impl<'r> Guard<'r> {
             method: clone.similarity_method,
             similarity: clone.similarity,
             tokens: clone.token_count,
+            lines: clone.reported_fragment_lines(side),
             copy: Place {
                 fragment: copy.clone(),
                 function: None,
@@ -765,7 +767,7 @@ fn settle(mut found: Vec<Violation>, names: &Names) -> Vec<Violation> {
     found.sort_by(|x, y| {
         rank(x)
             .cmp(&rank(y))
-            .then(y.copy_lines().cmp(&x.copy_lines()))
+            .then(y.lines.cmp(&x.lines))
             .then(
                 y.similarity
                     .unwrap_or(1.0)
@@ -831,6 +833,7 @@ mod tests {
             method: (kind == CloneKind::Similar).then_some(SimilarityMethod::Ast),
             similarity,
             tokens: 50,
+            lines: u64::from(copy.2 - copy.1 + 1),
             copy: place(copy.0, copy.1, copy.2),
             protected: place("/p/backend/Fees.kt", 10, 30),
         }

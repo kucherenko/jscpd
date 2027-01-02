@@ -348,7 +348,7 @@ pub fn read_file_cached<'a>(
     cache
         .entry(resolve_fragment_path(fragment))
         .or_insert_with_key(|path| {
-            SourceText::new(std::fs::read_to_string(path).unwrap_or_default())
+            SourceText::new(cpd_finder::source::read(path).unwrap_or_default())
         })
 }
 
@@ -520,7 +520,7 @@ impl FingerprintCache {
         let loaded: Vec<_> = pool.install(|| {
             keys.into_par_iter()
                 .map(|key| {
-                    let content = std::fs::read_to_string(&key.0).unwrap_or_default();
+                    let content = cpd_finder::source::read(&key.0).unwrap_or_default();
                     let tokens = tokenize_file_for_identity(&key.0, &content, &key.1, key.2);
                     (key, content, tokens)
                 })
@@ -591,7 +591,7 @@ pub fn clone_pair_hash(
 /// Print a source snippet for a fragment, with optional color dimming.
 pub fn print_snippet(fragment: &Fragment, style: &Style, max_display: usize) {
     let resolved = resolve_fragment_path(fragment);
-    let content = match std::fs::read_to_string(&resolved) {
+    let content = match cpd_finder::source::read(&resolved) {
         Ok(c) => c,
         Err(_) => return,
     };
