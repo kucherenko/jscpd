@@ -14,12 +14,12 @@ categories = ["development-tools", "parsing"]
 
 [dependencies]
 cpd-core = { version = "0.2.0", path = "../cpd-core" }
-oxc_parser = { version = "0.163", features = ["benchmarking"] }
-oxc_allocator = "0.163"
-oxc_span = "0.163"
-oxc_ast = "0.163"
-oxc_ast_visit = "0.163"
-oxc_syntax = "0.163"
+oxc_parser = { version = "0.165", features = ["benchmarking"] }
+oxc_allocator = "0.165"
+oxc_span = "0.165"
+oxc_ast = "0.165"
+oxc_ast_visit = "0.165"
+oxc_syntax = "0.165"
 log = "0.4"
 regex = "1"
 

@@ -27,13 +27,13 @@ cpd-core = { version = "0.2.0", path = "../cpd-core" }
 cpd-finder = { version = "0.2.0", path = "../cpd-finder" }
 cpd-reporter = { version = "0.2.0", path = "../cpd-reporter" }
 cpd-tokenizer = { version = "0.2.0", path = "../cpd-tokenizer" }
-oxc_allocator = "0.163"
-oxc_ast = "0.163"
-oxc_ast_visit = "0.163"
-oxc_parser = "0.163"
-oxc_semantic = "0.163"
-oxc_span = "0.163"
-oxc_syntax = "0.163"
+oxc_allocator = "0.165"
+oxc_ast = "0.165"
+oxc_ast_visit = "0.165"
+oxc_parser = "0.165"
+oxc_semantic = "0.165"
+oxc_span = "0.165"
+oxc_syntax = "0.165"
 ruff_python_ast = "0.0.25"
 ruff_python_parser = "0.0.25"
 rustc-hash = "2"
