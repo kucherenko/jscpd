@@ -998,12 +998,11 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
     let mut base_url: Option<Option<PathBuf>> = None;
     let mut paths = None;
     let mut current = Some((directory.to_path_buf(), text.to_string()));
-    // The configs still to read, the next one last.
+    // What is still to read, the next one last.
     let mut inherited: Vec<(PathBuf, String)> = Vec::new();
-    for _ in 0..MAX_EXTENDS {
-        if let Some((config_dir, text)) = current.take()
-            && let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text))
-        {
+    let mut read = 0;
+    while let Some((config_dir, text)) = current {
+        if let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&strip_jsonc(&text)) {
             if let Some(options) = json.get_mut("compilerOptions") {
                 if base_url.is_none() {
                     base_url = options.get("baseUrl").map(|base| {
@@ -1016,9 +1015,6 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
                         .get_mut("paths")
                         .map(|table| (config_dir.clone(), table.take()));
                 }
-            }
-            if base_url.is_some() && paths.is_some() {
-                break;
             }
             // Since TypeScript 5.0 `extends` may be a list. A later entry wins
             // over an earlier one, so it is read first, with all it extends.
@@ -1034,10 +1030,13 @@ fn tsconfig_aliases(directory: &Path, text: &str) -> Vec<PathAlias> {
                     .map(|e| (config_dir.clone(), e.to_string())),
             );
         }
-        let Some((config_dir, specifier)) = inherited.pop() else {
+        read += 1;
+        if read == MAX_EXTENDS || (base_url.is_some() && paths.is_some()) {
             break;
-        };
-        current = read_extends(&config_dir, &specifier, &mut seen);
+        }
+        // An entry that cannot be read, such as a package, is passed over.
+        current = std::iter::from_fn(|| inherited.pop())
+            .find_map(|(dir, specifier)| read_extends(&dir, &specifier, &mut seen));
     }
     let Some((paths_dir, serde_json::Value::Object(paths))) = paths else {
         return Vec::new();
@@ -4259,6 +4258,18 @@ mod tests {
             let expected: Vec<_> = target.iter().map(|t| tree.path().join(t)).collect();
             assert_eq!(targets, expected, "{list}");
         }
+    }
+
+    #[test]
+    fn packages_in_a_list_of_extends_do_not_use_up_the_limit() {
+        let tree = TempTree::new("extends-packages");
+        tree.write(
+            "aliases.json",
+            r#"{"compilerOptions": {"paths": {"@lib/*": ["./lib/*"]}}}"#,
+        );
+        let packages = r#", "@tsconfig/strictest""#.repeat(MAX_EXTENDS);
+        let config = format!(r#"{{"extends": ["./aliases.json"{packages}]}}"#);
+        assert_eq!(tsconfig_aliases(tree.path(), &config).len(), 1);
     }
 
     #[test]
