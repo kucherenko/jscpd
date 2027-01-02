@@ -38,7 +38,18 @@ pub fn get_format_by_shebang(first_line: &str) -> Option<&'static str> {
         Some("javascript")
     } else if first_line.contains("ruby") {
         Some("ruby")
-    } else if first_line.contains("bash") || first_line.contains("/sh") {
+    } else if first_line.contains("bash")
+        || first_line.contains("/sh")
+        || first_line.strip_prefix("#!").is_some_and(|line| {
+            let mut words = line.split_whitespace();
+            let env = words.next().is_some_and(|path| path.ends_with("/env"));
+            let command = match words.next() {
+                Some("-S") => words.next(),
+                command => command,
+            };
+            env && command == Some("sh")
+        })
+    {
         Some("bash")
     } else if first_line.contains("perl") {
         Some("perl")
