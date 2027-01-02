@@ -110,8 +110,12 @@ impl ThresholdCheck {
     }
 
     /// Whether the run is over the limit. A percentage equal to it passes.
+    /// A NaN limit (`--threshold NaN`, or `"NaN"` coerced from a config
+    /// string) is over the limit too: every comparison with NaN is false,
+    /// so without this the gate would pass at any duplication level.
     pub(crate) fn exceeded(&self, total: &StatRow) -> bool {
-        self.limit.is_some_and(|limit| self.actual(total) > limit)
+        self.limit
+            .is_some_and(|limit| limit.is_nan() || self.actual(total) > limit)
     }
 }
 
