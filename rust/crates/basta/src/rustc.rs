@@ -362,7 +362,6 @@ fn item_end(text: &str, line: u32, kind: SymbolKind) -> (u32, u32) {
     }
     let bytes = text.as_bytes();
     let (mut depth, mut at) = (0i32, offset);
-    let mut in_string = false;
     let mut in_line_comment = false;
     let mut block_comment = 0u32;
     while at < bytes.len() {
@@ -380,12 +379,9 @@ fn item_end(text: &str, line: u32, kind: SymbolKind) -> (u32, u32) {
                 block_comment += 1;
                 at += 1;
             }
-        } else if in_string {
-            if b == b'\\' {
-                at += 1;
-            } else if b == b'"' {
-                in_string = false;
-            }
+        } else if let Some(next_at) = skip_rust_literal(text, at) {
+            at = next_at;
+            continue;
         } else {
             match b {
                 b'/' if next == Some(b'/') => in_line_comment = true,
@@ -393,7 +389,6 @@ fn item_end(text: &str, line: u32, kind: SymbolKind) -> (u32, u32) {
                     block_comment = 1;
                     at += 1;
                 }
-                b'"' => in_string = true,
                 b'{' => depth += 1,
                 b'}' => {
                     depth -= 1;
@@ -411,9 +406,165 @@ fn item_end(text: &str, line: u32, kind: SymbolKind) -> (u32, u32) {
     position(text, bytes.len().saturating_sub(1))
 }
 
+/// The byte offset past a Rust string, raw string, byte/C string, char/byte
+/// literal, lifetime (`'a`, `'r#a`), or raw identifier (`r#type`) starting at
+/// `at`, if one starts there. Consuming lifetimes and raw identifiers whole
+/// keeps their internal bytes (`'r"..."`, `r#r"..."`) from being retried as
+/// raw-string prefixes.
+fn skip_rust_literal(text: &str, at: usize) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let prev_is_ident = at > 0
+        && (bytes[at - 1].is_ascii_alphanumeric()
+            || bytes[at - 1] == b'_'
+            || bytes[at - 1] >= 0x80);
+
+    match bytes[at] {
+        b'"' => Some(skip_suffix(text, skip_quoted_string(bytes, at))),
+        b'\'' => {
+            if let Some(end) = skip_char_literal(text, at, false) {
+                return Some(skip_suffix(text, end));
+            }
+            if bytes.get(at + 1) == Some(&b'r')
+                && bytes.get(at + 2) == Some(&b'#')
+                && let Some(end) = ident_end(text, at + 3)
+            {
+                return Some(end);
+            }
+            ident_end(text, at + 1)
+        }
+        b'b' | b'c' | b'r' if !prev_is_ident => {
+            if bytes[at] == b'r'
+                && bytes.get(at + 1) == Some(&b'#')
+                && let Some(end) = ident_end(text, at + 2)
+            {
+                return Some(end);
+            }
+            let mut quote_at = match (bytes[at], bytes.get(at + 1).copied()) {
+                (b'r', _) => at + 1,
+                (b'b' | b'c', Some(b'r')) => at + 2,
+                (b'b', Some(b'\'')) => {
+                    return skip_char_literal(text, at + 1, true).map(|end| skip_suffix(text, end));
+                }
+                (b'b' | b'c', Some(b'"')) => {
+                    return Some(skip_suffix(text, skip_quoted_string(bytes, at + 1)));
+                }
+                _ => return None,
+            };
+            let mut hashes = 0usize;
+            while bytes.get(quote_at) == Some(&b'#') {
+                hashes += 1;
+                quote_at += 1;
+            }
+            if bytes.get(quote_at) != Some(&b'"') {
+                return None;
+            }
+            let mut i = quote_at + 1;
+            while i < bytes.len() {
+                if bytes[i] == b'"'
+                    && bytes.len() >= i + 1 + hashes
+                    && bytes[i + 1..i + 1 + hashes].iter().all(|&h| h == b'#')
+                {
+                    return Some(skip_suffix(text, i + 1 + hashes));
+                }
+                i += 1;
+            }
+            Some(bytes.len())
+        }
+        _ => None,
+    }
+}
+
+fn skip_suffix(text: &str, end: usize) -> usize {
+    ident_end(text, end).unwrap_or(end)
+}
+
+fn ident_end(text: &str, start: usize) -> Option<usize> {
+    let mut chars = text.get(start..)?.chars();
+    let first = chars.next()?;
+    if !first.is_alphabetic() && first != '_' {
+        return None;
+    }
+    let mut len = first.len_utf8();
+    for ch in chars {
+        if ch.is_alphanumeric() || ch == '_' {
+            len += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    Some(start + len)
+}
+
+fn skip_quoted_string(bytes: &[u8], quote_at: usize) -> usize {
+    let mut i = quote_at + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return i + 1;
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn skip_char_literal(text: &str, quote_at: usize, is_byte: bool) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let k = quote_at + 1;
+    let first = *bytes.get(k)?;
+    if first == b'\\' {
+        let esc = *bytes.get(k + 1)?;
+        return match esc {
+            b'\\' | b'\'' | b'"' | b'n' | b'r' | b't' | b'0' => {
+                (bytes.get(k + 2) == Some(&b'\'')).then_some(k + 3)
+            }
+            b'x' => {
+                let d1 = *bytes.get(k + 2)?;
+                let d2 = *bytes.get(k + 3)?;
+                (d1.is_ascii_hexdigit()
+                    && d2.is_ascii_hexdigit()
+                    && bytes.get(k + 4) == Some(&b'\''))
+                .then_some(k + 5)
+            }
+            b'u' if !is_byte && bytes.get(k + 2) == Some(&b'{') => {
+                let mut i = k + 3;
+                let mut saw_hex = false;
+                while let Some(&b) = bytes.get(i) {
+                    if b.is_ascii_hexdigit() {
+                        saw_hex = true;
+                        i += 1;
+                    } else if b == b'_' {
+                        i += 1;
+                    } else {
+                        break;
+                    }
+                }
+                (saw_hex && bytes.get(i) == Some(&b'}') && bytes.get(i + 1) == Some(&b'\''))
+                    .then_some(i + 2)
+            }
+            _ => None,
+        };
+    }
+    if matches!(first, b'\'' | b'\n' | b'\r') {
+        return None;
+    }
+    if is_byte {
+        return (first.is_ascii() && bytes.get(k + 1) == Some(&b'\'')).then_some(k + 2);
+    }
+    let ch = text.get(k..)?.chars().next()?;
+    let end = k + ch.len_utf8();
+    (bytes.get(end) == Some(&b'\'')).then_some(end + 1)
+}
+
 /// 1-based line and 0-based column of byte `at`.
 fn position(text: &str, at: usize) -> (u32, u32) {
-    let before = &text[..at.min(text.len())];
+    let mut end = at.min(text.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    let before = &text[..end];
     let line = before.bytes().filter(|b| *b == b'\n').count() as u32 + 1;
     let column = before.rsplit('\n').next().map_or(0, str::len) as u32;
     (line, column)
@@ -523,6 +674,66 @@ mod tests {
             item_end(lf, 3, SymbolKind::Function).0
         );
         assert_eq!(item_end(&crlf, 3, SymbolKind::Function).0, 7);
+    }
+
+    #[test]
+    fn char_byte_and_raw_string_literals_do_not_break_item_extents() {
+        let quote_char = "fn dead() -> char {\n    '\"'\n}\n\nfn alive() -> u32 {\n    1\n}\n";
+        assert_eq!(item_end(quote_char, 1, SymbolKind::Function), (3, 0));
+
+        let byte_quote = "fn dead() -> u8 {\n    b'\"'\n}\n// café";
+        assert_eq!(item_end(byte_quote, 1, SymbolKind::Function), (3, 0));
+
+        let brace_char = "fn dead() -> (char, u8) {\n    ('}', b'}')\n}\n";
+        assert_eq!(item_end(brace_char, 1, SymbolKind::Function), (3, 0));
+
+        let raw_strings = concat!(
+            "fn dead() -> (&'static str, &'static [u8], &'static std::ffi::CStr) {\n",
+            "    (r#\"a \" } b\"#, br#\"c \" } d\"#, cr#\"e \" } f\"#)\n",
+            "}\n",
+            "fn alive() {}\n",
+        );
+        assert_eq!(item_end(raw_strings, 1, SymbolKind::Function), (3, 0));
+
+        let lifetimes = "fn pick<'a, 'b>(a: &'a str, _b: &'b str) -> &'a str {\n    let _ = (['\\'', '\"'], ['é', '\"'], b\"\\\"}\", c\"\\\"}\");\n    /* /* } */ */\n    a\n}\n";
+        assert_eq!(item_end(lifetimes, 1, SymbolKind::Function), (5, 0));
+
+        let tight_char_escapes = "fn f() {\n    let _ = (['\\'','\"'], ['é','\"']);\n}\n";
+        assert_eq!(
+            item_end(tight_char_escapes, 1, SymbolKind::Function),
+            (3, 0)
+        );
+
+        let unicode_brace_const = "const U: char = '\\u{7d}';\n";
+        assert_eq!(
+            item_end(unicode_brace_const, 1, SymbolKind::Variable),
+            (1, 24)
+        );
+
+        let tight =
+            "fn r#type() -> (&'static str, char) { (r\"\\\", '}') }\nconst S: &str = \"a\";\n";
+        assert_eq!(item_end(tight, 1, SymbolKind::Function), (1, 50));
+        assert_eq!(item_end(tight, 2, SymbolKind::Variable), (2, 19));
+
+        let lifetime_and_raw_ident_before_string = concat!(
+            "macro_rules! discard { ($($t:tt)*) => {}; }\n",
+            "fn dead() {\n",
+            "    discard!('r\"a \\\" } b\", 'r#r\"a \\\" } b\", r#r\"a \\\" } b\");\n",
+            "    discard!('x'r\"a \\\" } b\", \"x\"r\"a \\\" } b\", r#\"x\"#r\"a \\\" } b\");\n",
+            "}\n",
+            "fn alive() {}\n",
+        );
+        assert_eq!(
+            item_end(
+                lifetime_and_raw_ident_before_string,
+                2,
+                SymbolKind::Function
+            ),
+            (5, 0)
+        );
+
+        let unclosed_utf8 = "fn broken() {\n    // café";
+        assert_eq!(item_end(unclosed_utf8, 1, SymbolKind::Function), (2, 10));
     }
 
     #[test]
