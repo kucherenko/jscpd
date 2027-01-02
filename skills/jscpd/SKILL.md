@@ -70,6 +70,7 @@ A suffix tells the **kind** of clone; no suffix means an exact copy:
 | `--min-lines N` | Minimum lines to consider a duplication (default: 5) |
 | `--threshold N` | Exit with error if duplication % exceeds N |
 | `--ignore "glob"` | Ignore patterns (comma-separated) |
+| `--ignore-add "glob"` | Ignore patterns added to the list in effect: that of `--ignore`, or else of the config file |
 | `--format "list"` | Limit to specific languages (e.g. `typescript,javascript`) |
 | `--cross-formats "groups"` | Detect clones across related formats (e.g. `javascript,typescript` or the `js-ts` preset) |
 | `--ignore-identifiers` | Treat all identifiers as equal, so blocks that differ only in variable, function or type names match (Type-2, reported as `renamed`); a name must stand for one name on the other side, so look-alikes with another data flow stay out, while a field and a local of one text are two names, so `this.url = url` still matches `this.url = link` (`--ignore-identifiers=blind` matches any names) |

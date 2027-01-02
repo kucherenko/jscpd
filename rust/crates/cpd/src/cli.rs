@@ -402,6 +402,10 @@ pub struct Cli {
     #[arg(long, short = 'i')]
     pub ignore: Vec<String>,
 
+    /// Globs to ignore on top of --ignore or the config's "ignore", which --ignore replaces (comma-separated)
+    #[arg(long)]
+    pub ignore_add: Vec<String>,
+
     /// Code-level regex patterns to skip matching tokens during detection, e.g. "//\\s*cpd-disable" (comma-separated)
     #[arg(long, value_delimiter = ',')]
     pub ignore_pattern: Vec<String>,
@@ -798,6 +802,8 @@ pub struct ConfigFile {
     pub ignore_pattern: Option<Vec<String>>,
     #[serde(alias = "ignore")]
     pub ignore: Option<Vec<String>>,
+    #[serde(alias = "ignore-add")]
+    pub ignore_add: Option<Vec<String>>,
     pub pattern: Option<String>,
     pub reporters: Option<Vec<String>>,
     pub output: Option<String>,
@@ -1238,6 +1244,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "formats",
     "ignorePattern",
     "ignore",
+    "ignoreAdd",
     "pattern",
     "reporters",
     "output",
@@ -1294,6 +1301,7 @@ pub(crate) static KNOWN_CONFIG_FIELDS: &[&str] = &[
     "formats-names",
     "cross-formats",
     "ignore-pattern",
+    "ignore-add",
     "sarif-error-tokens",
     "report-name",
     "fail-on-new-clones",
@@ -4195,6 +4203,42 @@ mod tests {
         assert_eq!(opts.pattern.as_deref(), Some("**/*.ts"));
         assert_eq!(opts.ignore, ["**/node_modules/**", "**/*.spec.ts"]);
         assert_eq!(opts.ignore_patterns, ["function"]);
+    }
+
+    #[test]
+    fn ignore_add_appends_to_the_ignore_list_in_effect() {
+        let ignore = |args: &[&str], config: &str| {
+            let config: ConfigFile = serde_json::from_str(config).unwrap();
+            let cli = Cli::parse_from(["cpd", "."].iter().chain(args));
+            crate::options::Options::from_cli_and_config(&cli, &config).ignore
+        };
+        assert!(ignore(&[], "{}").is_empty());
+        assert_eq!(
+            ignore(&["--ignore-add", "b,*.{c,d}"], r#"{"ignore": ["a"]}"#),
+            ["a", "b", "*.{c,d}"]
+        );
+        assert_eq!(
+            ignore(
+                &["--ignore", "x", "--ignore-add", "b"],
+                r#"{"ignore": ["a"]}"#
+            ),
+            ["x", "b"]
+        );
+        assert_eq!(
+            ignore(
+                &["--ignore", "x"],
+                r#"{"ignore": ["a"], "ignoreAdd": ["e"]}"#
+            ),
+            ["x", "e"]
+        );
+        assert_eq!(
+            ignore(&["--ignore-add", "b"], r#"{"ignoreAdd": ["e"]}"#),
+            ["e", "b"]
+        );
+        assert_eq!(ignore(&["--ignore-add", "b"], "{}"), ["b"]);
+        assert_eq!(ignore(&[], r#"{"ignore-add": ["e"]}"#), ["e"]);
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"ignoreAdd"));
+        assert!(KNOWN_CONFIG_FIELDS.contains(&"ignore-add"));
     }
 
     // Real-world config validation: db-ux-design-system/core-web pattern

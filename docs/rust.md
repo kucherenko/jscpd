@@ -92,6 +92,7 @@ A path can be a file, as in a pre-commit hook that passes the staged files. A fi
 | `--max-size` | `-z` | Skip files larger than SIZE (e.g. `1kb`, `1mb`, `100kb`); a warning names them | `1mb` |
 | `--mode` | `-m` | Detection mode: `mild`, `weak`, `strict` | `mild` |
 | `--ignore` | `-i` | Comma-separated globs of files and folders to leave out, e.g. `"**/dist/**,node_modules"`; a folder is left out with everything in it | — |
+| `--ignore-add` | | Globs to leave out on top of `--ignore` or the config's `ignore`, e.g. in one CI job; `--ignore` replaces the config's list. Config key `ignoreAdd` | — |
 | `--ignore-pattern` | | Comma-separated regular expressions; source text matched by a pattern is excluded from clone detection. See [Ignoring source regions](#ignoring-source-regions) | — |
 | `--workers` | | Number of worker threads for parallel tokenization/detection | auto: the CPUs jscpd may use, a container CPU limit included on Linux. `0` is auto too. See [Large monorepos and memory limits](monorepos.md#large-monorepos-and-memory-limits) |
 | `--no-colors` | | Disable ANSI color output. Colors are also off when `NO_COLOR` is set or stdout is not a terminal (a pipe, a file, a CI log). `FORCE_COLOR` decides over both: `0` or `false` turns colors off, any other value on | off |

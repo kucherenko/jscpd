@@ -786,6 +786,36 @@ fn ignore_globs_see_an_absolute_scan_path_as_its_relative_form() {
 }
 
 #[test]
+fn ignore_add_keeps_the_ignore_list_of_the_config() {
+    let (root, src) = greet_root("ignore-add", "proj/src");
+    std::fs::write(src.join("c.js"), GREET_DUP).unwrap();
+    let proj = root.join("proj");
+    std::fs::write(
+        proj.join(".jscpd.json"),
+        r#"{"path": ["src"], "ignore": ["**/b.js"]}"#,
+    )
+    .unwrap();
+    let out = root.join("report");
+    let sources = |args: &[&str]| {
+        let _ = std::fs::remove_dir_all(&out);
+        let report = [
+            "--min-tokens",
+            "10",
+            "--reporters",
+            "json,silent",
+            "--output",
+            out.to_str().unwrap(),
+        ];
+        run_ok_in(&proj, &[args, &report].concat());
+        read_json(&out.join("jscpd-report.json"))["statistics"]["total"]["sources"].as_u64()
+    };
+    assert_eq!(sources(&[]), Some(2));
+    assert_eq!(sources(&["--ignore-add", "**/c.js"]), Some(1));
+    assert_eq!(sources(&["--ignore", "**/c.js"]), Some(2));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
 fn cli_ignore_pattern_flag_accepted() {
     let output = run_cpd(["--ignore-pattern", "function", "--reporters", "silent", "."]);
 
@@ -832,7 +862,7 @@ fn cli_ignore_takes_a_glob_with_alternatives_in_braces() {
 
 #[test]
 fn cli_invalid_glob_warns() {
-    for flag in ["--ignore", "--pattern"] {
+    for flag in ["--ignore", "--ignore-add", "--pattern"] {
         let output = run_cpd([flag, "src/{a", "--reporters", "silent", "."]);
         assert!(output.status.success(), "{flag}: got {}", output.status);
         let stderr = stderr_of(&output);

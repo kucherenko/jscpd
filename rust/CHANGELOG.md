@@ -12,6 +12,8 @@ All notable changes to **cpd (Rust)** are documented here. Releases follow [Sema
 
 - **`--no-prose` keeps documentation out of a code duplication gate.** Since 5.0.14 the prose of Markdown files is compared too, so editing a README could move the percentage that `--threshold` checks. With `--no-prose`, or `"markdownProse": false` in the config, only the YAML front matter and the code fences of a Markdown file are read, except fences of Markdown, and the lines and tokens of its prose are not counted. The percentage can go up, since the prose leaves the total too. Prose stays on by default. By [@leninworld](https://github.com/leninworld). ([#1004](https://github.com/kucherenko/jscpd/issues/1004), [#1438](https://github.com/kucherenko/jscpd/pull/1438))
 
+- **`--ignore-add` adds to the ignore list instead of replacing it.** `--ignore` replaces the `ignore` list of `.jscpd.json`, so a one-off exclusion in CI brought back everything the project leaves out. `--ignore-add`, or `ignoreAdd` in the config, adds its globs to that list, or to the one of `--ignore` when both are given. `--ignore` works as before. By [@leninworld](https://github.com/leninworld). ([#1005](https://github.com/kucherenko/jscpd/issues/1005))
+
 - **jscpd reads [Blood](https://blood-lang.org).** `.blood` files are scanned as the format `blood`, until now they were skipped. Strings are read by the rules of the language: `"""` blocks and raw `r#"..."#` over several lines, and `"${...}"` with strings inside. Only `//` and `///` start a comment, since the compiler refuses `/*`. `--ignore-annotations` leaves out attributes such as `@derive(...)`. ([#1443](https://github.com/kucherenko/jscpd/issues/1443))
 
 ### Security

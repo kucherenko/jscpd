@@ -53,6 +53,9 @@ pub struct Options {
     pub mode: Mode,
     pub formats: Vec<String>,
     pub ignore: Vec<String>,
+    /// How many globs at the end of `ignore` came from `ignoreAdd` and
+    /// `--ignore-add`.
+    pub ignore_added: usize,
     pub ignore_patterns: Vec<String>,
     pub reporters: Vec<String>,
     pub output_dir: PathBuf,
@@ -203,6 +206,17 @@ impl Options {
             .map(super::cli::parse_cross_formats)
             .unwrap_or_default();
 
+        // `--ignore` replaces the config's `ignore`; `ignoreAdd` and
+        // `--ignore-add` add to whichever list is in effect.
+        let mut ignore = if cli.ignore.is_empty() {
+            config.ignore.clone().unwrap_or_default()
+        } else {
+            super::cli::split_globs(&cli.ignore)
+        };
+        let replaceable = ignore.len();
+        ignore.extend(config.ignore_add.iter().flatten().cloned());
+        ignore.extend(super::cli::split_globs(&cli.ignore_add));
+
         let download = semantic_download(cli);
         let semantic_requested = cli.semantic
             || config
@@ -310,11 +324,8 @@ impl Options {
             } else {
                 cli.format.clone()
             },
-            ignore: if cli.ignore.is_empty() {
-                config.ignore.clone().unwrap_or_default()
-            } else {
-                super::cli::split_globs(&cli.ignore)
-            },
+            ignore_added: ignore.len() - replaceable,
+            ignore,
             ignore_patterns: if cli.ignore_pattern.is_empty() {
                 config.ignore_pattern.clone().unwrap_or_default()
             } else {
