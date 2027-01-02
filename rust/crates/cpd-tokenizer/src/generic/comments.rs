@@ -295,6 +295,24 @@ The next line.
     }
 
     #[test]
+    fn a_dash_in_a_string_or_a_name_starts_no_comment() {
+        for (format, source, comment) in [
+            ("eiffel", r#"s := "a %" -- b" + '%"'.out -- c"#, "-- c"),
+            ("vhdl", r#"s <= "a\" & '"'; -- c"#, "-- c"),
+            ("vhdl", r"signal \a--b /*\ : bit; -- c", "-- c"),
+            ("vhdl", r"signal \a : bit; -- c", "-- c"),
+        ] {
+            let tokens = tokenize_generic(source, format);
+            let comments: Vec<_> = tokens
+                .iter()
+                .filter(|t| t.kind == TokenKind::Comment)
+                .map(|t| t.value.as_str())
+                .collect();
+            assert_eq!(comments, [comment], "{source}");
+        }
+    }
+
+    #[test]
     fn vhdl_and_llvm_have_block_comments_too() {
         for (format, line) in [("vhdl", "--"), ("llvm", ";")] {
             // `src/*` in a line comment opens no block comment.
